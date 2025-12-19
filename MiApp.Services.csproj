@@ -7,7 +7,17 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Http" Version="2.3.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Http.Extensions" Version="2.3.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Session" Version="2.3.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DocuArchiCore.Abstractions\DocuArchiCore.Abstractions.csproj" />
     <ProjectReference Include="..\MiApp.DTOs\MiApp.DTOs.csproj" />
+    <ProjectReference Include="..\MiApp.Models\MiApp.Models.csproj" />
+    <ProjectReference Include="..\MiApp.Repository\MiApp.Repository.csproj" />
   </ItemGroup>
 
 </Project>
