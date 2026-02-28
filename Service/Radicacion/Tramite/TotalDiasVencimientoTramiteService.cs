@@ -27,6 +27,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         public async Task<AppResponses<int>> ServiceSolicitaTotalDiasVencimientoTramite(int idPlantilla, int idTipoTramite, string defaultDbAlias)
         {
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return new AppResponses<int>
+                {
+                    success = false,
+                    message = "DefaultDbAlias requerido",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Type = "Validation",
+                            Message = "DefaultDbAlias requerido",
+                            Field = "defaultDbAlias"
+                        }
+                    ],
+                    data = 0
+                };
+            }
+
             try
             {
                 var result = await _repository.SolicitaTotalDiasVencimientoTramite(idPlantilla, idTipoTramite, defaultDbAlias);
