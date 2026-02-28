@@ -25,6 +25,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         public async Task<AppResponses<List<string>>> ServiceSolicitaListaDiasFeriados(string defaultDbAlias)
         {
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return new AppResponses<List<string>>
+                {
+                    success = false,
+                    message = "DefaultDbAlias requerido",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Type = "Validation",
+                            Message = "DefaultDbAlias requerido",
+                            Field = "defaultDbAlias"
+                        }
+                    ],
+                    data = []
+                };
+            }
+
             try
             {
                 var result = await _repository.SolicitaListaDiasFeriados(defaultDbAlias);
