@@ -1,16 +1,23 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Http" Version="2.3.0" />
+    <Compile Remove="Service\Seguridad\Autorizacion\Claims\RadicacionClaimsBuilder.cs" />
+    <Compile Remove="Service\Seguridad\Autorizacion\Claims\WorkflowClaimsBuilder.cs" />
+    <Compile Remove="Service\Seguridad\Autorizacion\Claims\WorkflowDiagramadorClaimsBuilder.cs" />
+    <Compile Remove="Service\Seguridad\Autorizacion\Metadata\GD\GestionDocumentalPermissionMetadataPatch.cs" />
+    <Compile Remove="Service\Seguridad\Autorizacion\Test\PermissionQaResult.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AutoMapper" Version="16.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authorization" Version="10.0.2" />
     <PackageReference Include="Microsoft.AspNetCore.Http.Extensions" Version="2.3.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Session" Version="2.3.0" />
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>
 
   <ItemGroup>

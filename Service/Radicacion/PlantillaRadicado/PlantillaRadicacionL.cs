@@ -1,19 +1,21 @@
 ﻿
+using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.General;
 using MiApp.DTOs.DTOs.Radicacion.PlantillaValidacion;
 using MiApp.DTOs.DTOs.Radicacion.PlatillaRadicado;
+using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Repository.DataAccess;
 using MiApp.Repository.ErrorController;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.PlantillaValidacion;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
+using MiApp.Services.Service.Radicacion.PlantillaValidacion;
+
 namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 {
     public interface IPlantillaRadicacionL
     {
-        Task<AppResponse<List<Class_config_general_service>>> SolicitaEstructuraCamposRadicacion(
-            int IdPlantilla,
-            string defaultDbAlias
+        Task<AppResponses<List<Class_config_general_service>>> SolicitaEstructuraCamposRadicacion(string defaultDbAlias
         );
     }
 
@@ -27,7 +29,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
         private readonly IPlantillaValidacionR _IPlantillaValidacionR;
         private readonly ICamposPlantillaValidacionR _CamposPlantillaValidacionR;
         private readonly IRaValoresCamposSeleccionPlantillaRadicadoR _IRaValoresCamposSeleccionPlantillaRadicadoR;
-
+        
         public PlantillaRadicacionL(
             ISystemPlantillaRadicadoR iSystemPlantillaRadicadoR,
             IDetallePlantillaRadicadoR iDetallePlantillaRadicadoR,
@@ -37,7 +39,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             IPlantillaValidacionR iPlantillaValidacionR,
             ICamposPlantillaValidacionR camposPlantillaValidacionR,
             IRaValoresCamposSeleccionPlantillaRadicadoR iRaValoresCamposSeleccionPlantillaRadicadoR
-        )
+,
+            IPlantillaValidacionL plantillaValidacionL)
         {
             _ISystemPlantillaRadicadoR = iSystemPlantillaRadicadoR;
             _IDetallePlantillaRadicadoR = iDetallePlantillaRadicadoR;
@@ -47,6 +50,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             _IPlantillaValidacionR = iPlantillaValidacionR;
             _CamposPlantillaValidacionR = camposPlantillaValidacionR;
             _IRaValoresCamposSeleccionPlantillaRadicadoR = iRaValoresCamposSeleccionPlantillaRadicadoR;
+           
         }
 
         /// <summary>
@@ -55,9 +59,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
         /// @CLASIFIC   --> Tag campos de clasificacion
         /// @CRECEPCION --> Tag para camps de recepción
         /// </summary>
-        public async Task<AppResponse<List<Class_config_general_service>>> SolicitaEstructuraCamposRadicacion(
-            int IdPlantilla,
-            string defaultDbAlias
+        public async Task<AppResponses<List<Class_config_general_service>>> SolicitaEstructuraCamposRadicacion(string defaultDbAlias
         )
         {
             var Resultado = new QueryResult<object>();
@@ -67,33 +69,38 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 // =========================================================
                 // 1) Solicita estructura plantilla radicación
                 // =========================================================
-                var Rest = await _ISystemPlantillaRadicadoR.SolicitaEstructuraPlantillaRadicacion(
-                    IdPlantilla,
-                    defaultDbAlias
+                var Rest = await _ISystemPlantillaRadicadoR.SolicitaEstructuraPlantillaRadicacionDefault(
+                  defaultDbAlias
                 );
 
-                if (Rest.Success == false)
+                if (Rest.success == false)
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = false,
-                        Message = Rest.Message,
-                        ErrorMessage = Rest.ErrorMessage,
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                        success = false,
+                        message = Rest.message,
+                        errors = new[] {
+                            new AppError
+                            {
+                                 Field="Estrcutura",
+                                 Message=Rest.message,
+                                 Type="Estructura"
+                            }
+                        } ,
+                        data = null
                     };
                 }
-
+                int IdPlantilla = Rest.data.id_Plantilla;
                 // =========================================================
                 // 2) Solicita campos especializados
                 // =========================================================
                 var RestCmposEsp = await _IDetallePlantillaRadicadoR.SolicitaCamposEspecializados(
                     IdPlantilla,
-                    Rest.Data.Tipo_Plantilla,
+                    Rest.data.Tipo_Plantilla,
                     defaultDbAlias,
-                    Rest.Data.util_fecha_vencimiento,
-                    Rest.Data.util_cita_respuesta,
-                    Rest.Data.util_consecutivo_general
+                    Rest.data.util_fecha_vencimiento,
+                    Rest.data.util_cita_respuesta,
+                    Rest.data.util_consecutivo_general
                 );
 
                 if (RestCmposEsp == null ||
@@ -101,22 +108,23 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                             RestCmposEsp.Data == null ||
                             !RestCmposEsp.Data.Any())
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = false,
-                        Message = RestCmposEsp?.Message ?? "NO_DATA",
-                        ErrorMessage = RestCmposEsp?.ErrorMessage ?? RestCmposEsp?.Message ?? "NO_DATA",
-                        Data = new List<Class_config_general_service>(), // ⚠️ nunca null
-                        Meta = AppMetaBuilder.Build(
-                            Resultado,
-                            1,
-                            1,
-                            "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio",
-                            "")
-                    };
+                        success = false,
+                        message = RestCmposEsp?.Message ?? "NO_DATA",
+                        errors = new[] {
+                            new AppError
+                            {
+                                Type="DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio",
+                                Message= RestCmposEsp?.Message?? "NO_DATA",
+                                Field=""
+                            }
+                        } ,
+                        data = new List<Class_config_general_service>(), // ⚠️ nunca null
+                      };
                 }
 
-                string NombrePlantillaRadicado = Rest.Data.Nombre_Plantilla_Radicado;
+                string NombrePlantillaRadicado = Rest.data.Nombre_Plantilla_Radicado;
                 CamposPlantillaDTO[] CamposPlantilla = RestCmposEsp.Data.ToArray();
 
                 // =========================================================
@@ -129,13 +137,18 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 
                 if (RestCampValida.Success == false)
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = false,
-                        Message = RestCampValida.Message,
-                        ErrorMessage = RestCampValida.ErrorMessage,
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                        success = false,
+                        message = RestCampValida.Message,
+                        errors = new[] {
+                            new AppError {
+                                 Field="",
+                                 Message=RestCampValida.Message,
+                                 Type="Lista plantilla radicacion"
+                            }
+                        },
+                        data = null
                     };
                 }
 
@@ -209,13 +222,18 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 
                 if (Reslistramite.Success == false)
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = false,
-                        Message = Reslistramite.Message,
-                        ErrorMessage = Reslistramite.ErrorMessage,
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                        success = false,
+                        message = Reslistramite.Message,
+                        errors = new[] {
+                             new AppError {
+                                  Type="Lista tramtite",
+                                  Message=Reslistramite.Message,
+                                  Field= "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio"
+                             }
+                        } ,
+                        data = null
                     };
                 }
 
@@ -275,13 +293,18 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 var ReslistaTipo = await _RaRadTipoRadicacionR.SolicitaListaTipoRadicado(defaultDbAlias);
                 if (ReslistaTipo.Success == false)
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = false,
-                        Message = ReslistaTipo.Message,
-                        ErrorMessage = ReslistaTipo.ErrorMessage,
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaListaTipoRadicado", "")
+                        success = false,
+                        message = ReslistaTipo.Message,
+                        errors = new[] {
+                            new AppError {
+                                Type="Lista Tipo radicado", 
+                                Field="DetallePlantillaRadicado.SolicitaListaTipoRadicado",
+                                Message=ReslistaTipo.Message
+                            }
+                        } ,
+                        data = null
                     };
                 }
 
@@ -405,61 +428,78 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 // Asigna id script desde estructura si existe
                 for (int i = 0; i <= CamposPlantilla.Length - 1; i++)
                 {
-                    if (CamposPlantilla[i].Campo_Plantilla == "REMITENTE_COR" && CamposPlantilla[i].ID_SCRIPT != 0)
+                    if (CamposPlantilla[i].Campo_Plantilla == "REMITENTE_COR" || CamposPlantilla[i].ID_SCRIPT != 0)
                         ParameterCampos.id_escript = CamposPlantilla[i].ID_SCRIPT;
                 }
 
-                int Tipo_script = 0;
+                string Tipo_script = "";
                 int id_escript = -1;
 
                 var RestTipocampovalid = await _IPlantillaValidacionR.AsignaTipoValidacionCampos(CamposPlantilla, "REMITENTE_COR");
                 if (RestTipocampovalid.Success)
                 {
-                    Tipo_script = RestTipocampovalid.Data.TipoScript;
-                    id_escript = RestTipocampovalid.Data.IdSCript;
+                    Tipo_script = RestTipocampovalid.Data?.TipoScript ?? "";
+                    id_escript = RestTipocampovalid.Data?.IdSCript ?? 0;
                 }
                 else
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = false,
-                        Message = RestTipocampovalid.Message,
-                        ErrorMessage = RestTipocampovalid.ErrorMessage,
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                        success = false,
+                        message = RestTipocampovalid.Message,
+                        errors = new[] {
+                            new AppError {
+                                Type="Asinga tipo campo validación",
+                                Field="",
+                                Message=RestTipocampovalid.Message
+                            }
+                        } ,
+                        data = null
                     };
                 }
 
                 var Renombreplanvalida = await _IPlantillaValidacionR.SolicitaNombrePlantillaValidacion(id_escript, defaultDbAlias);
                 if (Renombreplanvalida.Success == false)
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = Renombreplanvalida.Success,
-                        Message = Renombreplanvalida.Message,
-                        ErrorMessage = Renombreplanvalida.ErrorMessage,
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                        success = Renombreplanvalida.Success,
+                        message = Renombreplanvalida.Message,
+                        errors = new[] {
+                            new AppError {
+                                Type="Error",
+                                Field="",
+                                Message = RestTipocampovalid.Message
+                            }
+                        },
+                        data = null,
+
                     };
                 }
 
-                string NombrePlantillaValidacion = Renombreplanvalida.Data;
+                string NombrePlantillaValidacion = Renombreplanvalida.Data ?? "";
 
-                var RestCamposValidacion = await _CamposPlantillaValidacionR.SolicitaCamposPlantillaValidacionPqr(id_escript, defaultDbAlias);
+                var RestCamposValidacion = await _CamposPlantillaValidacionR.SolicitaCamposPlantillaValidacionPqr(id_escript,
+                    defaultDbAlias);
                 if (RestCamposValidacion.Success == false)
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = RestCamposValidacion.Success,
-                        Message = RestCamposValidacion.Message,
-                        ErrorMessage = RestCamposValidacion.ErrorMessage,
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                        success = RestCamposValidacion.Success,
+                        message = RestCamposValidacion.Message,
+                        errors = new[] {
+                            new AppError
+                            {
+                                Type="Error",
+                                Field = "",
+                                Message= RestTipocampovalid.Message
+                            }
+                        },
+                        data = null
                     };
                 }
 
                 var CamposPlantillaValidacionPQR = RestCamposValidacion.Data ?? new List<CAMPOS_PLANTILLA_VALIDACION_PQR>();
-
                 string CampoNombre = "";
                 string campo_identificacion = "";
                 string campo_anualidad = "";
@@ -482,16 +522,21 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 
                 if (CampoNombre == "")
                 {
-                    return new AppResponse<List<Class_config_general_service>>
+                    return new AppResponses<List<Class_config_general_service>>
                     {
-                        Success = false,
-                        Message = "Imposible encontar el campo nombre del a plantilla de validación",
-                        ErrorMessage = "Imposible encontar el campo nombre del a plantilla de validación",
-                        Data = null,
-                        Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                        success = false,
+                        message = "Imposible encontar el campo nombre del a plantilla de validación",
+                        errors = new[] {
+                            new AppError
+                            {
+                                Type="",
+                                Field="",
+                                Message="Imposible encontar el campo nombre del a plantilla de validación"
+                            }
+                        },
+                        data = null
                     };
                 }
-
                 ParameterCampos.Tipo_script = Tipo_script;
                 ParameterCampos.id_escript = id_escript;
                 ParameterCampos.name_plantilla_validacion = NombrePlantillaValidacion;
@@ -526,6 +571,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 
                 ClassConfiguracionGeneralCampos.Add(ParameterCampos);
 
+
+               
                 // =========================================================
                 // 10) Campo fijo: Destinatario_Cor (TomSelect interno)
                 // =========================================================
@@ -559,8 +606,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     Tom_item = "",
                     Tom_alow = "1",
                     serviceName = "Radicacion",
-                    apiMethod = "ServiceSolicitaAutoCompleteDestinatarioRestriccion",
-                    Tipo_script = 1,
+                    apiMethod = "ServiceSolicitaAutoCompleteCamposDinamicos",
+                    Tipo_script = "",
                     id_escript = 0,
                     name_plantilla_validacion = "remit_dest_interno",
                     campo_nombre_plantilla_val = "",
@@ -623,7 +670,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     Tom_option = "",
                     Tom_item = "",
                     Tom_alow = "0",
-                    Tipo_script = 1,
+                    Tipo_script = "",
                     id_escript = 0,
                     name_plantilla_validacion = "",
                     campo_nombre_plantilla_val = "",
@@ -666,7 +713,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     Tom_option = "",
                     Tom_item = "",
                     Tom_alow = "0",
-                    Tipo_script = 1,
+                    Tipo_script = "",
                     id_escript = 0,
                     name_plantilla_validacion = "",
                     campo_nombre_plantilla_val = "",
@@ -692,7 +739,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                             aleas_campo = CamposPlantilla[i3].Alias_Campo,
                             alow_null = 0,
                             alow_tipo_value = 1,
-                            campo_tip = 0,
+                            campo_tip = 1,
                             value_campo = "",
                             control_tip_correo = 0,
                             tipo_campo = CamposPlantilla[i3].Tipo_Campo,
@@ -716,6 +763,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                             TagSesion = CamposPlantilla[i3].TagSesion,
                             disable_campo = CamposPlantilla[i3].disable_campo
                         };
+                       
 
                         // --- SELECCION -> carga valores por tabla ra_valores_campos...
                         if (CamposPlantilla[i3].Comportamiento_Campo == "SELECCION")
@@ -729,17 +777,24 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 
                             if (ReslistaTipoeXterno.Success == false)
                             {
-                                return new AppResponse<List<Class_config_general_service>>
+                                return new AppResponses<List<Class_config_general_service>>
                                 {
-                                    Success = false,
-                                    Message = ReslistaTipoeXterno.Message,
-                                    ErrorMessage = ReslistaTipoeXterno.ErrorMessage,
-                                    Data = null,
-                                    Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                                    success = false,
+                                    message = ReslistaTipoeXterno.Message,
+                                    errors = new[] {
+                                        new AppError {
+                                            Type="DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio",
+                                            Field="",
+                                            Message=ReslistaTipoeXterno.Message
+                                        }
+                                    },
+                                    data = null,
                                 };
                             }
-
-                            ParameterCampos.ilist_row_drowlist = ReslistaTipoeXterno.Data;
+                            else {
+                                ParameterCampos.ilist_row_drowlist = ReslistaTipoeXterno.Data;
+                            }
+    
                         }
 
                         // --- DIGITACION -> se convierte a AUTOCOMPLETE (como VB)
@@ -758,24 +813,35 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 // =========================================================
                 // 14) Return final (igual VB)
                 // =========================================================
-                return new AppResponse<List<Class_config_general_service>>
+                return new AppResponses<List<Class_config_general_service>>
                 {
-                    Success = true,
-                    Message = Reslistramite.Message,
-                    ErrorMessage = Reslistramite.ErrorMessage,
-                    Data = ClassConfiguracionGeneralCampos,
-                    Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                    success = true,
+                    message = Reslistramite.Message,
+                    errors = new[] { 
+                        new AppError {
+                            Field="DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio",
+                            Type="Auto complete",
+                            Message=Reslistramite.Message
+                        }
+                    },
+                    data = ClassConfiguracionGeneralCampos,
                 };
             }
             catch (Exception ex)
             {
-                return new AppResponse<List<Class_config_general_service>>
+                return new AppResponses<List<Class_config_general_service>>
                 {
-                    Success = false,
-                    Message = "Error solicitando estructura.",
-                    ErrorMessage = ex.Message,
-                    Data = null,
-                    Meta = AppMetaBuilder.Build(Resultado, 1, 1, "DetallePlantillaRadicado.SolicitaEstructuraCamposRadicacio", "")
+                    success = false,
+                    message = "Error solicitando estructura." + ex.Message,
+                    errors = new[] {
+                        new AppError
+                        {
+                            Field="",
+                            Type="Error",
+                            Message= "Error solicitando estructura." + ex.Message
+                        }
+                    },
+                    data = null
                 };
             }
         }

@@ -11,6 +11,8 @@ namespace MiApp.Services.Service.Docuarchi.Usuario
     public interface IUsuariosDAL
     {
         Task<AppResponse<UsuariosDA>> ValidaUsuarioDocuarchi(string user, string password, string defaultDbAlias);
+        Task<AppResponse<UsuariosDA>> ValidaLoginUsuarioDocuarchi(string user, string defaultDbAlias);
+
     }
    
     public class UsuariosDAL : IUsuariosDAL
@@ -109,6 +111,71 @@ namespace MiApp.Services.Service.Docuarchi.Usuario
                     };
                 }
                
+                // Verificar estado del usuario
+                if (datos.EstadoUsuario == 0)
+                {
+                    return new AppResponse<UsuariosDA>
+                    {
+                        Success = false,
+                        Message = "Ups, usuario bloqueado.",
+                        ErrorMessage = "Usuario bloqueado.",
+                        Data = null
+                    };
+                }
+
+                return new AppResponse<UsuariosDA>
+                {
+                    Success = true,
+                    Message = "YES",
+                    ErrorMessage = "YES",
+                    Data = datos
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponse<UsuariosDA>
+                {
+                    Success = false,
+                    Message = "Error al validar usuario. " + ex.Message,
+                    ErrorMessage = ex.Message,
+                    Data = null,
+                    Meta = AppMetaBuilder.Build(resultado, 1, 1, "UsuariosDAR.ValidaUsuarioDocuarchi", "")
+                };
+            }
+        }
+        public async Task<AppResponse<UsuariosDA>> ValidaLoginUsuarioDocuarchi(string user, string defaultDbAlias)
+        {
+            var resultado = new QueryResult<UsuariosDA>();
+
+            try
+            {
+                var result = await usuariosDAR.SolicitaEstructuraUserDocuarchi(user, defaultDbAlias);
+
+                if (result == null || !result.Success || result.Data == null)
+                {
+                    return new AppResponse<UsuariosDA>
+                    {
+                        Success = false,
+                        Message = result?.Message ?? "NO_RESULT",
+                        ErrorMessage = result?.ErrorMessage ?? result?.Message ?? "NO_RESULT",
+                        Data = null,
+                        Meta = result.Meta
+                    };
+                }
+                var datos = result.Data;
+
+                // Verificación exacta de usuario
+                if (!string.Equals(datos.idusuario, user, StringComparison.Ordinal))
+                {
+                    return new AppResponse<UsuariosDA>
+                    {
+                        Success = false,
+                        Message = "Usuario no encontrado. Verifica mayúsculas y minúsculas.",
+                        ErrorMessage = "Usuario no encontrado.",
+                        Data = null
+                    };
+                }
+
                 // Verificar estado del usuario
                 if (datos.EstadoUsuario == 0)
                 {

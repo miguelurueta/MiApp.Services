@@ -130,7 +130,7 @@ namespace MiApp.Services.Service.Crypto
 
                     // VALIDACIÓN HASH EXACTA
                     if (!CompareBytes(storedHash, calcHash))
-                        throw new CryptographicException("Message hash incorrect.");
+                        throw new CryptographicException("message hash incorrect.");
 
                     var s = Encoding.UTF8.GetString(plainBytes);
                     var final = s.Split('|')[0];
@@ -382,7 +382,7 @@ namespace MiApp.Services.Service.Crypto
                     var calcHash = ComputeHash(plainBytes, 0, plainBytes.Length);
 
                     if (!CompareBytes(storedHash, calcHash))
-                        throw new CryptographicException("Message hash incorrect.");
+                        throw new CryptographicException("message hash incorrect.");
 
                     var s = Encoding.UTF8.GetString(plainBytes);
                     var final = s.Split('|')[0];

@@ -1,0 +1,214 @@
+﻿using AutoMapper;
+using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.Radicacion.Tramite;
+using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
+using MiApp.Repository.Repositorio.Radicador.Tramite;
+
+namespace MiApp.Services.Service.Radicacion.Tramite
+{
+    public interface IFechaLimiteRespuestaService
+    {
+        /// <summary>
+        /// Calcula la fecha limite de respuesta de un tramite usando dias habiles.
+        /// </summary>
+        /// <param name="idTipoTramite">Identificacion del tipo de tramite.</param>
+        /// <param name="defaultDbAlias">Alias de conexion a la base de datos.</param>
+        /// <returns>Respuesta AppResponses con el DTO de fecha limite.</returns>
+        Task<AppResponses<FechaLimiteRespuestaDto>> SolicitaFechaLimiteRespuesta(int idTipoTramite, string defaultDbAlias);
+    }
+
+    public sealed class FechaLimiteRespuestaService : IFechaLimiteRespuestaService
+    {
+        private readonly ISystemPlantillaRadicadoR _plantillaRepository;
+        private readonly ITotalDiasVencimientoTramiteRepository _diasVencimientoRepository;
+        private readonly IListaDiasFeriadosTramiteRepository _diasFeriadosRepository;
+        private readonly IMapper _mapper;
+        private readonly Func<DateTime> _todayProvider;
+
+        public FechaLimiteRespuestaService(
+            ISystemPlantillaRadicadoR plantillaRepository,
+            ITotalDiasVencimientoTramiteRepository diasVencimientoRepository,
+            IListaDiasFeriadosTramiteRepository diasFeriadosRepository,
+            IMapper mapper)
+            : this(plantillaRepository, diasVencimientoRepository, diasFeriadosRepository, mapper, () => DateTime.Today)
+        {
+        }
+
+        internal FechaLimiteRespuestaService(
+            ISystemPlantillaRadicadoR plantillaRepository,
+            ITotalDiasVencimientoTramiteRepository diasVencimientoRepository,
+            IListaDiasFeriadosTramiteRepository diasFeriadosRepository,
+            IMapper mapper,
+            Func<DateTime> todayProvider)
+        {
+            _plantillaRepository = plantillaRepository;
+            _diasVencimientoRepository = diasVencimientoRepository;
+            _diasFeriadosRepository = diasFeriadosRepository;
+            _mapper = mapper;
+            _todayProvider = todayProvider;
+        }
+
+        public async Task<AppResponses<FechaLimiteRespuestaDto>> SolicitaFechaLimiteRespuesta(int idTipoTramite, string defaultDbAlias)
+        {
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return new AppResponses<FechaLimiteRespuestaDto>
+                {
+                    success = false,
+                    message = "DefaultDbAlias requerido",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "defaultDbAlias",
+                            Message = "DefaultDbAlias requerido",
+                            Type = "Validation"
+                        }
+                    ],
+                    data = null!
+                };
+            }
+
+            try
+            {
+                var plantillaResult = await _plantillaRepository.SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
+                if (!plantillaResult.success || plantillaResult.data == null)
+                {
+                    return new AppResponses<FechaLimiteRespuestaDto>
+                    {
+                        success = true,
+                        message = "Sin resultados",
+                        errors = [],
+                        data = null!
+                    };
+                }
+
+                var idPlantilla = plantillaResult.data.id_Plantilla;
+
+                var diasResult = await _diasVencimientoRepository
+                    .SolicitaTotalDiasVencimientoTramite(idPlantilla, idTipoTramite, defaultDbAlias);
+
+                if (!diasResult.success)
+                {
+                    return new AppResponses<FechaLimiteRespuestaDto>
+                    {
+                        success = false,
+                        message = diasResult.message,
+                        errors = diasResult.errors,
+                        data = null!
+                    };
+                }
+
+                if (diasResult.data <= 0)
+                {
+                    return new AppResponses<FechaLimiteRespuestaDto>
+                    {
+                        success = true,
+                        message = "Sin resultados",
+                        errors = [],
+                        data = null!
+                    };
+                }
+
+                var feriadosResult = await _diasFeriadosRepository.SolicitaListaDiasFeriados(defaultDbAlias);
+                if (!feriadosResult.success)
+                {
+                    return new AppResponses<FechaLimiteRespuestaDto>
+                    {
+                        success = false,
+                        message = feriadosResult.message,
+                        errors = feriadosResult.errors,
+                        data = null!
+                    };
+                }
+
+                var feriados = BuildHolidaySet(feriadosResult.data ?? []);
+                var fechaLimite = CalculateBusinessDueDate(_todayProvider().Date, diasResult.data, feriados);
+
+                var model = new FechaLimiteRespuestaModel
+                {
+                    IdTipoTramite = idTipoTramite,
+                    IdPlantilla = idPlantilla,
+                    DiasVencimiento = diasResult.data,
+                    FechaLimiteRespuesta = fechaLimite.ToString("yyyy-MM-dd")
+                };
+
+                return new AppResponses<FechaLimiteRespuestaDto>
+                {
+                    success = true,
+                    message = "OK",
+                    errors = [],
+                    data = _mapper.Map<FechaLimiteRespuestaDto>(model)
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<FechaLimiteRespuestaDto>
+                {
+                    success = false,
+                    message = "Error calculando fecha limite de respuesta",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "IdTipoTramite",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ],
+                    data = null!
+                };
+            }
+        }
+
+        private static HashSet<DateTime> BuildHolidaySet(IEnumerable<string> holidayStrings)
+        {
+            var holidays = new HashSet<DateTime>();
+            foreach (var item in holidayStrings)
+            {
+                if (DateTime.TryParse(item, out var date))
+                {
+                    holidays.Add(date.Date);
+                }
+            }
+
+            return holidays;
+        }
+
+        private static DateTime CalculateBusinessDueDate(DateTime startDate, int businessDays, HashSet<DateTime> holidays)
+        {
+            var current = startDate.Date;
+            var added = 0;
+
+            while (added < businessDays)
+            {
+                current = current.AddDays(1);
+                if (IsBusinessDay(current, holidays))
+                {
+                    added++;
+                }
+            }
+
+            return current;
+        }
+
+        private static bool IsBusinessDay(DateTime date, HashSet<DateTime> holidays)
+        {
+            if (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            {
+                return false;
+            }
+
+            return !holidays.Contains(date.Date);
+        }
+    }
+
+    public sealed class FechaLimiteRespuestaModel
+    {
+        public int IdTipoTramite { get; set; }
+        public int IdPlantilla { get; set; }
+        public int DiasVencimiento { get; set; }
+        public string FechaLimiteRespuesta { get; set; } = string.Empty;
+    }
+}

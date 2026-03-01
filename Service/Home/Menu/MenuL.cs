@@ -1,31 +1,52 @@
-﻿using DocuArchiCore.Abstractions.Security;
+﻿using AutoMapper;
+using DocuArchiCore.Abstractions.Security;
+using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.Home.Menu;
 using MiApp.DTOs.DTOs.Radicacion.PlatillaRadicado;
+using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Models.Models.GestorDocumental.usuario;
 using MiApp.Models.Models.Home.Menu;
 using MiApp.Repository.ErrorController;
+using MiApp.Repository.Repositorio.Home.Menu;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
-using System.Dynamic;
-using System.Text.Json;
+using MiApp.Services.Service.Seguridad.Autorizacion.Claims;
+using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
+using MiApp.Services.Service.Usuario;
+using System.Diagnostics;
+
 namespace MiApp.Services.Service.Home.Menu
 {
     public interface IMenuL
     {
-        Task<AppResponse<object>> FiltraEstructuraPermisosMenuPrincipal(
+        Task<Repository.ErrorController.AppResponse<object>> FiltraEstructuraPermisosMenuPrincipal(
             string tipoModulo,
+            int idUusuarioGestion,
             List<RaMenuPrincipal> raMenuPrincipal,
             string defaultDbAlias);
+        Task<AppResponses<object>> InicioMenuPrincipal(int idUusuarioGestion);
     }
-    public  class MenuL: IMenuL
+    public class MenuL : IMenuL
     {
         private readonly ISesionRadicacion sesionRadicacion;
         private readonly ISesionWorkflow sesionWorkflow;
         private readonly ISesionGestionDocumental sesionGestionDocumental;
         private readonly IPermisosPlantillaR _permisosPlantillaRadicadoR;
-        public MenuL(ISesionRadicacion permisosPlantillaR, ISesionWorkflow sesionWorkflow, ISesionGestionDocumental sesionGestionDocumental, IPermisosPlantillaR permisosPlantillaRadicadoR)
+        private readonly ISesionActual _sesionActual;
+        private readonly IMenuR _menuR;
+        private readonly IMapper mapper;
+        private readonly ICurrentUserService _currentUser;
+        private readonly IRemitDestInternoR _remitDestInternoR;
+        public MenuL(ISesionRadicacion permisosPlantillaR, ISesionWorkflow sesionWorkflow, ISesionGestionDocumental sesionGestionDocumental, IPermisosPlantillaR permisosPlantillaRadicadoR, ISesionActual sesionActual, IMenuR menuR, IMapper mapper, ICurrentUserService currentUser, IRemitDestInternoR remitDestInternoR)
         {
             sesionRadicacion = permisosPlantillaR;
             this.sesionWorkflow = sesionWorkflow;
             this.sesionGestionDocumental = sesionGestionDocumental;
             _permisosPlantillaRadicadoR = permisosPlantillaRadicadoR;
+            _sesionActual = sesionActual;
+            _menuR = menuR;
+            this.mapper = mapper;
+            _currentUser = currentUser;
+            _remitDestInternoR = remitDestInternoR;
         }
 
         /// <summary>
@@ -37,28 +58,38 @@ namespace MiApp.Services.Service.Home.Menu
         /// <param name="raMenuPrincipal"></param>
         /// <param name="defaultDbAlias"></param>
         /// <returns></returns>
-        public async Task<AppResponse<object>> FiltraEstructuraPermisosMenuPrincipal(string tipoModulo,
-                                                                                     List<RaMenuPrincipal> raMenuPrincipal,
-                                                                                     string defaultDbAlias)
+        public async Task<Repository.ErrorController.AppResponse<object>> FiltraEstructuraPermisosMenuPrincipal(string tipoModulo,
+                                                                                                                int idUusuarioGestion,
+                                                                                                                List<RaMenuPrincipal> raMenuPrincipal,
+                                                                                                                string defaultDbAlias)
         {
             try
             {
                 var nodosNoPermitidos = new List<string>();
+                var permisos = _currentUser.Permisos;
+                // ----------------------------------------
+                // PERMISOS WORKFLOW 
+                // ----------------------------------------  
+                if (!_currentUser.HasPermission("wf.diagramador")) {
 
-                // ----------------------------------------
-                // PERMISOS WORKFLOW
-                // ----------------------------------------
-                if (sesionWorkflow.WF_DIAGRAMADOR == 0)
-                {
                     nodosNoPermitidos.AddRange(new[]
                     {
-                "WF-DR-06", "WF-DF-07",
-                "WF-GF-04", "WF-GF-05"
-            });
+                     "WF-DR-06", "WF-DF-07"
+                     
+                    });
                 }
-
-                if (sesionWorkflow.UTIL_CONSULTA_FJUJOS_TAREA == 0)
+                if (!_currentUser.HasPermission("wf.tarea.flujos.consultar"))
                     nodosNoPermitidos.Add("WF-TR-02");
+                //-----------------------------------------
+                //Modulo gestión SII
+                //----------------------------------------
+                if (!_currentUser.HasPermission("wf.flujo.gestionar"))
+                    nodosNoPermitidos.Add("WF-GF-04");
+                //-----------------------------------------
+                //Modulo migración SII
+                //----------------------------------------
+                if (!_currentUser.HasPermission("wf.sii.modulo.migracion"))
+                    nodosNoPermitidos.Add("WF-GF-05");
 
                 if (tipoModulo != "WORKFLOW DOCUMENTAL")
                     nodosNoPermitidos.Add("WF-PC-09");
@@ -67,49 +98,93 @@ namespace MiApp.Services.Service.Home.Menu
                     nodosNoPermitidos.Add("DA-CLI-02");
 
                 // ----------------------------------------
-                // PERMISOS RADICACIÓN
+                // PERMISOS RADICACIÓN   ra.interna.radicacion
                 // ----------------------------------------
-                if (sesionRadicacion.RA_PERMISO_GESTION_CORRESPONDENCIA_SIMPLE == 0)
+                if (!_currentUser.HasPermission("ra.correspondencia.gestion.simple"))
                     nodosNoPermitidos.Add("CR-HR-12");
-
-                if (sesionRadicacion.RA_PERMISO_RADICACION_INTERNA == 0)
+                // ----------------------------------------
+                // Permiso radicacion interna
+                // RA_PERMISO_RADICACION_INTERNA  
+                // ----------------------------------------
+                if (!_currentUser.HasPermission("ra.interna.radicacion"))
                     nodosNoPermitidos.Add("CR-HR-13");
-
-                if (sesionRadicacion.RA_PERMISO_RADICACION_INTERNA_CONSULTA == 0)
+             
+                // ----------------------------------------
+                // Permiso radicacion interna consulta
+                // RA_PERMISO_RADICACION_INTERNA_CONSULTA 
+                // ----------------------------------------
+                if (!_currentUser.HasPermission("ra.interna.consultar"))
                     nodosNoPermitidos.Add("CR-HR-14");
-
-                if (sesionRadicacion.RA_PERMISO_REMISION_CORRESPONDENCIA_INTERNA == 0)
+                
+                // ----------------------------------------
+                // Permiso remision radicacion interna
+                // RA_PERMISO_REMISION_CORRESPONDENCIA_INTERNA
+                // ----------------------------------------
+                if (!_currentUser.HasPermission("ra.correspondencia.remision.interna"))
                     nodosNoPermitidos.Add("CR-CR-07");
-
-                if (sesionRadicacion.RA_PERMISO_GESTION_RESPUESTA == 0)
+                
+                // ----------------------------------------
+                // Permiso gestión respuesta
+                // RA_PERMISO_GESTION_RESPUESTA
+                // ----------------------------------------
+                if (!_currentUser.HasPermission("ra.gestion.respuesta"))
                 {
                     nodosNoPermitidos.Add("CR-GT-01");
                     nodosNoPermitidos.Add("CR-RE-04");
                 }
-
-                if (sesionRadicacion.RA_PERMISO_HISTORIAL_CORRESPONDENCIA == 0)
+                
+                // ----------------------------------------
+                // Permiso historial de gestión
+                // RA_PERMISO_HISTORIAL_CORRESPONDENCIA
+                // ----------------------------------------
+                if (!_currentUser.HasPermission("ra.correspondencia.historial"))
                     nodosNoPermitidos.Add("CR-HR-02");
+                int permisoRadicado = _currentUser.HasPermission("ra.radicado.crear") ? 1 : 0;
+                int permisoConsultaRad = _currentUser.HasPermission("ra.consultar") ? 1 : 0;
 
-                int permisoRadicado = sesionRadicacion.RA_PERMISO_RADICADO;
-                int permisoConsultaRad = sesionRadicacion.RA_PERMISO_CONSULTA;
+
 
                 // ========================================================================
                 // CONSULTA PLANTILLAS RADICADO (FUERTEMENTE TIPADA)
                 // ========================================================================
-                AppResponse<List<PlantillaRadicadoDTO>> retPlantilla = null;
+                RemitDestInterno? remitedest = null;
+                AppResponse<List<PlantillaRadicadoDTO>>? retPlantilla = null;
 
-                if (permisoRadicado != 0 || permisoConsultaRad != 0)
+                // 🔹 Solo si NO es gestor documental
+                if (tipoModulo != "GESTOR DOCUMENTAL")
+                {
+                    var restRemitDest = await _remitDestInternoR
+                        .SolicitaEstructuraIdUsuarioGestion(idUusuarioGestion, defaultDbAlias);
+
+                    if (!restRemitDest.success || restRemitDest.data == null)
+                    {
+                        return new Repository.ErrorController.AppResponse<object>
+                        {
+                            Success = false,
+                            Message = restRemitDest?.message ?? "Imposible encontrar el usuario gestión",
+                            ErrorMessage = restRemitDest?.message,
+                            Data = null
+                        };
+                    }
+
+                    remitedest = restRemitDest.data;
+                }
+
+                // 🔹 Evaluación correcta de permisos
+                if (
+                    (permisoRadicado != 0 || permisoConsultaRad != 0) &&
+                    tipoModulo != "GESTOR DOCUMENTAL" &&
+                    remitedest != null
+                )
                 {
                     retPlantilla = await _permisosPlantillaRadicadoR
                         .SolicitaPlantillasRadicadoPermitidasUsuarioRadicador(
-                            sesionRadicacion.RA_ID_USUARIO,
+                            remitedest.Relacion_Id_Usuario_Radicacion,
                             defaultDbAlias);
 
-                    // Validación total
-                    if (retPlantilla == null ||
-                        retPlantilla.Success != true)
+                    if (retPlantilla == null || !retPlantilla.Success)
                     {
-                        return new AppResponse<object>
+                        return new Repository.ErrorController.AppResponse<object>
                         {
                             Success = false,
                             Message = retPlantilla?.Message ?? "NO_RESULT",
@@ -119,72 +194,114 @@ namespace MiApp.Services.Service.Home.Menu
                     }
                 }
 
+
                 // ========================================================================
                 // MÉTODO LOCAL PARA AGREGAR NODOS DINÁMICOS
                 // ========================================================================
-                void AgregarNodosDinamicos(string padreNode, string pageName, string nodePrefix)
-                {
-                    try
-                    {
-                        // Si NO hay permiso ↓
-                        if (permisoRadicado != 1 || retPlantilla == null)
-                        {
-                            nodosNoPermitidos.Add(padreNode);
-                            return;
-                        }
+                //void AgregarNodosDinamicos(string padreNode, string pageName, string nodePrefix)
+                //{
+                //    try
+                //    {
+                //        // Si NO hay permiso ↓
+                //        if (permisoRadicado != 1 || retPlantilla == null)
+                //        {
+                //            nodosNoPermitidos.Add(padreNode);
+                //            return;
+                //        }
 
-                        if (retPlantilla.Message == "NO_RECORD_FOUND" ||
-                            retPlantilla.Data == null ||
-                            retPlantilla.Data.Count == 0)
-                        {
-                            nodosNoPermitidos.Add(padreNode);
-                            return;
-                        }
+                //        if (retPlantilla.Message == "NO_RECORD_FOUND" ||
+                //            retPlantilla.Data == null ||
+                //            retPlantilla.Data.Count == 0)
+                //        {
+                //            nodosNoPermitidos.Add(padreNode);
+                //            return;
+                //        }
 
-                        // Buscar nodo padre
-                        var padre = raMenuPrincipal.FirstOrDefault(x =>
-                            x.ValueNode.Equals(padreNode, StringComparison.OrdinalIgnoreCase));
+                //        // Buscar nodo padre
+                //        var padre = raMenuPrincipal.FirstOrDefault(x =>
+                //            x.ValueNode.Equals(padreNode, StringComparison.OrdinalIgnoreCase));
 
-                        if (padre == null)
-                        {
-                            throw new Exception($"El ítem {padreNode} no existe en el menú.");
-                        }
+                //        if (padre == null)
+                //        {
+                //            throw new Exception($"El ítem {padreNode} no existe en el menú.");
+                //        }
 
-                        int contador = 1500000;
+                //        int contador = 1500000;
 
-                        foreach (var item in retPlantilla.Data)
-                        {
-                            raMenuPrincipal.Add(new RaMenuPrincipal
-                            {
-                                IdPadre = padre.IdMenuPrincipal,
-                                IdMenuPrincipal = contador,
-                                IdPlantilla = item.System_Plantilla_Radicado_id_Plantilla,
-                                TipoPlantilla = item.TIPO_PLANTILLA,
-                                ValueNode = $"{nodePrefix}-{contador}",
-                                ValueCard = $"{nodePrefix}_card_boton-{contador}",
-                                TIpoModulo = "RD",
-                                UrlNode = "/Radicacion/",
-                                PageName = pageName,
-                                NombreModulo = item.NOMBRE_PLANTILLA_RADICADO,
-                                Icono = "fa-regular fa-mailbox-open-letter",
-                                NodoPlantillaRadicado = item.NOMBRE_PLANTILLA_RADICADO
-                            });
+                //        foreach (var item in retPlantilla.Data)
+                //        {
+                //            raMenuPrincipal.Add(new RaMenuPrincipal
+                //            {
+                //                IdPadre = padre.IdMenuPrincipal,
+                //                IdMenuPrincipal = contador,
+                //                IdPlantilla = item.System_Plantilla_Radicado_id_Plantilla,
+                //                TipoPlantilla = item.TIPO_PLANTILLA,
+                //                ValueNode = $"{nodePrefix}-{contador}",
+                //                ValueCard = $"{nodePrefix}_card_boton-{contador}",
+                //                TIpoModulo = "RD",
+                //                UrlNode = "/Radicacion/",
+                //                PageName = pageName,
+                //                NombreModulo = item.NOMBRE_PLANTILLA_RADICADO,
+                //                Icono = "fa-regular fa-mailbox-open-letter",
+                //                NodoPlantillaRadicado = item.NOMBRE_PLANTILLA_RADICADO
+                //            });
 
-                            contador++;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        nodosNoPermitidos.Add(padreNode);
-                        Console.WriteLine($"ERROR agregando nodos dinámicos {padreNode}: {ex.Message}");
-                    }
-                }
+                //            contador++;
+                //        }
+                //    }
+                //    catch (Exception ex)
+                //    {
+                //        nodosNoPermitidos.Add(padreNode);
+                //        Console.WriteLine($"ERROR agregando nodos dinámicos {padreNode}: {ex.Message}");
+                //    }
+                //}
+                //int contadorGlobal = 1500000;
+                //void AgregarNodosDinamicos(string padreNode, string pageName, string nodePrefix)
+                //{
+                //    try
+                //    {
+                //        if ((permisoRadicado != 1 && permisoConsultaRad != 1))
+                //            return;
+
+                //        if (retPlantilla?.Data == null || retPlantilla.Data.Count == 0)
+                //            return;
+
+                //        var padre = raMenuPrincipal.FirstOrDefault(x =>
+                //            x.ValueNode.Equals(padreNode, StringComparison.OrdinalIgnoreCase));
+
+                //        if (padre == null)
+                //            return;
+
+                //        foreach (var item in retPlantilla.Data)
+                //        {
+                //            raMenuPrincipal.Add(new RaMenuPrincipal
+                //            {
+                //                IdPadre = padre.IdMenuPrincipal,
+                //                IdMenuPrincipal = contadorGlobal++,
+                //                IdPlantilla = item.System_Plantilla_Radicado_id_Plantilla,
+                //                TipoPlantilla = item.TIPO_PLANTILLA,
+                //                ValueNode = $"{nodePrefix}-{contadorGlobal}",
+                //                ValueCard = $"{nodePrefix}_card_boton-{contadorGlobal}",
+                //                TIpoModulo = "RD",
+                //                UrlNode = "/Radicacion/",
+                //                PageName = pageName,
+                //                NombreModulo = item.NOMBRE_PLANTILLA_RADICADO,
+                //                Icono = "fa-regular fa-mailbox-open-letter",
+                //                NodoPlantillaRadicado = item.NOMBRE_PLANTILLA_RADICADO
+                //            });
+                //        }
+                //    }
+                //    catch (Exception ex)
+                //    {
+                //        Console.WriteLine($"ERROR agregando nodos dinámicos {padreNode}: {ex.Message}");
+                //    }
+                //}
 
                 // ========================================================================
                 // CREAR NODOS DINÁMICOS
                 // ========================================================================
-                AgregarNodosDinamicos("CR-PR-11", "Radicacion", "CR-PR-11-1");
-                AgregarNodosDinamicos("CR-PR-15", "ConsultaRadicacion", "CR-PR-15-1");
+                //AgregarNodosDinamicos("CR-PR-11", "Radicacion", "CR-PR-11-1");
+                //AgregarNodosDinamicos("CR-PR-15", "ConsultaRadicacion", "CR-PR-15-1");
 
                 // ========================================================================
                 // FILTRAR NODOS NO PERMITIDOS + DESCENDIENTES
@@ -208,14 +325,13 @@ namespace MiApp.Services.Service.Home.Menu
                             BuscarHijos(hijo);
                     }
                 }
-
                 foreach (var id in idsNoPermitidos.ToList())
                     BuscarHijos(id);
 
                 var listaFiltrada = raMenuPrincipal
                     .Where(n => !idsNoPermitidos.Contains((int)n.IdMenuPrincipal))
                     .ToList();
-
+                Console.WriteLine(listaFiltrada.ToList());
                 return new AppResponse<object>
                 {
                     Success = true,
@@ -235,257 +351,91 @@ namespace MiApp.Services.Service.Home.Menu
             }
         }
 
+        public async Task<AppResponses<object>> InicioMenuPrincipal(int idUusuarioGestion)
+        {
+            try
+            {
+                string tipo = _sesionActual.TIPOMODULO switch
+                {
+                    "WORKFLOW DOCUMENTAL" => "WF",
+                    "GESTOR DOCUMENTAL" => "",
+                    "DOCUARCHI CONTENEDOR" => "DA",
+                    _ => ""
+                };
+                var result = await _menuR.SolicitaEstructuraMenuPrincipal(
+                   tipo,
+                   _sesionActual.DefaultDbAlias
+               );
 
-        //public async Task<AppResponse<object>> FiltraEstructuraPermisosMenuPrincipal(
-        //    string tipoModulo,
-        //    List<RaMenuPrincipal> raMenuPrincipal,
-        //    string defaultDbAlias)
-        //{
-        //    try
-        //    {
-        //        var nodosNoPermitidos = new List<string>();
+                if (result == null || result.Success != true || result.Data == null)
+                {
+                    var errorResponse = new AppResponses<object>
+                    {
+                        success = false,
+                        message = result?.Message ?? "No se pudo obtener la estructura del menú principal.",
+                        errors = new[] { 
+                           new  AppError { 
+                                Type = "MenuError", 
+                                Message = result?.ErrorMessage ?? result?.Message, 
+                                Field = null
+                            }
+                        },
+                        data = null
+                    };
 
-        //        // -------------------------------
-        //        // PERMISOS WORKFLOW
-        //        // -------------------------------
-        //        if (sesionWorkflow.WF_DIAGRAMADOR == 0)
-        //        {
-        //            nodosNoPermitidos.AddRange(new[]
-        //            {
-        //                "WF-DR-06", "WF-DF-07",
-        //                "WF-GF-04", "WF-GF-05"
-        //            });
-        //        }
-
-        //        var valor = sesionWorkflow.UTIL_CONSULTA_FJUJOS_TAREA;
-        //        int permisoConsulta = valor;
-        //        if (permisoConsulta == 0) nodosNoPermitidos.Add("WF-TR-02");
-
-        //        if (tipoModulo != "WORKFLOW DOCUMENTAL")
-        //            nodosNoPermitidos.Add("WF-PC-09");
-
-        //        if (tipoModulo != "DOCUARCHI CONTENEDOR")
-        //            nodosNoPermitidos.Add("DA-CLI-02");
-
-        //        // -------------------------------
-        //        // PERMISOS RADICACIÓN
-        //        // -------------------------------
-        //        valor = sesionRadicacion.RA_PERMISO_GESTION_CORRESPONDENCIA_SIMPLE;
-        //        if (valor  == 0)
-        //            nodosNoPermitidos.Add("CR-HR-12");
-
-        //        valor = sesionRadicacion.RA_PERMISO_RADICACION_INTERNA;
-        //        if (valor  == 0)
-        //            nodosNoPermitidos.Add("CR-HR-13");
-
-        //        valor = sesionRadicacion.RA_PERMISO_RADICACION_INTERNA_CONSULTA;
-        //        if (valor == 0)
-        //            nodosNoPermitidos.Add("CR-HR-14");
-
-        //        valor = sesionRadicacion.RA_PERMISO_REMISION_CORRESPONDENCIA_INTERNA;
-        //        if (valor == 0)
-        //            nodosNoPermitidos.Add("CR-CR-07");
-
-        //        valor = sesionRadicacion.RA_PERMISO_GESTION_RESPUESTA;
-        //        if (valor == 0)
-        //        {
-        //            nodosNoPermitidos.Add("CR-GT-01");
-        //            nodosNoPermitidos.Add("CR-RE-04");
-        //        }
-
-        //        // -------------------------------
-        //        // Más permisos (historial, control, radicado)
-        //        // -------------------------------
-        //        valor = sesionRadicacion.RA_PERMISO_HISTORIAL_CORRESPONDENCIA;
-        //        if (valor == 0)
-        //            nodosNoPermitidos.Add("CR-HR-02");
-
-        //        int permisoRadicado = sesionRadicacion.RA_PERMISO_RADICADO;
-        //        int permisoConsultaRad = sesionRadicacion.RA_PERMISO_CONSULTA;
-
-        //        // ----------------------------------------------------
-        //        // PLANTILLAS DE RADICACIÓN
-        //        // ----------------------------------------------------
-        //        AppResponse<object> retPlantilla = null;
-
-        //        if (permisoRadicado != 0 || permisoConsultaRad != 0)
-        //        {
-        //            retPlantilla = await _permisosPlantillaRadicadoR
-        //                .SolicitaPlantillasRadicadoPermitidasUsuarioRadicador(
-        //                    sesionRadicacion.RA_ID_USUARIO,
-        //                    defaultDbAlias);
-
-        //            if (!retPlantilla.Success)
-        //            {
-        //                return new AppResponse<object>
-        //                {
-        //                    Success = false,
-        //                    Message = retPlantilla.Message,
-        //                    ErrorMessage = retPlantilla.ErrorMessage,
-        //                    Data = null
-        //                };
-        //            }
-        //        }
-
-        //        // ============================================================
-        //        // 🔥 Add Child Nodes dynamically (CR-PR-11)
-        //        // ============================================================
-        //        if (permisoRadicado == 1 && retPlantilla != null)
-        //        {
-        //            if (retPlantilla.Message != "NO_RECORD_FOUND")
-        //            {
-        //                var padre = raMenuPrincipal.FirstOrDefault(x =>
-        //                    x.ValueNode.Equals("CR-PR-11", StringComparison.OrdinalIgnoreCase));
-
-        //                if (padre == null)
-        //                {
-        //                    return new AppResponse<object>
-        //                    {
-        //                        Success = false,
-        //                        Message = "Item CR-PR-11 no encontrado.",
-        //                        ErrorMessage = "CR-PR-11 no existe.",
-        //                        Data = null
-        //                    };
-        //                }
-
-        //                int contador = 1500000;
-        //                var lista = retPlantilla.Data as List<dynamic>;
-
-        //                foreach (var item in lista)
-        //                {
-        //                    raMenuPrincipal.Add(new RaMenuPrincipal
-        //                    {
-        //                        IdPadre = padre.IdMenuPrincipal,
-        //                        IdMenuPrincipal = contador,
-        //                        IdPlantilla = item.System_Plantilla_Radicado_id_Plantilla,
-        //                        TipoPlantilla = item.TIPO_PLANTILLA,
-        //                        ValueNode = $"CR-PR-11-1-{contador}",
-        //                        ValueCard = $"CR-PR-11-1_card_boton-{contador}",
-        //                        TIpoModulo = "RD",
-        //                        UrlNode = "/Radicacion/",
-        //                        PageName = "Radicacion",
-        //                        NombreModulo = item.NOMBRE_PLANTILLA_RADICADO,
-        //                        Icono = "fa-regular fa-mailbox-open-letter",
-        //                        NodoPlantillaRadicado = item.NOMBRE_PLANTILLA_RADICADO
-        //                    });
-
-        //                    contador++;
-        //                }
-        //            }
-        //            else
-        //            {
-        //                nodosNoPermitidos.Add("CR-PR-11");
-        //            }
-        //        }
-        //        else
-        //        {
-        //            nodosNoPermitidos.Add("CR-PR-11");
-        //        }
-
-        //        // ============================================================
-        //        // 🔥 Add Child Nodes dynamically (CR-PR-15)
-        //        // ============================================================
-        //        if (permisoRadicado == 1 && retPlantilla != null)
-        //        {
-        //            if (retPlantilla.Message != "NO_RECORD_FOUND")
-        //            {
-        //                var padre = raMenuPrincipal.FirstOrDefault(x =>
-        //                    x.ValueNode.Equals("CR-PR-15", StringComparison.OrdinalIgnoreCase));
-
-        //                if (padre == null)
-        //                {
-        //                    return new AppResponse<object>
-        //                    {
-        //                        Success = false,
-        //                        Message = "Item CR-PR-15 no encontrado.",
-        //                        ErrorMessage = "CR-PR-15 no existe.",
-        //                        Data = null
-        //                    };
-        //                }
-
-        //                int contador = 1500000;
-        //                var lista = retPlantilla.Data as List<dynamic>;
-
-        //                foreach (var item in lista)
-        //                {
-        //                    raMenuPrincipal.Add(new RaMenuPrincipal
-        //                    {
-        //                        IdPadre = padre.IdMenuPrincipal,
-        //                        IdMenuPrincipal = contador,
-        //                        IdPlantilla = item.System_Plantilla_Radicado_id_Plantilla,
-        //                        TipoPlantilla = item.TIPO_PLANTILLA,
-        //                        ValueNode = $"CR-PR-15-1-{contador}",
-        //                        ValueCard = $"CR-PR-15-1_card_boton-{contador}",
-        //                        TIpoModulo = "RD",
-        //                        UrlNode = "/Radicacion/",
-        //                        PageName = "ConsultaRadicacion",
-        //                        NombreModulo = item.NOMBRE_PLANTILLA_RADICADO,
-        //                        Icono = "fa-regular fa-mailbox-open-letter",
-        //                        NodoPlantillaRadicado = item.NOMBRE_PLANTILLA_RADICADO
-        //                    });
-
-        //                    contador++;
-        //                }
-        //            }
-        //            else
-        //            {
-        //                nodosNoPermitidos.Add("CR-PR-15");
-        //            }
-        //        }
-        //        else
-        //        {
-        //            nodosNoPermitidos.Add("CR-PR-15");
-        //        }
-
-        //        // ============================================================
-        //        // 🔍 FILTRAR NODOS Y TODOS SUS HIJOS
-        //        // ============================================================
-        //        var idsNoPermitidos = new HashSet<int>(
-        //            raMenuPrincipal
-        //                .Where(x => nodosNoPermitidos.Contains(x.ValueNode, StringComparer.OrdinalIgnoreCase))
-        //                .Select(x => (int)x.IdMenuPrincipal)
-        //        );
-
-        //        void BuscarHijos(int idPadre)
-        //        {
-        //            var hijos = raMenuPrincipal
-        //                .Where(x => x.IdPadre == idPadre)
-        //                .Select(x => (int)x.IdMenuPrincipal)
-        //                .ToList();
-
-        //            foreach (var hijo in hijos)
-        //            {
-        //                if (idsNoPermitidos.Add(hijo))
-        //                    BuscarHijos(hijo);
-        //            }
-        //        }
-
-        //        // Agregar los descendientes
-        //        foreach (var id in idsNoPermitidos.ToList())
-        //            BuscarHijos(id);
-
-        //        // Filtrar final
-        //        var listaFiltrada = raMenuPrincipal
-        //            .Where(n => !idsNoPermitidos.Contains((int)n.IdMenuPrincipal))
-        //            .ToList();
-
-        //        return new AppResponse<object>
-        //        {
-        //            Success = true,
-        //            Message = "Estructura del menú principal filtrada correctamente.",
-        //            Data = listaFiltrada
-        //        };
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        return new AppResponse<object>
-        //        {
-        //            Success = false,
-        //            Message = "Error general filtrando estructura del menú principal.",
-        //            ErrorMessage = ex.Message,
-        //            Data = null
-        //        };
-        //    }
-        //}
+                    return errorResponse;
+                }
+                var restMenu = await FiltraEstructuraPermisosMenuPrincipal(
+                   _sesionActual.TIPOMODULO, idUusuarioGestion,
+                   result.Data,
+                   _sesionActual.DefaultDbAlias
+               );
+                if (restMenu== null || restMenu.Success!=true || restMenu.Data == null)
+                {
+                    var errorResponse = new DTOs.DTOs.Utilidades.AppResponses<object>
+                    {
+                        success = false,
+                        message = restMenu?.Message ?? "No se pudo filtrar la estructura del menú principal.",
+                        errors = new[] {
+                           new  AppError {
+                                Type = "MenuFilterError",
+                                Message = restMenu?.ErrorMessage ?? restMenu?.Message,
+                                Field = null
+                            }
+                        },
+                        data = restMenu.Data
+                    };
+                    return errorResponse;
+                }
+                var menuList = restMenu.Data as List<RaMenuPrincipal>; 
+              
+                List<RaMenuPrincipalDto> dtoList = mapper.Map<List<RaMenuPrincipalDto>>(menuList);
+               
+                var response = new DTOs.DTOs.Utilidades.AppResponses<object>
+                {
+                    success = restMenu.Success,
+                    message = restMenu.Message,
+                    errors = [],
+                    data = dtoList
+                };
+                return response;
+            }
+            catch (Exception ex)
+            {
+                return new DTOs.DTOs.Utilidades.AppResponses<object>
+                {
+                    success = false,
+                    message = ex.Message + "Error general filtrando estructura del menú principal.",
+                    errors = new[] { 
+                        new AppError { 
+                            Type = "GeneralError", 
+                            Message = ex.Message, 
+                            Field = null
+                        }
+                    } ,
+                    data = null
+                };
+            }
+        }
     }
 }
