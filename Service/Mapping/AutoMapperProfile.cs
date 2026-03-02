@@ -18,6 +18,8 @@ namespace MiApp.Services.Service.Mapping
             RelacionTipoRestriccionMapping.Register(this);
             ReturnAutoCompleteMapping.Register(this);
             FechaLimiteRespuestaMapping.Register(this);
+            ListaRadicadosPendientesMapping.Register(this);
         }
     }
 }
+
