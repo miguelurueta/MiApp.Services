@@ -1,22 +1,33 @@
 ﻿using DocuArchiCore.Abstractions.Security;
 using MiApp.Models.Account;
+using MiApp.Models.Models.GestorDocumental.usuario;
+using MiApp.Repositorio.Account;
 using MiApp.Repository.ErrorController;
 using MiApp.Repository.Repositorio.GestorDocumental.usuario;
+using MiApp.Repository.Repositorio.Workflow.Eventos;
+using MiApp.Repository.Repositorio.Workflow.Grupo;
 using MiApp.Repository.Repositorio.Workflow.usuario;
 using MiApp.Repository.Repositorio.Workflow.Usuario;
-using MiApp.Repository.Repositorio.Workflow.Grupo;
-using MiApp.Services.Service.SessionHelper;
-using MiApp.Repository.Repositorio.Workflow.Eventos;
-using MiApp.Services.Service.Usuario;
 using MiApp.Services.Service.DateHelper;
+using MiApp.Services.Service.Seguridad.Autorizacion.Constructoras;
+using MiApp.Services.Service.SessionHelper;
+using MiApp.Services.Service.Usuario;
 using Microsoft.AspNetCore.Http;
-using MiApp.Repositorio.Account;
+using Org.BouncyCastle.Crypto.Modes.Gcm;
+using System.Security.Claims;
 
 namespace MiApp.Services.Service.Workflow.Inicio
 {
     public interface IIncioModuloWorkflowL
     {
         Task<AppResponse<object>> IniciaModuloWorkflow(
+            int idUsuarioWorkflow,
+            string defaultDbAlias,
+            bool registraLog,
+            GestorModulo gestorModulo,
+            bool estadoModuloInicio,
+            string defaultDbAliasGestion);
+        Task<AppResponse<List<Claim>>> IniciaModuloWorkflowToken(
             int idUsuarioWorkflow,
             string defaultDbAlias,
             bool registraLog,
@@ -42,7 +53,8 @@ namespace MiApp.Services.Service.Workflow.Inicio
         private readonly IDateHelper dateHelper;
         private readonly ISesionActual _sesionActual;
         private readonly IGestorModuloR _GestorModuloR;
-        public IncioModuloWorkflowL(ISesionWorkflow sesion, IPermisosUsuarioWorkflowR permisosUsuarioWorkflowR, IWfPerfilDiagramadorR wfPerfilDiagramadorR, IUsuarioWorkflowR usuarioWorkflowR, IIntervaloAlarmasUsuarioR intervaloAlarmasUsuarioR, IGruposWorkflowR gruposWorkflowR, IScriptActividadesR scriptActividadesR, ILogUsuarioR logUsuarioR, IRemitDestInternoR remitDestInternoR, IRemitDestInternoPerfilProduccionR remitDestInternoPerfilProduccionR, IHttpContextAccessor httpContextAccessor, ISesionGeneral sesionGeneral, IIpHelper ipHelper, IDateHelper dateHelper, ISesionActual sesionActual, IGestorModuloR gestorModuloR)
+        private readonly PermissionClaimsOrchestrator _permOrchestrator;
+        public IncioModuloWorkflowL(ISesionWorkflow sesion, IPermisosUsuarioWorkflowR permisosUsuarioWorkflowR, IWfPerfilDiagramadorR wfPerfilDiagramadorR, IUsuarioWorkflowR usuarioWorkflowR, IIntervaloAlarmasUsuarioR intervaloAlarmasUsuarioR, IGruposWorkflowR gruposWorkflowR, IScriptActividadesR scriptActividadesR, ILogUsuarioR logUsuarioR, IRemitDestInternoR remitDestInternoR, IRemitDestInternoPerfilProduccionR remitDestInternoPerfilProduccionR, IHttpContextAccessor httpContextAccessor, ISesionGeneral sesionGeneral, IIpHelper ipHelper, IDateHelper dateHelper, ISesionActual sesionActual, IGestorModuloR gestorModuloR, PermissionClaimsOrchestrator permOrchestrator)
         {
             _sesion = sesion;
             _permisosUsuarioWorkflowR = permisosUsuarioWorkflowR;
@@ -60,10 +72,69 @@ namespace MiApp.Services.Service.Workflow.Inicio
             this.dateHelper = dateHelper;
             _sesionActual = sesionActual;
             _GestorModuloR = gestorModuloR;
+            _permOrchestrator = permOrchestrator;
         }
 
 
-
+        public async Task<AppResponse<List<Claim>>>IniciaModuloWorkflowToken(
+            int idUsuarioWorkflow,
+            string defaultDbAlias,
+            bool registraLog,
+            GestorModulo gestorModulo,
+            bool estadoModuloInicio,
+            string defaultDbAliasGestion)
+        {
+            try{
+               
+                var RestPermisoWF = await _permisosUsuarioWorkflowR.SolicitaPermisosPerfilUsuarioWorkflow(idUsuarioWorkflow, defaultDbAlias);
+                if (!RestPermisoWF.Success)
+                {
+                    return new AppResponse<List<Claim>>
+                    {
+                        Success = false,
+                        Message = "No fue posible asignar permisos al usuario workflow " + RestPermisoWF.Message,
+                        ErrorMessage = RestPermisoWF.ErrorMessage,
+                        Data = null,
+                        Meta = RestPermisoWF.Meta
+                    };
+                }
+                //var r = new List<PermisosUsuarioWorkflow>();
+                //r.Add(RestPermisoWF.Data);
+                var RestPermisoWFD = await _wfPerfilDiagramadorR.SolicitaPermisosClaimPerfilUsuarioWorkflow(idUsuarioWorkflow, defaultDbAlias);
+                if (!RestPermisoWFD.Success)
+                {
+                    return new AppResponse<List<Claim>>
+                    {
+                        Success = false,
+                        Message = "No fue posible asignar permisos de diagramador al usuario workflow " + RestPermisoWFD.Message,
+                        ErrorMessage = RestPermisoWFD.ErrorMessage,
+                        Data = null,
+                        Meta = RestPermisoWFD.Meta
+                    };
+                }
+                var permClaims = _permOrchestrator.Build(null,
+                                                        RestPermisoWF.Data,
+                                                        RestPermisoWFD.Data,
+                                                        null);
+                var claims = new List<Claim>();
+                claims.AddRange(permClaims);
+                return new AppResponse<List<Claim>>
+                {
+                    Success = true,
+                    Message = "YES",
+                    Data = claims
+                };
+            } catch (Exception ex)
+            {
+                return new AppResponse<List<Claim>>
+                {
+                    Success = false,
+                    Message = "Error al iniciar módulo workflow: " + ex.Message,
+                    ErrorMessage = ex.Message,
+                    Data = null
+                };
+            } 
+        }
         // ... ctor con todas las dependencias arriba inyectadas
 
         public async Task<AppResponse<object>> IniciaModuloWorkflow(
@@ -92,7 +163,7 @@ namespace MiApp.Services.Service.Workflow.Inicio
                 sesionGeneral.DefaultDbAliasWF = defaultDbAlias;
 
                 // ============================================================
-                // 1️⃣ Permisos de usuario Workflow
+                // 1️⃣ permisos de usuario Workflow
                 // ============================================================
                 var rest = await _permisosUsuarioWorkflowR
                     .AsignaPermisosPerfilUsuarioWorkflow(idUsuarioWorkflow, defaultDbAlias);
@@ -108,7 +179,7 @@ namespace MiApp.Services.Service.Workflow.Inicio
                         Meta = rest.Meta
                     };
                 }
-                // OJO: aquí ya NO iteramos Rest.Data ni usamos Session.
+                // OJO: aquí ya NO iteramos Rest.data ni usamos Session.
                 // El repositorio ya asignó todo directo a _sesion.
 
                 // ============================================================
@@ -132,12 +203,12 @@ namespace MiApp.Services.Service.Workflow.Inicio
                 
                 IDictionary<string, object> diccionario = null;
 
-                // 1️⃣ Si Data es IDictionary<string, object>
+                // 1️⃣ Si data es IDictionary<string, object>
                 if (rest?.Data is IDictionary<string, object> dict)
                 {
                     diccionario = dict;
                 }
-                // 2️⃣ Si Data es Dictionary<string, object>
+                // 2️⃣ Si data es Dictionary<string, object>
                 else if (rest?.Data is Dictionary<string, object> dict2)
                 {
                     diccionario = dict2;
@@ -251,7 +322,7 @@ namespace MiApp.Services.Service.Workflow.Inicio
                 }
 
                 // 🧠 Aquí antes hacías:
-                //   For Each item In RetCompilaEvento.Data
+                //   For Each item In RetCompilaEvento.data
                 //       SetSessionValue(item.Key, item.Value)
                 //       GlobalStore.Set(item.Key, item.Value)
                 //   Next
@@ -372,55 +443,18 @@ namespace MiApp.Services.Service.Workflow.Inicio
                     var remitDestInterno = await _remitDestInternoR
                         .SolicitaEstructuraIdUsuarioGestion(idUsuarioGestion, defaultDbAliasGestion);
 
-                    if (!remitDestInterno.Success)
+                    if (!remitDestInterno.success)
                     {
                         return new AppResponse<object>
                         {
                             Success = false,
-                            Message = remitDestInterno.Message,
-                            ErrorMessage = remitDestInterno.Message,
-                            Data = null,
-                            Meta = remitDestInterno.Meta
+                            Message = remitDestInterno.message,
+                            ErrorMessage = remitDestInterno.message,
+                            Data = null
                         };
                     }
 
-                    //var retDocuarchi = await IniciaAplicacionDocuarchi(
-                    //    remitDestInterno.Data.RELACION_DA,
-                    //    defaultDbAliasGestion,
-                    //    false);
-
-                    //if (!retDocuarchi.Success)
-                    //{
-                    //    return new AppResponse<object>
-                    //    {
-                    //        Success = false,
-                    //        Message = retDocuarchi.Message,
-                    //        ErrorMessage = retDocuarchi.ErrorMessage,
-                    //        Data = null,
-                    //        Meta = retDocuarchi.Meta
-                    //    };
-                    //}
-
-                    //var retRadicacion = await IniciaAplicacinRadicacion(
-                    //    remitDestInterno.Data.RELACION_ID_USUARIO_RADICACION,
-                    //    defaultDbAliasGestion);
-
-                    //if (!retRadicacion.Success)
-                    //{
-                    //    return new AppResponse<object>
-                    //    {
-                    //        Success = false,
-                    //        Message = retRadicacion.Message,
-                    //        ErrorMessage = retRadicacion.ErrorMessage,
-                    //        Data = null,
-                    //        Meta = retRadicacion.Meta
-                    //    };
-                    //}
-
-                    // Antes: SetSessionValue / GlobalStore
-                    //_sesion.GA_LOGINUSUARIOGESTION = remitDestInterno.Data.Login_Usuario;
-
-                    // Asigna permisos de Gestión (repos ya escriben en _sesion)
+                   
                     var restGestion = await _remitDestInternoPerfilProduccionR
                         .AsignaPermisosPerfilUsuarioGestion(idUsuarioGestion, defaultDbAliasGestion);
 
@@ -437,24 +471,7 @@ namespace MiApp.Services.Service.Workflow.Inicio
                     }
                 }
 
-                // ============================================================
-                // 9️⃣ Sesión de conexión del módulo Workflow (GestorModulo)
-                // ============================================================
-                //_sesion.ID_MODULO = gestorModulo.ID_MODULO;
-                //_sesion.ID_EMPRESA = gestorModulo.EMPRESA_GESTION_DOCUMENTAL_ID_EMPRESA;
-                //_sesion.NOMBRE_MODULO = gestorModulo.NOMBRE_MODULO;
-                //_sesion.IP_SERVER_MODULO = gestorModulo.IP_SERVER_MODULO;
-                //_sesion.DB_NAME_MODULO = gestorModulo.DB_NAME_MODULO;
-                //_sesion.USER_DBMS_MODULO = gestorModulo.USER_DBMS_MODULO;
-                //_sesion.PASW_DBMS_MODULO = gestorModulo.PASW_DBMS_MODULO;
-                //_sesion.TYPE_DBMS_MODULO = gestorModulo.TYPE_DBMS_MODULO;
-                //_sesion.NUMERO_DBMS_CONEX = gestorModulo.NUMERO_DBMS_CONEX;
-                //_sesion.ACTIVA_POOL_DBMS = gestorModulo.ACTIVA_POOL_DBMS;
-                //_sesion.ENCRIPT_PASW = gestorModulo.ENCRIPT_PASW;
-                //_sesion.ACTIVA_WEB_SERVICE = gestorModulo.ACTIVA_WEB_SERVICE;
-                //_sesion.URL_WEB_SERVICE = gestorModulo.URL_WEB_SERVICE;
-                //_sesion.USER_WEB_SERVICE = gestorModulo.USER_WEB_SERVICE;
-                //_sesion.PASW_WEB_SERVICE = gestorModulo.PASW_WEB_SERVICE;
+               
 
                 return new AppResponse<object>
                 {

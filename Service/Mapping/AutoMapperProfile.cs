@@ -1,0 +1,23 @@
+﻿using AutoMapper;
+using MiApp.Services.Service.Mapping.Account;
+using MiApp.Services.Service.Mapping.GeneralControl;
+using MiApp.Services.Service.Mapping.GestorDocumental.Usuario;
+using MiApp.Services.Service.Mapping.Radicacion.Tramite;
+using MiApp.Services.Service.Mapping.Workflow.Usuario;
+namespace MiApp.Services.Service.Mapping
+{
+    public class AutoMapperProfile : Profile
+    {
+        public AutoMapperProfile()
+        {
+            EmpresasMapping.Register(this);
+            RemitDestInternoMapping.Register(this);
+            UsuarioWorkflowMapping.Register(this);
+            CaracterizacionDestInternoMapping.Register(this);
+            FlujosRelacionadosTramiteMapping.Register(this);
+            RelacionTipoRestriccionMapping.Register(this);
+            ReturnAutoCompleteMapping.Register(this);
+            FechaLimiteRespuestaMapping.Register(this);
+        }
+    }
+}
