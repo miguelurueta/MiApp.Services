@@ -35,7 +35,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 {
                     success = false,
                     message = "Validacion fallida",
-                    errors = errors,
+                    errors = [.. errors],
                     data = new ValidarRadicacionEntranteResponseDto { EsValido = false }
                 });
             }

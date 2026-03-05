@@ -1,8 +1,8 @@
 ﻿using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
-using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
+using MiApp.Services.Service.Usuario;
 
 namespace MiApp.Services.Service.Radicacion.Tramite
 {
