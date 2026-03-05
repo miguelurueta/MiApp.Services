@@ -68,8 +68,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     return Validation("Relacion_Id_Usuario_Radicacion", "Usuario radicador relacionado invalido");
                 }
 
+                var requestCanonico = CanonicalizarRequest(request);
                 return await _registrarRepository.RegistrarRadicacionEntranteAsync(
-                    request,
+                    requestCanonico,
                     idUsuarioRadicacion,
                     defaultDbAlias);
             }
@@ -109,6 +110,36 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     }
                 ],
                 data = null!
+            };
+        }
+
+        private static RegistrarRadicacionEntranteRequestDto CanonicalizarRequest(RegistrarRadicacionEntranteRequestDto request)
+        {
+            var campos = request.Campos
+                .Where(c => c != null && c.IdDetallePlantillaRadicado > 0 && !string.IsNullOrWhiteSpace(c.NombreCampo))
+                .Select(c => new CampoRadicacionDto
+                {
+                    IdDetallePlantillaRadicado = c.IdDetallePlantillaRadicado,
+                    NombreCampo = c.NombreCampo.Trim(),
+                    Valor = c.Valor?.Trim() ?? string.Empty
+                })
+                .ToList();
+
+            var radicadosRelacionados = request.RadicadosRelacionados
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
+
+            return new RegistrarRadicacionEntranteRequestDto
+            {
+                IdPlantilla = request.IdPlantilla,
+                TipoRadicacion = request.TipoRadicacion?.Trim() ?? string.Empty,
+                Asunto = request.Asunto?.Trim() ?? string.Empty,
+                Remitente = request.Remitente?.Trim() ?? string.Empty,
+                IdExpediente = request.IdExpediente,
+                EsRelacionado = request.EsRelacionado,
+                RadicadosRelacionados = radicadosRelacionados,
+                Campos = campos
             };
         }
     }
