@@ -1,0 +1,115 @@
+﻿using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.Radicacion.Tramite;
+using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Repository.Repositorio.Radicador.Tramite;
+using MiApp.Services.Service.Usuario;
+
+namespace MiApp.Services.Service.Radicacion.Tramite
+{
+    public interface IRegistrarRadicacionEntranteService
+    {
+        Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
+            RegistrarRadicacionEntranteRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias);
+    }
+
+    public sealed class RegistrarRadicacionEntranteService : IRegistrarRadicacionEntranteService
+    {
+        private readonly IRemitDestInternoR _remitDestInternoRepository;
+        private readonly IRegistrarRadicacionEntranteRepository _registrarRepository;
+
+        public RegistrarRadicacionEntranteService(
+            IRemitDestInternoR remitDestInternoRepository,
+            IRegistrarRadicacionEntranteRepository registrarRepository)
+        {
+            _remitDestInternoRepository = remitDestInternoRepository;
+            _registrarRepository = registrarRepository;
+        }
+
+        public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
+            RegistrarRadicacionEntranteRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            if (idUsuarioGestion <= 0)
+            {
+                return Validation("idUsuarioGestion", "IdUsuarioGestion requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return Validation("defaultDbAlias", "DefaultDbAlias requerido");
+            }
+
+            if (request == null)
+            {
+                return Validation("request", "Request requerido");
+            }
+
+            if (request.IdPlantilla <= 0)
+            {
+                return Validation("IdPlantilla", "IdPlantilla requerido");
+            }
+
+            try
+            {
+                var usuarioGestion = await _remitDestInternoRepository
+                    .SolicitaEstructuraIdUsuarioGestion(idUsuarioGestion, defaultDbAlias);
+
+                if (!usuarioGestion.success || usuarioGestion.data == null)
+                {
+                    return Validation("idUsuarioGestion", "Usuario de gestion no encontrado");
+                }
+
+                var idUsuarioRadicacion = usuarioGestion.data.Relacion_Id_Usuario_Radicacion;
+                if (idUsuarioRadicacion <= 0)
+                {
+                    return Validation("Relacion_Id_Usuario_Radicacion", "Usuario radicador relacionado invalido");
+                }
+
+                return await _registrarRepository.RegistrarRadicacionEntranteAsync(
+                    request,
+                    idUsuarioRadicacion,
+                    defaultDbAlias);
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                {
+                    success = false,
+                    message = "Error al registrar radicacion entrante",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "RegistrarRadicacionEntranteAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ],
+                    data = null!
+                };
+            }
+        }
+
+        private static AppResponses<RegistrarRadicacionEntranteResponseDto> Validation(string field, string message)
+        {
+            return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+            {
+                success = false,
+                message = message,
+                errors =
+                [
+                    new AppError
+                    {
+                        Field = field,
+                        Message = message,
+                        Type = "Validation"
+                    }
+                ],
+                data = null!
+            };
+        }
+    }
+}
