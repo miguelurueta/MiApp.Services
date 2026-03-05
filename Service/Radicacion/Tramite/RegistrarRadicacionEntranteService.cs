@@ -1,6 +1,7 @@
 ﻿using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Services.Service.Usuario;
 
@@ -17,13 +18,16 @@ namespace MiApp.Services.Service.Radicacion.Tramite
     public sealed class RegistrarRadicacionEntranteService : IRegistrarRadicacionEntranteService
     {
         private readonly IRemitDestInternoR _remitDestInternoRepository;
+        private readonly ISystemPlantillaRadicadoR _systemPlantillaRadicadoRepository;
         private readonly IRegistrarRadicacionEntranteRepository _registrarRepository;
 
         public RegistrarRadicacionEntranteService(
             IRemitDestInternoR remitDestInternoRepository,
+            ISystemPlantillaRadicadoR systemPlantillaRadicadoRepository,
             IRegistrarRadicacionEntranteRepository registrarRepository)
         {
             _remitDestInternoRepository = remitDestInternoRepository;
+            _systemPlantillaRadicadoRepository = systemPlantillaRadicadoRepository;
             _registrarRepository = registrarRepository;
         }
 
@@ -69,10 +73,19 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
 
                 var requestCanonico = CanonicalizarRequest(request);
+                var estructuraPlantilla = await _systemPlantillaRadicadoRepository
+                    .SolicitaEstructuraPlantillaRadicacion(requestCanonico.IdPlantilla, defaultDbAlias);
+
+                if (!estructuraPlantilla.Success || estructuraPlantilla.Data == null)
+                {
+                    return Validation("IdPlantilla", $"No se encontró estructura para idPlantilla={requestCanonico.IdPlantilla}");
+                }
+
                 return await _registrarRepository.RegistrarRadicacionEntranteAsync(
                     requestCanonico,
                     idUsuarioRadicacion,
-                    defaultDbAlias);
+                    defaultDbAlias,
+                    estructuraPlantilla.Data);
             }
             catch (Exception ex)
             {
