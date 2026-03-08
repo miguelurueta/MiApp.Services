@@ -23,7 +23,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             {
                 if (request.IdPlantilla <= 0)
                     errors.Add(new AppError { Field = "IdPlantilla", Message = "IdPlantilla requerido", Type = "Validation" });
-                if (string.IsNullOrWhiteSpace(request.Remitente))
+                if (string.IsNullOrWhiteSpace(request.Remitente?.Nombre)
+                    && (request.Remitente?.id_Dest_Ext ?? 0) <= 0)
                     errors.Add(new AppError { Field = "Remitente", Message = "Remitente requerido", Type = "Validation" });
                 if (string.IsNullOrWhiteSpace(request.Asunto))
                     errors.Add(new AppError { Field = "Asunto", Message = "Asunto requerido", Type = "Validation" });
