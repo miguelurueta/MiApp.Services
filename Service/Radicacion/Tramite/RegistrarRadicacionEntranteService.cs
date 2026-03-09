@@ -26,6 +26,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IRegistrarRadicacionEntranteRepository _registrarRepository;
         private readonly ISolicitaParametrosRadicadosService _solicitaParametrosRadicadosService;
         private readonly ITipoDocEntranteR _tipoDocEntranteRepository;
+        private readonly IValidaCamposObligatoriosService _validaCamposObligatoriosService;
 
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
@@ -33,7 +34,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             ISystemPlantillaRadicadoR systemPlantillaRadicadoRepository,
             IRegistrarRadicacionEntranteRepository registrarRepository,
             ISolicitaParametrosRadicadosService solicitaParametrosRadicadosService,
-            ITipoDocEntranteR tipoDocEntranteRepository)
+            ITipoDocEntranteR tipoDocEntranteRepository,
+            IValidaCamposObligatoriosService validaCamposObligatoriosService)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -41,6 +43,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _registrarRepository = registrarRepository;
             _solicitaParametrosRadicadosService = solicitaParametrosRadicadosService;
             _tipoDocEntranteRepository = tipoDocEntranteRepository;
+            _validaCamposObligatoriosService = validaCamposObligatoriosService;
         }
 
         public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
@@ -157,6 +160,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 if (!camposDinamicos.Success || camposDinamicos.Data == null)
                 {
                     return Validation("IdPlantilla", $"No se pudo consultar detalle_plantilla_radicado para idPlantilla={requestCanonico.IdPlantilla}");
+                }
+
+                var validacionCampos = await _validaCamposObligatoriosService.ValidaCamposObligatoriosAsync(
+                    requestCanonico,
+                    defaultDbAlias,
+                    camposDinamicos.Data);
+
+                if (!validacionCampos.success)
+                {
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = validacionCampos.message,
+                        errors = validacionCampos.errors,
+                        data = null!
+                    };
                 }
 
                 return await _registrarRepository.RegistrarRadicacionEntranteAsync(
