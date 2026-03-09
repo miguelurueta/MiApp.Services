@@ -27,6 +27,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly ISolicitaParametrosRadicadosService _solicitaParametrosRadicadosService;
         private readonly ITipoDocEntranteR _tipoDocEntranteRepository;
         private readonly IValidaCamposObligatoriosService _validaCamposObligatoriosService;
+        private readonly IValidaDimensionCamposService _validaDimensionCamposService;
 
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
@@ -35,7 +36,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             IRegistrarRadicacionEntranteRepository registrarRepository,
             ISolicitaParametrosRadicadosService solicitaParametrosRadicadosService,
             ITipoDocEntranteR tipoDocEntranteRepository,
-            IValidaCamposObligatoriosService validaCamposObligatoriosService)
+            IValidaCamposObligatoriosService validaCamposObligatoriosService,
+            IValidaDimensionCamposService validaDimensionCamposService)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -44,6 +46,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _solicitaParametrosRadicadosService = solicitaParametrosRadicadosService;
             _tipoDocEntranteRepository = tipoDocEntranteRepository;
             _validaCamposObligatoriosService = validaCamposObligatoriosService;
+            _validaDimensionCamposService = validaDimensionCamposService;
         }
 
         public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
@@ -174,6 +177,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         success = false,
                         message = validacionCampos.message,
                         errors = validacionCampos.errors,
+                        data = null!
+                    };
+                }
+
+                var validacionDimension = await _validaDimensionCamposService.ValidaDimensionCamposAsync(
+                    requestCanonico,
+                    defaultDbAlias,
+                    camposDinamicos.Data);
+
+                if (!validacionDimension.success)
+                {
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = validacionDimension.message,
+                        errors = validacionDimension.errors,
                         data = null!
                     };
                 }
