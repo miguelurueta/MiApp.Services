@@ -117,9 +117,10 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     var valor = campo.Value?.ToString() ?? string.Empty;
                     if (valor.Length > maxLength)
                     {
+                        var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campo.Key, detallePlantilla);
                         errores.Add(ValidationHelper.CreateError(
                             campo.Key,
-                            $"Longitud maxima permitida: {maxLength}",
+                            $"Error en campo '{aliasCampo}': longitud maxima permitida: {maxLength}.",
                             "MaxLength",
                             valor));
                     }

@@ -126,9 +126,10 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 foreach (var item in consulta.data)
                 {
                     var valor = valoresUnicos.TryGetValue(item.Key, out var valorCampo) ? valorCampo : string.Empty;
+                    var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(item.Key, detallePlantilla);
                     errores.Add(ValidationHelper.CreateError(
                         item.Key,
-                        "El valor ya se encuentra registrado",
+                        $"Error en campo '{aliasCampo}': el valor ya se encuentra registrado.",
                         "Unique",
                         valor));
                 }
