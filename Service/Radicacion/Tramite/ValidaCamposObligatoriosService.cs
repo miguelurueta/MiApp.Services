@@ -55,7 +55,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 {
                     if (!camposEntrada.TryGetValue(campo, out var value) || IsEmpty(value))
                     {
-                        errores.Add(ValidationHelper.CreateError(campo, "Campo fijo obligatorio", "Required", value));
+                        var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campo, detallePlantilla);
+                        errores.Add(ValidationHelper.CreateError(
+                            campo,
+                            $"Error en campo '{aliasCampo}': campo obligatorio.",
+                            "Required",
+                            value));
                     }
                 }
 
@@ -72,7 +77,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 {
                     if (!camposEntrada.TryGetValue(campoDinamico, out var value) || IsEmpty(value))
                     {
-                        errores.Add(ValidationHelper.CreateError(campoDinamico, "Campo dinámico obligatorio", "Required", value));
+                        var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campoDinamico, detallePlantilla);
+                        errores.Add(ValidationHelper.CreateError(
+                            campoDinamico,
+                            $"Error en campo '{aliasCampo}': campo obligatorio.",
+                            "Required",
+                            value));
                     }
                 }
 
