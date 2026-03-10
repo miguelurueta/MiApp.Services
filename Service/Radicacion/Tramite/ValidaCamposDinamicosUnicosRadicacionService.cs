@@ -129,7 +129,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(item.Key, detallePlantilla);
                     errores.Add(ValidationHelper.CreateError(
                         item.Key,
-                        $"Error en campo '{aliasCampo}': el valor ya se encuentra registrado.",
+                        AliasCamposRadicacionEntrante.ConstruirMensajeValorInvalido(aliasCampo),
                         "Unique",
                         valor));
                 }
