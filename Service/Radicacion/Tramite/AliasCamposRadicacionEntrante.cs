@@ -76,7 +76,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 "Required" => $"{prefijo} requerido.",
                 "Unique" => $"{prefijo} valor existente.",
                 "InvalidType" => $"{prefijo} formato no compatible.",
-                "MaxLength" => $"{prefijo} formato no compatible.",
+                "MaxLength" => $"{prefijo} supera la longitud máxima permitida.",
                 _ => $"{prefijo} mensaje de validación."
             };
         }
