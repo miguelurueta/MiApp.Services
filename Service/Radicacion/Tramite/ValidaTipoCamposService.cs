@@ -126,7 +126,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campo.Key, detallePlantilla);
                         errores.Add(ValidationHelper.CreateError(
                             campo.Key,
-                            $"Error en campo '{aliasCampo}': tipo de dato incompatible con {tipoCampo}.",
+                            AliasCamposRadicacionEntrante.ConstruirMensajeValorInvalido(aliasCampo),
                             "InvalidType",
                             valor));
                     }

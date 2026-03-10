@@ -56,5 +56,20 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
             return nombreCampo;
         }
+
+        /// <summary>
+        /// Construye mensaje funcional de validación para frontend.
+        /// </summary>
+        /// <param name="aliasCampo">Alias descriptivo del campo.</param>
+        /// <returns>Mensaje de validación estandarizado.</returns>
+        public static string ConstruirMensajeValorInvalido(string aliasCampo)
+        {
+            if (string.IsNullOrWhiteSpace(aliasCampo))
+            {
+                return "Valor inválido.";
+            }
+
+            return $"{aliasCampo}: valor inválido.";
+        }
     }
 }
