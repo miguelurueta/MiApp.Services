@@ -191,6 +191,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             map["Remitente_Cor"] = !string.IsNullOrWhiteSpace(request.Remitente?.Nombre) ? request.Remitente.Nombre : map.GetValueOrDefault("Remitente_Cor");
             map["Anexos_Cor"] = !string.IsNullOrWhiteSpace(request.ANEXOS_COR) ? request.ANEXOS_COR : map.GetValueOrDefault("Anexos_Cor");
             map["Asunto"] = !string.IsNullOrWhiteSpace(request.ASUNTO) ? request.ASUNTO : map.GetValueOrDefault("Asunto");
+            var descripcionTramite = request.Tipo_tramite?.Descripcion?.Trim();
+            map["Descripcion_Documento"] = !string.IsNullOrWhiteSpace(descripcionTramite)
+                ? descripcionTramite
+                : map.GetValueOrDefault("Descripcion_Documento");
+            map["Descripcion"] = !string.IsNullOrWhiteSpace(descripcionTramite)
+                ? descripcionTramite
+                : map.GetValueOrDefault("Descripcion");
             map["FECHALIMITERESPUESTA"] = !string.IsNullOrWhiteSpace(request.FECHALIMITERESPUESTA) ? request.FECHALIMITERESPUESTA : map.GetValueOrDefault("FECHALIMITERESPUESTA");
             map["Tipo_radicado_plantilla"] = request.TipoPlantillaRadicado?.IdTipoPlantillaRdicado > 0 ? request.TipoPlantillaRadicado.IdTipoPlantillaRdicado.ToString() : map.GetValueOrDefault("Tipo_radicado_plantilla");
             map["TipoRadicado"] = !string.IsNullOrWhiteSpace(request.TipoRadicado?.TipoRadicacion) ? request.TipoRadicado.TipoRadicacion : map.GetValueOrDefault("TipoRadicado");
