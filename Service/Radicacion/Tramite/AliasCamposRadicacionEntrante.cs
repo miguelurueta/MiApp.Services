@@ -58,18 +58,27 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         }
 
         /// <summary>
-        /// Construye mensaje funcional de validación para frontend.
+        /// Construye mensaje funcional de validación para frontend según tipo de validación.
         /// </summary>
         /// <param name="aliasCampo">Alias descriptivo del campo.</param>
-        /// <returns>Mensaje de validación estandarizado.</returns>
-        public static string ConstruirMensajeValorInvalido(string aliasCampo)
+        /// <param name="tipoValidacion">Tipo de validación (Required, Unique, InvalidType, MaxLength).</param>
+        /// <returns>Mensaje funcional estandarizado.</returns>
+        public static string ConstruirMensajeValidacion(string aliasCampo, string tipoValidacion)
         {
             if (string.IsNullOrWhiteSpace(aliasCampo))
             {
-                return "Valor inválido.";
+                aliasCampo = "Campo";
             }
 
-            return $"{aliasCampo}: valor inválido.";
+            var prefijo = $"Campo {aliasCampo}:";
+            return tipoValidacion?.Trim() switch
+            {
+                "Required" => $"{prefijo} requerido.",
+                "Unique" => $"{prefijo} valor existente.",
+                "InvalidType" => $"{prefijo} formato no compatible.",
+                "MaxLength" => $"{prefijo} formato no compatible.",
+                _ => $"{prefijo} mensaje de validación."
+            };
         }
     }
 }

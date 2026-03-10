@@ -129,7 +129,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(item.Key, detallePlantilla);
                     errores.Add(ValidationHelper.CreateError(
                         item.Key,
-                        AliasCamposRadicacionEntrante.ConstruirMensajeValorInvalido(aliasCampo),
+                        AliasCamposRadicacionEntrante.ConstruirMensajeValidacion(aliasCampo, "Unique"),
                         "Unique",
                         valor));
                 }
