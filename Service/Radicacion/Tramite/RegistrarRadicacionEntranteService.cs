@@ -28,6 +28,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly ITipoDocEntranteR _tipoDocEntranteRepository;
         private readonly IValidaCamposObligatoriosService _validaCamposObligatoriosService;
         private readonly IValidaDimensionCamposService _validaDimensionCamposService;
+        private readonly IValidaCamposDinamicosUnicosRadicacionService _validaCamposDinamicosUnicosRadicacionService;
 
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
@@ -37,7 +38,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             ISolicitaParametrosRadicadosService solicitaParametrosRadicadosService,
             ITipoDocEntranteR tipoDocEntranteRepository,
             IValidaCamposObligatoriosService validaCamposObligatoriosService,
-            IValidaDimensionCamposService validaDimensionCamposService)
+            IValidaDimensionCamposService validaDimensionCamposService,
+            IValidaCamposDinamicosUnicosRadicacionService validaCamposDinamicosUnicosRadicacionService)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -47,6 +49,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _tipoDocEntranteRepository = tipoDocEntranteRepository;
             _validaCamposObligatoriosService = validaCamposObligatoriosService;
             _validaDimensionCamposService = validaDimensionCamposService;
+            _validaCamposDinamicosUnicosRadicacionService = validaCamposDinamicosUnicosRadicacionService;
         }
 
         public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
@@ -193,6 +196,23 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         success = false,
                         message = validacionDimension.message,
                         errors = validacionDimension.errors,
+                        data = null!
+                    };
+                }
+
+                var validacionUnicos = await _validaCamposDinamicosUnicosRadicacionService
+                    .ValidaCamposDinamicosUnicosRadicacionAsync(
+                        requestCanonico,
+                        defaultDbAlias,
+                        camposDinamicos.Data);
+
+                if (!validacionUnicos.success)
+                {
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = validacionUnicos.message,
+                        errors = validacionUnicos.errors,
                         data = null!
                     };
                 }
