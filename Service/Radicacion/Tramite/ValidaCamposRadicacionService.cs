@@ -26,15 +26,18 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IValidaCamposObligatoriosService _validaCamposObligatoriosService;
         private readonly IValidaDimensionCamposService _validaDimensionCamposService;
         private readonly IValidaCamposDinamicosUnicosRadicacionService _validaCamposDinamicosUnicosRadicacionService;
+        private readonly IValidaTipoCamposService _validaTipoCamposService;
 
         public ValidaCamposRadicacionService(
             IValidaCamposObligatoriosService validaCamposObligatoriosService,
             IValidaDimensionCamposService validaDimensionCamposService,
-            IValidaCamposDinamicosUnicosRadicacionService validaCamposDinamicosUnicosRadicacionService)
+            IValidaCamposDinamicosUnicosRadicacionService validaCamposDinamicosUnicosRadicacionService,
+            IValidaTipoCamposService validaTipoCamposService)
         {
             _validaCamposObligatoriosService = validaCamposObligatoriosService;
             _validaDimensionCamposService = validaDimensionCamposService;
             _validaCamposDinamicosUnicosRadicacionService = validaCamposDinamicosUnicosRadicacionService;
+            _validaTipoCamposService = validaTipoCamposService;
         }
 
         /// <summary>
@@ -56,7 +59,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 {
                     await _validaCamposObligatoriosService.ValidaCamposObligatoriosAsync(request, defaultDbAlias, detallePlantilla),
                     await _validaDimensionCamposService.ValidaDimensionCamposAsync(request, defaultDbAlias, detallePlantilla),
-                    await _validaCamposDinamicosUnicosRadicacionService.ValidaCamposDinamicosUnicosRadicacionAsync(request, defaultDbAlias, detallePlantilla)
+                    await _validaCamposDinamicosUnicosRadicacionService.ValidaCamposDinamicosUnicosRadicacionAsync(request, defaultDbAlias, detallePlantilla),
+                    await _validaTipoCamposService.ValidaTipoCamposAsync(request, defaultDbAlias, detallePlantilla)
                 };
 
                 var successCount = 0;
