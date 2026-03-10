@@ -58,7 +58,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campo, detallePlantilla);
                         errores.Add(ValidationHelper.CreateError(
                             campo,
-                            AliasCamposRadicacionEntrante.ConstruirMensajeValorInvalido(aliasCampo),
+                            AliasCamposRadicacionEntrante.ConstruirMensajeValidacion(aliasCampo, "Required"),
                             "Required",
                             value));
                     }
@@ -80,7 +80,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campoDinamico, detallePlantilla);
                         errores.Add(ValidationHelper.CreateError(
                             campoDinamico,
-                            AliasCamposRadicacionEntrante.ConstruirMensajeValorInvalido(aliasCampo),
+                            AliasCamposRadicacionEntrante.ConstruirMensajeValidacion(aliasCampo, "Required"),
                             "Required",
                             value));
                     }
