@@ -2,6 +2,7 @@
 using MiApp.Services.Service.Mapping.Account;
 using MiApp.Services.Service.Mapping.GeneralControl;
 using MiApp.Services.Service.Mapping.GestorDocumental.Usuario;
+using MiApp.Services.Service.Mapping.Radicacion.Configuracion;
 using MiApp.Services.Service.Mapping.Radicacion.Tramite;
 using MiApp.Services.Service.Mapping.Workflow.Usuario;
 namespace MiApp.Services.Service.Mapping
@@ -19,7 +20,10 @@ namespace MiApp.Services.Service.Mapping
             ReturnAutoCompleteMapping.Register(this);
             FechaLimiteRespuestaMapping.Register(this);
             ListaRadicadosPendientesMapping.Register(this);
+            ConfiguracionPlantillaMapping.Register(this);
         }
     }
 }
+
+
 
