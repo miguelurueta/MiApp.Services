@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.TipoTramite;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
+using MiApp.Services.Service.Radicacion.Configuracion;
 using MiApp.Services.Service.Radicacion.PlantillaRadicado;
 using MiApp.Services.Service.Usuario;
 
@@ -24,6 +25,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IRemitDestInternoR _remitDestInternoRepository;
         private readonly ISystemPlantillaRadicadoR _systemPlantillaRadicadoRepository;
         private readonly IRegistrarRadicacionEntranteRepository _registrarRepository;
+        private readonly IConfiguracionPlantillaService _configuracionPlantillaService;
         private readonly ISolicitaParametrosRadicadosService _solicitaParametrosRadicadosService;
         private readonly ITipoDocEntranteR _tipoDocEntranteRepository;
         private readonly IValidaCamposRadicacionService _validaCamposRadicacionService;
@@ -33,6 +35,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             IRemitDestInternoR remitDestInternoRepository,
             ISystemPlantillaRadicadoR systemPlantillaRadicadoRepository,
             IRegistrarRadicacionEntranteRepository registrarRepository,
+            IConfiguracionPlantillaService configuracionPlantillaService,
             ISolicitaParametrosRadicadosService solicitaParametrosRadicadosService,
             ITipoDocEntranteR tipoDocEntranteRepository,
             IValidaCamposRadicacionService validaCamposRadicacionService)
@@ -41,6 +44,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _remitDestInternoRepository = remitDestInternoRepository;
             _systemPlantillaRadicadoRepository = systemPlantillaRadicadoRepository;
             _registrarRepository = registrarRepository;
+            _configuracionPlantillaService = configuracionPlantillaService;
             _solicitaParametrosRadicadosService = solicitaParametrosRadicadosService;
             _tipoDocEntranteRepository = tipoDocEntranteRepository;
             _validaCamposRadicacionService = validaCamposRadicacionService;
@@ -178,13 +182,48 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                var tipoRadicacionPlantilla = requestCanonico.TipoPlantillaRadicado?.IdTipoPlantillaRdicado ?? 0;
+                if (tipoRadicacionPlantilla <= 0)
+                {
+                    return Validation("IdTipoPlantillaRdicado", "IdTipoPlantillaRdicado requerido");
+                }
+
+                var configuracionPlantilla = await _configuracionPlantillaService.SolicitaConfiguracionPlantillaAsync(
+                    requestCanonico.IdPlantilla,
+                    tipoRadicacionPlantilla,
+                    defaultDbAlias);
+
+                if (!configuracionPlantilla.success)
+                {
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = configuracionPlantilla.message,
+                        errors = configuracionPlantilla.errors,
+                        data = null!
+                    };
+                }
+
+                if (configuracionPlantilla.data == null)
+                {
+                    return Validation(
+                        "Descripcion_tipo_radicacion",
+                        $"No existe configuración de tipo de radicación para la plantilla {requestCanonico.IdPlantilla} y tipo {tipoRadicacionPlantilla}");
+                }
+
+                var moduloRegistro = configuracionPlantilla.data.Descripcion_tipo_radicacion?.Trim();
+                if (string.IsNullOrWhiteSpace(moduloRegistro))
+                {
+                    return Validation("Descripcion_tipo_radicacion", "Descripcion_tipo_radicacion no configurada");
+                }
+
                 return await _registrarRepository.RegistrarRadicacionEntranteAsync(
                     requestCanonico,
                     idUsuarioRadicacion,
                     idUsuarioGestion,
                     defaultDbAlias,
                     ipUsuario,
-                    "RADICACION",
+                    moduloRegistro,
                     estructuraPlantilla.Data,
                     camposDinamicos.Data,
                     parametrosBackendResult.data,
