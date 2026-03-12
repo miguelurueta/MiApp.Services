@@ -21,9 +21,13 @@ namespace MiApp.Services.Service.Mapping
             FechaLimiteRespuestaMapping.Register(this);
             ListaRadicadosPendientesMapping.Register(this);
             ConfiguracionPlantillaMapping.Register(this);
+            RelacionCamposRutaWorklflowMapping.Register(this);
         }
     }
 }
+
+
+
 
 
 
