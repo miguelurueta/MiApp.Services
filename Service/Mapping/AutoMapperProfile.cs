@@ -4,6 +4,7 @@ using MiApp.Services.Service.Mapping.GeneralControl;
 using MiApp.Services.Service.Mapping.GestorDocumental.Usuario;
 using MiApp.Services.Service.Mapping.Radicacion.Configuracion;
 using MiApp.Services.Service.Mapping.Radicacion.Tramite;
+using MiApp.Services.Service.Mapping.Workflow;
 using MiApp.Services.Service.Mapping.Workflow.Usuario;
 namespace MiApp.Services.Service.Mapping
 {
@@ -22,6 +23,7 @@ namespace MiApp.Services.Service.Mapping
             ListaRadicadosPendientesMapping.Register(this);
             ConfiguracionPlantillaMapping.Register(this);
             RelacionCamposRutaWorklflowMapping.Register(this);
+            SolicitaExistenciaRadicadoRutaWorkflowMapping.Register(this);
         }
     }
 }
