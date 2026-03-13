@@ -9,6 +9,7 @@ namespace MiApp.Services.Service.DateHelper
         Task<FechaResultado> FormateaFechaAsync();
         Task<Tuple<string, string>> FormateaFechabBsdAsync(DateTime? fechaEntrada);
         Task<Tuple<string, string>> FormateaFechaFrameAsync(object fechaFrame);
+        Task<Tuple<string, string>> FormateaFechaTimeFrameworkAsync(DateTime fechaDate);
         Task<Tuple<bool, string>> EsFechaMenorAsync(string fecha1, string fecha2);
     }
 
@@ -102,6 +103,30 @@ namespace MiApp.Services.Service.DateHelper
                 catch (Exception ex)
                 {
                     return Tuple.Create("", $"Error formateando fecha del frame: {ex.Message}");
+                }
+            });
+        }
+
+        /// <summary>
+        /// Replica el comportamiento legacy de Formatea_fecha_time_framework:
+        /// ignora la fecha de entrada y retorna la fecha/hora actual del servidor
+        /// en formato yyyy-MM-dd HH:mm:ss.
+        /// </summary>
+        public async Task<Tuple<string, string>> FormateaFechaTimeFrameworkAsync(DateTime fechaDate)
+        {
+            return await Task.Run(() =>
+            {
+                try
+                {
+                    var fechaActual = DateTime.Now.ToString(
+                        "yyyy'-'MM'-'dd HH:mm:ss",
+                        CultureInfo.InvariantCulture);
+
+                    return Tuple.Create(fechaActual.Trim(), "YES");
+                }
+                catch (Exception ex)
+                {
+                    return Tuple.Create(string.Empty, $"Formatea_fecha_time_framework dice {ex.Message}");
                 }
             });
         }
