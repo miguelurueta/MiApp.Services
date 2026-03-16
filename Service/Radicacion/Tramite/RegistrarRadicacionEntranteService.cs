@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.TipoTramite;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
+using MiApp.Services.Service.Radicacion.RelacionCamposRutaWorklflow;
 using MiApp.Services.Service.Radicacion.Configuracion;
 using MiApp.Services.Service.Radicacion.PlantillaRadicado;
 using MiApp.Services.Service.Usuario;
@@ -29,6 +30,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly ISolicitaParametrosRadicadosService _solicitaParametrosRadicadosService;
         private readonly ITipoDocEntranteR _tipoDocEntranteRepository;
         private readonly IValidaCamposRadicacionService _validaCamposRadicacionService;
+        private readonly IValidaPreRegistroWorkflowService _validaPreRegistroWorkflowService;
 
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
@@ -38,7 +40,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             IConfiguracionPlantillaService configuracionPlantillaService,
             ISolicitaParametrosRadicadosService solicitaParametrosRadicadosService,
             ITipoDocEntranteR tipoDocEntranteRepository,
-            IValidaCamposRadicacionService validaCamposRadicacionService)
+            IValidaCamposRadicacionService validaCamposRadicacionService,
+            IValidaPreRegistroWorkflowService validaPreRegistroWorkflowService)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -48,6 +51,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _solicitaParametrosRadicadosService = solicitaParametrosRadicadosService;
             _tipoDocEntranteRepository = tipoDocEntranteRepository;
             _validaCamposRadicacionService = validaCamposRadicacionService;
+            _validaPreRegistroWorkflowService = validaPreRegistroWorkflowService;
         }
 
         public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
@@ -215,6 +219,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 if (string.IsNullOrWhiteSpace(moduloRegistro))
                 {
                     return Validation("Descripcion_tipo_radicacion", "Descripcion_tipo_radicacion no configurada");
+                }
+
+                if (citaEstructuraTipoDoEntrante.data.util_tipo_modulo_envio == 2)
+                {
+                    var workflowValidation = await _validaPreRegistroWorkflowService.ValidaPreRegistroWorkflowAsync(
+                        requestCanonico,
+                        defaultDbAlias,
+                        citaEstructuraTipoDoEntrante.data);
+
+                    if (!workflowValidation.success)
+                    {
+                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                        {
+                            success = false,
+                            message = workflowValidation.message,
+                            errors = workflowValidation.errors,
+                            data = null!
+                        };
+                    }
                 }
 
                 return await _registrarRepository.RegistrarRadicacionEntranteAsync(
