@@ -92,7 +92,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                var camposEntrada = ToFieldMap(request);
+                var camposEntrada = CamposRadicacionRequestMap.Build(request);
                 var camposPermitidos = new HashSet<string>(CamposFijosRadicacionEntrante.Todos, StringComparer.OrdinalIgnoreCase);
                 foreach (var campoDinamico in detallePlantilla ?? [])
                 {
@@ -170,42 +170,5 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             };
         }
 
-        private static Dictionary<string, object?> ToFieldMap(RegistrarRadicacionEntranteRequestDto request)
-        {
-            var map = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var campo in request.Campos ?? [])
-            {
-                if (campo == null || string.IsNullOrWhiteSpace(campo.NombreCampo))
-                {
-                    continue;
-                }
-
-                map[campo.NombreCampo.Trim()] = campo.Valor?.Trim();
-            }
-
-            map["Destinatario_Externo_id_Dest_Ext"] = request.Remitente?.id_Dest_Ext > 0 ? request.Remitente.id_Dest_Ext.ToString() : map.GetValueOrDefault("Destinatario_Externo_id_Dest_Ext");
-            map["Remit_Dest_Interno_id_Remit_Dest_Int"] = request.Destinatario?.id_Remit_Dest_Int > 0 ? request.Destinatario.id_Remit_Dest_Int.ToString() : map.GetValueOrDefault("Remit_Dest_Interno_id_Remit_Dest_Int");
-            map["System_Plantilla_Radicado_id_Plantilla"] = request.IdPlantilla > 0 ? request.IdPlantilla.ToString() : map.GetValueOrDefault("System_Plantilla_Radicado_id_Plantilla");
-            map["Numero_Folios"] = request.numeroFolios?.ToString() ?? map.GetValueOrDefault("Numero_Folios");
-            map["Destinatario_Cor"] = !string.IsNullOrWhiteSpace(request.Destinatario?.Destinatario) ? request.Destinatario.Destinatario : map.GetValueOrDefault("Destinatario_Cor");
-            map["Remitente_Cor"] = !string.IsNullOrWhiteSpace(request.Remitente?.Nombre) ? request.Remitente.Nombre : map.GetValueOrDefault("Remitente_Cor");
-            map["Anexos_Cor"] = !string.IsNullOrWhiteSpace(request.ANEXOS_COR) ? request.ANEXOS_COR : map.GetValueOrDefault("Anexos_Cor");
-            map["Asunto"] = !string.IsNullOrWhiteSpace(request.ASUNTO) ? request.ASUNTO : map.GetValueOrDefault("Asunto");
-            var descripcionTramite = request.Tipo_tramite?.Descripcion?.Trim();
-            map["Descripcion_Documento"] = !string.IsNullOrWhiteSpace(descripcionTramite)
-                ? descripcionTramite
-                : map.GetValueOrDefault("Descripcion_Documento");
-            map["Descripcion"] = !string.IsNullOrWhiteSpace(descripcionTramite)
-                ? descripcionTramite
-                : map.GetValueOrDefault("Descripcion");
-            map["FECHALIMITERESPUESTA"] = !string.IsNullOrWhiteSpace(request.FECHALIMITERESPUESTA) ? request.FECHALIMITERESPUESTA : map.GetValueOrDefault("FECHALIMITERESPUESTA");
-            map["Tipo_radicado_plantilla"] = request.TipoPlantillaRadicado?.IdTipoPlantillaRdicado > 0 ? request.TipoPlantillaRadicado.IdTipoPlantillaRdicado.ToString() : map.GetValueOrDefault("Tipo_radicado_plantilla");
-            map["TipoRadicado"] = !string.IsNullOrWhiteSpace(request.TipoRadicado?.TipoRadicacion) ? request.TipoRadicado.TipoRadicacion : map.GetValueOrDefault("TipoRadicado");
-            map["IdtipoRadicado"] = request.TipoRadicado?.IdTipoRadicado > 0 ? request.TipoRadicado.IdTipoRadicado.ToString() : map.GetValueOrDefault("IdtipoRadicado");
-            map["IdTipoRadicado"] = request.TipoRadicado?.IdTipoRadicado > 0 ? request.TipoRadicado.IdTipoRadicado.ToString() : map.GetValueOrDefault("IdTipoRadicado");
-
-            return map;
-        }
     }
 }
