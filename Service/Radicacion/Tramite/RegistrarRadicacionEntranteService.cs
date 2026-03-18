@@ -85,11 +85,6 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 return Validation("request", "Request requerido");
             }
 
-            if (request.IdPlantilla <= 0)
-            {
-                return Validation("IdPlantilla", "IdPlantilla requerido");
-            }
-
             try
             {
                 var usuarioGestion = await _remitDestInternoRepository
@@ -162,12 +157,20 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 parametrosBackendResult.data.RemitDestInterno.Login_Usuario = usuarioGestion.data.Login_Usuario;
 
                 var estructuraPlantilla = await _systemPlantillaRadicadoRepository
-                    .SolicitaEstructuraPlantillaRadicacion(requestCanonico.IdPlantilla, defaultDbAlias);
+                    .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
 
-                if (!estructuraPlantilla.Success || estructuraPlantilla.Data == null)
+                if (!estructuraPlantilla.success || estructuraPlantilla.data == null)
                 {
-                    return Validation("IdPlantilla", $"No se encontró estructura para idPlantilla={requestCanonico.IdPlantilla}");
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = estructuraPlantilla.message,
+                        errors = estructuraPlantilla.errors,
+                        data = null!
+                    };
                 }
+
+                requestCanonico.IdPlantilla = estructuraPlantilla.data.id_Plantilla;
 
                 var camposDinamicos = await _detallePlantillaRadicadoRepository
                     .SolicitaCamposDnamicos(requestCanonico.IdPlantilla, defaultDbAlias);
@@ -255,7 +258,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     ipUsuario,
                     requestCanonico.tipoModuloRadicacion,
                     moduloRegistro,
-                    estructuraPlantilla.Data,
+                    estructuraPlantilla.data,
                     camposDinamicos.Data,
                     parametrosBackendResult.data,
                     citaEstructuraTipoDoEntrante.data);
