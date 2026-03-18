@@ -16,9 +16,12 @@ namespace MiApp.Repository.Repositorio.Radicador.Tramite
             RegistrarRadicacionEntranteRequestDto request,
             TipoDocEntrante citaEstructuraTipoDoEntrante)
         {
+            var tipoModuloRadicacion = request?.tipoModuloRadicacion > 0
+                ? request.tipoModuloRadicacion
+                : citaEstructuraTipoDoEntrante?.util_tipo_modulo_envio ?? 1;
             var ejecutaQ06Q07 = citaEstructuraTipoDoEntrante?.requiere_respuesta == 1;
-            var ejecutaQ08 = citaEstructuraTipoDoEntrante?.util_tipo_modulo_envio == 2
-                || citaEstructuraTipoDoEntrante?.util_tipo_modulo_envio == 3;
+            var ejecutaQ08 = tipoModuloRadicacion == 2
+                || tipoModuloRadicacion == 3;
             var ejecutaQ09 = string.Equals(
                 request?.TipoRadicado?.TipoRadicacion,
                 "PQR",
