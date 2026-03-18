@@ -17,7 +17,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             RegistrarRadicacionEntranteRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias,
-            string ipUsuario);
+            string ipUsuario,
+            int tipoModuloRadicacion);
     }
 
     public sealed class RegistrarRadicacionEntranteService : IRegistrarRadicacionEntranteService
@@ -58,7 +59,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             RegistrarRadicacionEntranteRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias,
-            string ipUsuario)
+            string ipUsuario,
+            int tipoModuloRadicacion)
         {
             if (idUsuarioGestion <= 0)
             {
@@ -72,6 +74,10 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             if (string.IsNullOrWhiteSpace(ipUsuario))
             {
                 ipUsuario = "#IP no disponible";
+            }
+            if (tipoModuloRadicacion <= 0)
+            {
+                tipoModuloRadicacion = 1;
             }
 
             if (request == null)
@@ -101,6 +107,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
 
                 var requestCanonico = CanonicalizarRequest(request);
+                requestCanonico.tipoModuloRadicacion = tipoModuloRadicacion;
                 if (requestCanonico.TipoRadicado.IdTipoRadicado <= 0)
                 {
                     return Validation("IdTipoRadicado", "IdTipoRadicado requerido");
@@ -221,7 +228,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     return Validation("Descripcion_tipo_radicacion", "Descripcion_tipo_radicacion no configurada");
                 }
 
-                if (citaEstructuraTipoDoEntrante.data.util_tipo_modulo_envio == 2)
+                if (requestCanonico.tipoModuloRadicacion == 2)
                 {
                     var workflowValidation = await _validaPreRegistroWorkflowService.ValidaPreRegistroWorkflowAsync(
                         requestCanonico,
@@ -246,6 +253,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     idUsuarioGestion,
                     defaultDbAlias,
                     ipUsuario,
+                    requestCanonico.tipoModuloRadicacion,
                     moduloRegistro,
                     estructuraPlantilla.Data,
                     camposDinamicos.Data,
@@ -359,6 +367,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             return new RegistrarRadicacionEntranteRequestDto
             {
                 IdPlantilla = request.IdPlantilla,
+                tipoModuloRadicacion = request.tipoModuloRadicacion > 0 ? request.tipoModuloRadicacion : 1,
                 ASUNTO = request.ASUNTO?.Trim() ?? string.Empty,
                 Remitente = new RemitenteRadicacionDto
                 {
