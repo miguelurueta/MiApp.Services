@@ -54,14 +54,19 @@ namespace MiApp.Services.Service.UI.MuiTable
                 columns = await _uiTableConfigRepository.GetColumnsAsync(input.Request.DefaultDbAlias, input.Request.TableId);
             }
 
-            columns = columns.OrderBy(c => c.Order).ToList();
+            columns = columns
+                .Select(NormalizeColumn)
+                .OrderBy(c => c.Order)
+                .ToList();
             if (!columns.Any(c => c.IsActionColumn))
             {
-                columns.Add(new UiColumnDto
+                columns.Add(NormalizeColumn(new UiColumnDto
                 {
                     Key = "actions",
                     ColumnName = "actions",
+                    DataIndex = "actions",
                     HeaderName = "Opciones",
+                    Title = "Opciones",
                     DataType = "custom",
                     RenderType = "custom",
                     Visible = true,
@@ -69,8 +74,10 @@ namespace MiApp.Services.Service.UI.MuiTable
                     Order = columns.Count + 1,
                     Width = 140,
                     Align = "center",
-                    IsActionColumn = true
-                });
+                    IsActionColumn = true,
+                    Filterable = false,
+                    FilterType = "none"
+                }));
             }
 
             var rowDtos = input.Rows.Select(ToUiRow).ToList();
@@ -132,6 +139,81 @@ namespace MiApp.Services.Service.UI.MuiTable
                 Id = id,
                 Values = map.ToDictionary(k => k.Key, k => (object?)k.Value)
             };
+        }
+
+        private static UiColumnDto NormalizeColumn(UiColumnDto column)
+        {
+            if (string.IsNullOrWhiteSpace(column.Key))
+            {
+                column.Key = !string.IsNullOrWhiteSpace(column.ColumnName) ? column.ColumnName : column.DataIndex;
+            }
+
+            if (string.IsNullOrWhiteSpace(column.ColumnName))
+            {
+                column.ColumnName = !string.IsNullOrWhiteSpace(column.DataIndex) ? column.DataIndex : column.Key;
+            }
+
+            if (string.IsNullOrWhiteSpace(column.DataIndex))
+            {
+                column.DataIndex = !string.IsNullOrWhiteSpace(column.ColumnName) ? column.ColumnName : column.Key;
+            }
+
+            if (string.IsNullOrWhiteSpace(column.HeaderName))
+            {
+                column.HeaderName = !string.IsNullOrWhiteSpace(column.Title) ? column.Title : column.Key;
+            }
+
+            if (string.IsNullOrWhiteSpace(column.Title))
+            {
+                column.Title = !string.IsNullOrWhiteSpace(column.HeaderName) ? column.HeaderName : column.Key;
+            }
+
+            if (column.IsActionColumn)
+            {
+                column.Filterable = false;
+                column.FilterType = "none";
+                return column;
+            }
+
+            if (string.IsNullOrWhiteSpace(column.FilterType))
+            {
+                column.FilterType = InferFilterType(column);
+            }
+
+            if (!column.Filterable)
+            {
+                column.FilterType = "none";
+            }
+
+            return column;
+        }
+
+        private static string InferFilterType(UiColumnDto column)
+        {
+            if (string.Equals(column.RenderType, "custom", StringComparison.OrdinalIgnoreCase))
+            {
+                return "none";
+            }
+
+            if (string.Equals(column.DataType, "datetime", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(column.RenderType, "grid_datetime", StringComparison.OrdinalIgnoreCase))
+            {
+                return "datetime";
+            }
+
+            if (string.Equals(column.DataType, "date", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(column.RenderType, "grid_date", StringComparison.OrdinalIgnoreCase))
+            {
+                return "date";
+            }
+
+            if (string.Equals(column.DataType, "number", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(column.RenderType, "grid_chip", StringComparison.OrdinalIgnoreCase))
+            {
+                return "select";
+            }
+
+            return "text";
         }
     }
 
