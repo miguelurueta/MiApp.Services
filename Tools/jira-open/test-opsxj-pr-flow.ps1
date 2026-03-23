@@ -183,6 +183,15 @@ try {
                 throw "Expected proposal file not found: $proposalPath"
             }
 
+            $syncPath = Join-Path $repoRoot "openspec/changes/$changeName/sync.md"
+            if (-not (Test-Path $syncPath)) {
+                throw "Expected sync file not found: $syncPath"
+            }
+
+            $syncText = Get-Content -Path $syncPath -Raw
+            Assert-Contains -Value $syncText -Expected "| DocuArchi.Api | yes | <definir alcance> | pending | pending | pending | todo |"
+            Assert-Contains -Value $syncText -Expected "| MiApp.Services | yes | <definir alcance> | pending | pending | pending | todo |"
+
             $secondRun = (& $scriptPath new OPSXJ-999 2>&1 | Out-String)
             Assert-Contains -Value $secondRun -Expected "Pull request already exists: https://github.com/example/repo/pull/123"
 

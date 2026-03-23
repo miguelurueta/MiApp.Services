@@ -291,7 +291,7 @@ function Apply-ImpactSelectionToSync {
             $pr = if ($isImpacted) { "pending" } else { "n/a" }
             $opsArchive = if ($isImpacted) { "pending" } else { "n/a" }
             $status = if ($isImpacted) { "todo" } else { "n_a" }
-            $lines[$i] = "| `$repo` | `$impact` | `$motivo` | `$opsNew` | `$pr` | `$opsArchive` | `$status` |"
+            $lines[$i] = "| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |"
         }
     }
 
