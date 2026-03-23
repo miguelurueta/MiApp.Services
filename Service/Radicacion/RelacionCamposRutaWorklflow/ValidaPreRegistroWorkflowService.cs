@@ -92,7 +92,8 @@ namespace MiApp.Services.Service.Radicacion.RelacionCamposRutaWorklflow
                     return Validation("Nombre_Ruta", "La ruta workflow activa no tiene Nombre_Ruta configurado");
                 }
 
-                var nombreRuta = "dat_adic_tar" + rutaActiva.Nombre_Ruta.Trim();
+                var nombreRuta = rutaActiva.Nombre_Ruta.Trim();
+                var nombreTablaRuta = "dat_adic_tar" + nombreRuta;
                 var relacionesResult = await _relacionCamposRutaWorklflowService.SolicitaCamposRelacionRutaPlantillaAsync(
                     requestCanonico.IdPlantilla,
                     rutaActiva.id_Ruta,
@@ -105,7 +106,7 @@ namespace MiApp.Services.Service.Radicacion.RelacionCamposRutaWorklflow
 
                 if (relacionesResult.data == null || relacionesResult.data.Count == 0)
                 {
-                    return Validation("RelacionCamposRutaWorklflow", $"No existe relación de campos workflow para la plantilla {requestCanonico.IdPlantilla} y la ruta {nombreRuta}");
+                    return Validation("RelacionCamposRutaWorklflow", $"No existe relación de campos workflow para la plantilla {requestCanonico.IdPlantilla} y la ruta {nombreTablaRuta}");
                 }
 
                 var relacionesWorkflow = relacionesResult.data
