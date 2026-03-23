@@ -270,7 +270,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     return validacionWorkflow;
                 }
 
-                return await _registrarRepository.RegistrarRadicacionEntranteAsync(
+                var registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
                     requestCanonico,
                     idUsuarioRadicacion,
                     idUsuarioGestion,
@@ -282,6 +282,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     camposDinamicos.Data,
                     parametrosBackendResult.data,
                     citaEstructuraTipoDoEntrante.data);
+
+                var returnRegistraRadicacion = registroResult.data?.ReturnRegistraRadicacion;
+                if (registroResult.success
+                    && registroResult.data != null
+                    && (returnRegistraRadicacion == null
+                        || (string.IsNullOrWhiteSpace(returnRegistraRadicacion.ConsecutivoRadicado)
+                            && returnRegistraRadicacion.IdRadicado <= 0)))
+                {
+                    registroResult.data.ReturnRegistraRadicacion = new ReturnRegistraRadicacionDto
+                    {
+                        ConsecutivoRadicado = registroResult.data.ConsecutivoRadicado,
+                        IdRadicado = ResolveIdRadicadoFromMetadata(registroResult.data.MetadataOperativa)
+                    };
+                }
+
+                return registroResult;
             }
             catch (Exception ex)
             {
@@ -428,6 +444,29 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     }
                 ],
                 data = null!
+            };
+        }
+
+        private static int ResolveIdRadicadoFromMetadata(Dictionary<string, object?>? metadataOperativa)
+        {
+            if (metadataOperativa == null)
+            {
+                return 0;
+            }
+
+            if (!metadataOperativa.TryGetValue("idRadicado", out var rawValue) || rawValue == null)
+            {
+                return 0;
+            }
+
+            return rawValue switch
+            {
+                int intValue => intValue,
+                long longValue when longValue <= int.MaxValue && longValue >= int.MinValue => (int)longValue,
+                short shortValue => shortValue,
+                byte byteValue => byteValue,
+                string stringValue when int.TryParse(stringValue, out var parsedValue) => parsedValue,
+                _ => 0
             };
         }
 
