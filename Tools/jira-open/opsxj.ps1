@@ -291,7 +291,7 @@ function Apply-ImpactSelectionToSync {
             $pr = if ($isImpacted) { "pending" } else { "n/a" }
             $opsArchive = if ($isImpacted) { "pending" } else { "n/a" }
             $status = if ($isImpacted) { "todo" } else { "n_a" }
-            $lines[$i] = "| `$repo` | `$impact` | `$motivo` | `$opsNew` | `$pr` | `$opsArchive` | `$status` |"
+            $lines[$i] = "| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |"
         }
     }
 
@@ -2107,9 +2107,9 @@ function Write-ChangeArtifacts {
         $sync = @(
             "## Repo Impact Plan",
             "",
-            "Ticket: `$($Issue.key)`  ",
-            "Summary: `$($Issue.summary)`  ",
-            "Change: `openspec/changes/$ChangeName/`",
+            ('Ticket: `{0}`  ' -f $Issue.key),
+            ('Summary: `{0}`  ' -f $Issue.summary),
+            ('Change: `openspec/changes/{0}/`' -f $ChangeName),
             "",
             "## Impact Matrix",
             "",
