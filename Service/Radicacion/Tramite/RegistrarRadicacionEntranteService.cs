@@ -2,6 +2,7 @@
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.TipoTramite;
+using MiApp.Models.Models.Workflow.Flujo;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Repository.Repositorio.Workflow.Flujo;
@@ -239,10 +240,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     return Validation("Descripcion_tipo_radicacion", "Descripcion_tipo_radicacion no configurada");
                 }
 
-                var validacionActividadInicio = await ValidarActividadInicioFlujoAsync(requestCanonico);
-                if (validacionActividadInicio != null)
+                var actividadInicioFlujo = await ValidarActividadInicioFlujoAsync(requestCanonico);
+                if (!actividadInicioFlujo.success)
                 {
-                    return validacionActividadInicio;
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = actividadInicioFlujo.message,
+                        errors = actividadInicioFlujo.errors,
+                        data = null!
+                    };
+                }
+
+                if (requestCanonico.tipoModuloRadicacion == 2
+                    && requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow > 0
+                    && actividadInicioFlujo.data == null)
+                {
+                    return Validation(
+                        "RE_flujo_trabajo.id_tipo_flujo_workflow",
+                        $"No existe actividad inicial configurada para el flujo workflow {requestCanonico.RE_flujo_trabajo.id_tipo_flujo_workflow}");
                 }
 
                 var validacionWorkflow = await ValidarPreRegistroWorkflowAsync(
@@ -287,45 +303,84 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
-        private async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>?> ValidarActividadInicioFlujoAsync(
+        private async Task<AppResponses<SolicitaDatosActividadInicioFlujo?>> ValidarActividadInicioFlujoAsync(
             RegistrarRadicacionEntranteRequestDto requestCanonico)
         {
-            var idTipoFlujoWorkflow = requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0;
-            if (idTipoFlujoWorkflow <= 0)
+            try
             {
-                return null;
-            }
-
-            var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
-            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
-            {
-                return Validation("defaulaliaswf", "Claim defaulaliaswf requerido para consultar actividad inicial workflow");
-            }
-
-            var actividadInicioFlujoResult = await _solicitaDatosActividadInicioFlujoRepository
-                .SolicitaDatosActividadInicioFlujoAsync(idTipoFlujoWorkflow, defaultDbAliasWorkflow);
-
-            if (!actividadInicioFlujoResult.success)
-            {
-                return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                var idTipoFlujoWorkflow = requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0;
+                if (idTipoFlujoWorkflow <= 0)
                 {
-                    success = false,
+                    return new AppResponses<SolicitaDatosActividadInicioFlujo?>
+                    {
+                        success = true,
+                        message = "Workflow no aplica",
+                        data = null,
+                        errors = []
+                    };
+                }
+
+                var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+                if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+                {
+                    return ValidationActividadInicio(
+                        "defaulaliaswf",
+                        "Claim defaulaliaswf requerido para consultar actividad inicial workflow");
+                }
+
+                var actividadInicioFlujoResult = await _solicitaDatosActividadInicioFlujoRepository
+                    .SolicitaDatosActividadInicioFlujoAsync(idTipoFlujoWorkflow, defaultDbAliasWorkflow);
+
+                if (!actividadInicioFlujoResult.success)
+                {
+                    return new AppResponses<SolicitaDatosActividadInicioFlujo?>
+                    {
+                        success = false,
+                        message = actividadInicioFlujoResult.message,
+                        errors = actividadInicioFlujoResult.errors,
+                        data = null
+                    };
+                }
+
+                if (actividadInicioFlujoResult.data == null
+                    || actividadInicioFlujoResult.data.IdRegistroActividadFlujoTrabajo <= 0
+                    || actividadInicioFlujoResult.data.IdActividadFlujoTrabajo <= 0)
+                {
+                    return new AppResponses<SolicitaDatosActividadInicioFlujo?>
+                    {
+                        success = true,
+                        message = "Sin resultados",
+                        data = null,
+                        errors = []
+                    };
+                }
+
+                return new AppResponses<SolicitaDatosActividadInicioFlujo?>
+                {
+                    success = true,
                     message = actividadInicioFlujoResult.message,
                     errors = actividadInicioFlujoResult.errors,
-                    data = null!
+                    data = actividadInicioFlujoResult.data
                 };
             }
-
-            if (actividadInicioFlujoResult.data == null
-                || actividadInicioFlujoResult.data.IdRegistroActividadFlujoTrabajo <= 0
-                || actividadInicioFlujoResult.data.IdActividadFlujoTrabajo <= 0)
+            catch (Exception ex)
             {
-                return Validation(
-                    "RE_flujo_trabajo.id_tipo_flujo_workflow",
-                    $"No existe actividad inicial configurada para el flujo workflow {idTipoFlujoWorkflow}");
+                return new AppResponses<SolicitaDatosActividadInicioFlujo?>
+                {
+                    success = false,
+                    message = "Error al validar actividad inicial workflow",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "ValidarActividadInicioFlujoAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ],
+                    data = null
+                };
             }
-
-            return null;
         }
 
         private async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>?> ValidarPreRegistroWorkflowAsync(
@@ -373,6 +428,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     }
                 ],
                 data = null!
+            };
+        }
+
+        private static AppResponses<SolicitaDatosActividadInicioFlujo?> ValidationActividadInicio(string field, string message)
+        {
+            return new AppResponses<SolicitaDatosActividadInicioFlujo?>
+            {
+                success = false,
+                message = message,
+                errors =
+                [
+                    new AppError
+                    {
+                        Field = field,
+                        Message = message,
+                        Type = "Validation"
+                    }
+                ],
+                data = null
             };
         }
 
