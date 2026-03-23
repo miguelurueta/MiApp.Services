@@ -2107,9 +2107,9 @@ function Write-ChangeArtifacts {
         $sync = @(
             "## Repo Impact Plan",
             "",
-            "Ticket: `$($Issue.key)`  ",
-            "Summary: `$($Issue.summary)`  ",
-            "Change: `openspec/changes/$ChangeName/`",
+            ('Ticket: `{0}`  ' -f $Issue.key),
+            ('Summary: `{0}`  ' -f $Issue.summary),
+            ('Change: `openspec/changes/{0}/`' -f $ChangeName),
             "",
             "## Impact Matrix",
             "",
