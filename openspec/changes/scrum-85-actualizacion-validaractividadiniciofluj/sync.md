@@ -8,14 +8,14 @@ Change: openspec/changes/scrum-85-actualizacion-validaractividadiniciofluj/",
 
 | Repo | Impacta? | Motivo | opsxj:new | PR | opsxj:archive | Estado |
 |---|---|---|---|---|---|---|
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
-| $repo | $impact | $motivo | $opsNew | $pr | $opsArchive | $status |
+| DocuArchi.Api | yes | <definir alcance> | pending | pending | pending | todo |
+| DocuArchiCore | no | fuera de alcance | n/a | n/a | n/a | n_a |
+| DocuArchiCore.Abstractions | no | fuera de alcance | n/a | n/a | n/a | n_a |
+| DocuArchiCore.Web | yes | <definir alcance> | pending | pending | pending | todo |
+| MiApp.DTOs | yes | <definir alcance> | pending | pending | pending | todo |
+| MiApp.Services | yes | <definir alcance> | pending | pending | pending | todo |
+| MiApp.Repository | yes | <definir alcance> | pending | pending | pending | todo |
+| MiApp.Models | yes | <definir alcance> | pending | pending | pending | todo |
 
 ## Rule
 
