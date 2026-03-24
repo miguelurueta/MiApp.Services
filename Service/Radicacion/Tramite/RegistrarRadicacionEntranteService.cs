@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.DTOs.DTOs.Workflow.RutaTrabajo;
 using MiApp.Models.Models.Radicacion.TipoTramite;
 using MiApp.Models.Models.Workflow.Flujo;
+using MiApp.Models.Models.Workflow.Usuario;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Repository.Repositorio.Workflow.Flujo;
@@ -300,6 +301,23 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 if (validacionUsuarioWorkflow != null)
                 {
                     return validacionUsuarioWorkflow;
+                }
+
+                var validacionUsuarioWorkflow = await ValidarUsuarioWorkflowInternoAsync(
+                    requestCanonico,
+                    defaultDbAlias);
+                if (validacionUsuarioWorkflow.ValidationResponse != null)
+                {
+                    return validacionUsuarioWorkflow.ValidationResponse;
+                }
+
+                var usuarioWorkflowInterno = validacionUsuarioWorkflow.UsuarioWorkflow;
+                if (requestCanonico.tipoModuloRadicacion != 2
+                    && (usuarioWorkflowInterno == null || usuarioWorkflowInterno.idU_suario <= 0))
+                {
+                    return Validation(
+                        "UsuarioWorkflow",
+                        "No existe usuario workflow interno valido para continuar el registro");
                 }
 
                 var registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
