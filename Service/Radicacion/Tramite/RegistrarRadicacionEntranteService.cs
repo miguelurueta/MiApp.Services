@@ -39,7 +39,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IValidaPreRegistroWorkflowService _validaPreRegistroWorkflowService;
         private readonly ISolicitaDatosActividadInicioFlujoRepository _solicitaDatosActividadInicioFlujoRepository;
         private readonly ICurrentUserService _currentUserService;
-        private readonly ISolicitaExistenciaRadicadoRutaWorkflowService? _solicitaExistenciaRadicadoRutaWorkflowService;
+        private readonly ISolicitaEstructuraRutaWorkflowService? _solicitaEstructuraRutaWorkflowService;
 
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
@@ -53,7 +53,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             IValidaPreRegistroWorkflowService validaPreRegistroWorkflowService,
             ISolicitaDatosActividadInicioFlujoRepository solicitaDatosActividadInicioFlujoRepository,
             ICurrentUserService currentUserService,
-            ISolicitaExistenciaRadicadoRutaWorkflowService? solicitaExistenciaRadicadoRutaWorkflowService = null)
+            ISolicitaEstructuraRutaWorkflowService? solicitaEstructuraRutaWorkflowService = null)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -66,7 +66,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _validaPreRegistroWorkflowService = validaPreRegistroWorkflowService;
             _solicitaDatosActividadInicioFlujoRepository = solicitaDatosActividadInicioFlujoRepository;
             _currentUserService = currentUserService;
-            _solicitaExistenciaRadicadoRutaWorkflowService = solicitaExistenciaRadicadoRutaWorkflowService;
+            _solicitaEstructuraRutaWorkflowService = solicitaEstructuraRutaWorkflowService;
         }
 
         public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
@@ -281,6 +281,18 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                var rutaWorkflowResult = await ValidarRutaWorkflowInternaAsync(requestCanonico);
+                if (!rutaWorkflowResult.success)
+                {
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = rutaWorkflowResult.message,
+                        errors = rutaWorkflowResult.errors,
+                        data = null!
+                    };
+                }
+
                 var registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
                     requestCanonico,
                     idUsuarioRadicacion,
@@ -470,58 +482,109 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             };
         }
 
-        private async Task<AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>?> ConsultarExistenciaRadicadoRutaWorkflowAsync(
-            RegistrarRadicacionEntranteRequestDto requestCanonico,
-            ValidaPreRegistroWorkflowResultDto? workflowValidation,
-            RegistrarRadicacionEntranteResponseDto registroResult)
+        private async Task<AppResponses<SolicitaEstructuraRutaWorkflowDto?>> ValidarRutaWorkflowInternaAsync(
+            RegistrarRadicacionEntranteRequestDto requestCanonico)
         {
-            if (requestCanonico.tipoModuloRadicacion != 2)
+            try
             {
-                return null;
-            }
-
-            if (workflowValidation == null || string.IsNullOrWhiteSpace(workflowValidation.NombreRuta))
-            {
-                return null;
-            }
-
-            var consecutivoRadicado = registroResult.ReturnRegistraRadicacion?.ConsecutivoRadicado;
-            if (string.IsNullOrWhiteSpace(consecutivoRadicado))
-            {
-                consecutivoRadicado = registroResult.ConsecutivoRadicado;
-            }
-
-            if (string.IsNullOrWhiteSpace(consecutivoRadicado))
-            {
-                return null;
-            }
-
-            if (_solicitaExistenciaRadicadoRutaWorkflowService == null)
-            {
-                return new AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>
+                if (requestCanonico.tipoModuloRadicacion == 2)
                 {
-                    success = false,
-                    message = "Servicio SolicitaExistenciaRadicadoRutaWorkflow requerido para flujo workflow",
-                    errors =
-                    [
-                        new AppError
-                        {
-                            Field = "SolicitaExistenciaRadicadoRutaWorkflowAsync",
-                            Message = "Servicio no registrado para flujo workflow",
-                            Type = "Dependency"
-                        }
-                    ],
-                    data = null!
+                    return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
+                    {
+                        success = true,
+                        message = "Workflow no aplica",
+                        data = null,
+                        errors = []
+                    };
+                }
+
+                if (_solicitaEstructuraRutaWorkflowService == null)
+                {
+                    return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
+                    {
+                        success = false,
+                        message = "Servicio SolicitaEstructuraRutaWorkflow requerido para consultar ruta workflow",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "SolicitaEstructuraRutaWorkflowAsync",
+                                Message = "Servicio no registrado para consultar ruta workflow",
+                                Type = "Dependency"
+                            }
+                        ],
+                        data = null
+                    };
+                }
+
+                var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+                if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+                {
+                    return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
+                    {
+                        success = false,
+                        message = "Claim defaulaliaswf requerido para consultar ruta workflow",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "defaulaliaswf",
+                                Message = "Claim defaulaliaswf requerido para consultar ruta workflow",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = null
+                    };
+                }
+
+                var rutasWorkflowResult = await _solicitaEstructuraRutaWorkflowService
+                    .SolicitaEstructuraRutaWorkflowAsync(defaultDbAliasWorkflow);
+
+                if (!rutasWorkflowResult.success)
+                {
+                    return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
+                    {
+                        success = false,
+                        message = rutasWorkflowResult.message,
+                        errors = rutasWorkflowResult.errors,
+                        data = null
+                    };
+                }
+
+                var rutaActiva = rutasWorkflowResult.data?.FirstOrDefault(r => r.id_Ruta > 0);
+                if (rutaActiva == null)
+                {
+                    return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
+                    {
+                        success = false,
+                        message = "No existe estructura workflow activa valida",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "rutas_workflow",
+                                Message = "No existe estructura workflow activa valida",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = null
+                    };
+                }
+
+                return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
+                {
+                    success = true,
+                    message = rutasWorkflowResult.message,
+                    errors = rutasWorkflowResult.errors,
+                    data = rutaActiva
                 };
             }
-
-            var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
-            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            catch (Exception ex)
             {
-                return new AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>
+                return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
                 {
                     success = false,
-                    message = "Claim defaulaliaswf requerido para consultar existencia workflow",
+                    message = "Error al validar ruta workflow interna",
                     errors =
                     [
                         new AppError
