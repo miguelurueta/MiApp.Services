@@ -7,6 +7,7 @@ using MiApp.Models.Models.Workflow.Flujo;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Repository.Repositorio.Workflow.Flujo;
+using MiApp.Repository.Repositorio.Workflow.usuario;
 using MiApp.Services.Service.Radicacion.RelacionCamposRutaWorklflow;
 using MiApp.Services.Service.Radicacion.Configuracion;
 using MiApp.Services.Service.Radicacion.PlantillaRadicado;
@@ -291,6 +292,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         errors = rutaWorkflowResult.errors,
                         data = null!
                     };
+                }
+
+                var validacionUsuarioWorkflow = await ValidarUsuarioWorkflowInternoAsync(
+                    requestCanonico,
+                    defaultDbAlias);
+                if (validacionUsuarioWorkflow != null)
+                {
+                    return validacionUsuarioWorkflow;
                 }
 
                 var registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
