@@ -146,6 +146,7 @@ namespace MiApp.Services.Service.Radicacion.RelacionCamposRutaWorklflow
                     data = new ValidaPreRegistroWorkflowResultDto
                     {
                         NombreRuta = nombreRuta,
+                        RutaWorkflow = rutaActiva,
                         Relaciones = asignacionResult.data?
                             .Select(r => new RelacionCamposRutaWorklflowDto
                             {
