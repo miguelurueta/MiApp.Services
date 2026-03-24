@@ -266,13 +266,19 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         $"No existe actividad inicial configurada para el flujo workflow {requestCanonico.RE_flujo_trabajo.id_tipo_flujo_workflow}");
                 }
 
-                var validacionWorkflow = await ValidarPreRegistroWorkflowAsync(
+                var workflowValidation = await ValidarPreRegistroWorkflowAsync(
                     requestCanonico,
                     defaultDbAlias,
                     citaEstructuraTipoDoEntrante.data);
-                if (validacionWorkflow != null)
+                if (!workflowValidation.success)
                 {
-                    return validacionWorkflow;
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = workflowValidation.message,
+                        errors = workflowValidation.errors,
+                        data = null!
+                    };
                 }
 
                 var rutaWorkflowResult = await ValidarRutaWorkflowInternaAsync(requestCanonico);
@@ -312,6 +318,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         ConsecutivoRadicado = registroResult.data.ConsecutivoRadicado,
                         IdRadicado = ResolveIdRadicadoFromMetadata(registroResult.data.MetadataOperativa)
                     };
+                }
+
+                if (registroResult.success && registroResult.data != null)
+                {
+                    var existenciaWorkflowResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
+                        requestCanonico,
+                        workflowValidation.data,
+                        registroResult.data);
+
+                    if (existenciaWorkflowResult is not null && !existenciaWorkflowResult.success)
+                    {
+                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                        {
+                            success = false,
+                            message = existenciaWorkflowResult.message,
+                            errors = existenciaWorkflowResult.errors,
+                            data = null!
+                        };
+                    }
                 }
 
                 return registroResult;
@@ -416,14 +441,20 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
-        private async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>?> ValidarPreRegistroWorkflowAsync(
+        private async Task<AppResponses<ValidaPreRegistroWorkflowResultDto?>> ValidarPreRegistroWorkflowAsync(
             RegistrarRadicacionEntranteRequestDto requestCanonico,
             string defaultDbAlias,
             TipoDocEntrante tipoDocEntrante)
         {
             if (requestCanonico.tipoModuloRadicacion != 2)
             {
-                return null;
+                return new AppResponses<ValidaPreRegistroWorkflowResultDto?>
+                {
+                    success = true,
+                    message = "Workflow no aplica",
+                    errors = [],
+                    data = null
+                };
             }
 
             var workflowValidation = await _validaPreRegistroWorkflowService.ValidaPreRegistroWorkflowAsync(
@@ -433,15 +464,21 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
             if (workflowValidation.success)
             {
-                return null;
+                return new AppResponses<ValidaPreRegistroWorkflowResultDto?>
+                {
+                    success = true,
+                    message = workflowValidation.message,
+                    errors = workflowValidation.errors,
+                    data = workflowValidation.data
+                };
             }
 
-            return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+            return new AppResponses<ValidaPreRegistroWorkflowResultDto?>
             {
                 success = false,
                 message = workflowValidation.message,
                 errors = workflowValidation.errors,
-                data = null!
+                data = null
             };
         }
 
@@ -552,14 +589,20 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     [
                         new AppError
                         {
-                            Field = "ValidarRutaWorkflowInternaAsync",
-                            Message = ex.Message,
-                            Type = "Exception"
+                            Field = "defaulaliaswf",
+                            Message = "Claim defaulaliaswf requerido para consultar existencia workflow",
+                            Type = "Validation"
                         }
                     ],
-                    data = null
+                    data = null!
                 };
             }
+
+            return await _solicitaExistenciaRadicadoRutaWorkflowService
+                .SolicitaExistenciaRadicadoRutaWorkflowAsync(
+                    consecutivoRadicado,
+                    workflowValidation.NombreRuta,
+                    defaultDbAliasWorkflow);
         }
 
         private static AppResponses<RegistrarRadicacionEntranteResponseDto> Validation(string field, string message)
