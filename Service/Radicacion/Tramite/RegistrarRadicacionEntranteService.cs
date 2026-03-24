@@ -6,6 +6,7 @@ using MiApp.Models.Models.Workflow.Flujo;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Repository.Repositorio.Workflow.Flujo;
+using MiApp.Repository.Repositorio.Workflow.usuario;
 using MiApp.Services.Service.Radicacion.RelacionCamposRutaWorklflow;
 using MiApp.Services.Service.Radicacion.Configuracion;
 using MiApp.Services.Service.Radicacion.PlantillaRadicado;
@@ -37,6 +38,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IValidaPreRegistroWorkflowService _validaPreRegistroWorkflowService;
         private readonly ISolicitaDatosActividadInicioFlujoRepository _solicitaDatosActividadInicioFlujoRepository;
         private readonly ICurrentUserService _currentUserService;
+        private readonly IUsuarioWorkflowR? _usuarioWorkflowRepository;
 
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
@@ -49,7 +51,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             IValidaCamposRadicacionService validaCamposRadicacionService,
             IValidaPreRegistroWorkflowService validaPreRegistroWorkflowService,
             ISolicitaDatosActividadInicioFlujoRepository solicitaDatosActividadInicioFlujoRepository,
-            ICurrentUserService currentUserService)
+            ICurrentUserService currentUserService,
+            IUsuarioWorkflowR? usuarioWorkflowRepository = null)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -62,6 +65,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _validaPreRegistroWorkflowService = validaPreRegistroWorkflowService;
             _solicitaDatosActividadInicioFlujoRepository = solicitaDatosActividadInicioFlujoRepository;
             _currentUserService = currentUserService;
+            _usuarioWorkflowRepository = usuarioWorkflowRepository;
         }
 
         public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
@@ -270,6 +274,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     return validacionWorkflow;
                 }
 
+                var validacionUsuarioWorkflow = await ValidarUsuarioWorkflowInternoAsync(
+                    requestCanonico,
+                    defaultDbAlias);
+                if (validacionUsuarioWorkflow != null)
+                {
+                    return validacionUsuarioWorkflow;
+                }
+
                 var registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
                     requestCanonico,
                     idUsuarioRadicacion,
@@ -426,6 +438,86 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 errors = workflowValidation.errors,
                 data = null!
             };
+        }
+
+        private async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>?> ValidarUsuarioWorkflowInternoAsync(
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            string defaultDbAlias)
+        {
+            if (requestCanonico.tipoModuloRadicacion == 2)
+            {
+                return null;
+            }
+
+            if (_usuarioWorkflowRepository == null)
+            {
+                return Validation(
+                    "IUsuarioWorkflowR",
+                    "Repositorio de usuario workflow no configurado");
+            }
+
+            var destinatarioInterno = await _remitDestInternoRepository
+                .SolicitaEstructuraIdUsuarioGestion(requestCanonico.Destinatario.id_Remit_Dest_Int, defaultDbAlias);
+
+            if (!destinatarioInterno.success || destinatarioInterno.data == null)
+            {
+                return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                {
+                    success = false,
+                    message = string.IsNullOrWhiteSpace(destinatarioInterno.message)
+                        ? "Destinatario interno no encontrado"
+                        : destinatarioInterno.message,
+                    errors = destinatarioInterno.errors,
+                    data = null!
+                };
+            }
+
+            if (destinatarioInterno.data.Relacion_Workflow <= 0)
+            {
+                return Validation(
+                    "Relacion_Workflow",
+                    "Destinatario sin Relacion_Workflow valida");
+            }
+
+            var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return Validation(
+                    "defaulaliaswf",
+                    "Claim defaulaliaswf requerido para consultar usuario workflow");
+            }
+
+            var usuarioWorkflow = await _usuarioWorkflowRepository.SolicitaEstructuraIdUsuarioWorkflowId(
+                destinatarioInterno.data.Relacion_Workflow,
+                defaultDbAliasWorkflow);
+
+            if (!usuarioWorkflow.Success)
+            {
+                return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                {
+                    success = false,
+                    message = usuarioWorkflow.Message,
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "Relacion_Workflow",
+                            Message = usuarioWorkflow.ErrorMessage ?? usuarioWorkflow.Message,
+                            Type = "Workflow"
+                        }
+                    ],
+                    data = null!
+                };
+            }
+
+            if (usuarioWorkflow.Data == null || usuarioWorkflow.Data.idU_suario <= 0)
+            {
+                return Validation(
+                    "Relacion_Workflow",
+                    $"No existe usuario workflow valido para la relacion {destinatarioInterno.data.Relacion_Workflow}");
+            }
+
+            return null;
         }
 
         private static AppResponses<RegistrarRadicacionEntranteResponseDto> Validation(string field, string message)
