@@ -371,24 +371,39 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                var existenciaWorkflowResult = new AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>
+                {
+                    success = true,
+                    message = string.Empty,
+                    errors = [],
+                    data = new SolicitaExistenciaRadicadoRutaWorkflowDto()
+                };
+
                 if (registroResult.success && registroResult.data != null)
                 {
-                    var existenciaWorkflowResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
+                    var workflowLookupResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
                         requestCanonico,
                         citaEstructuraTipoDoEntrante.data,
                         workflowValidation.data,
                         registroResult.data);
 
-                    if (existenciaWorkflowResult is not null && !existenciaWorkflowResult.success)
+                    if (workflowLookupResult is not null)
                     {
-                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                        {
-                            success = false,
-                            message = existenciaWorkflowResult.message,
-                            errors = existenciaWorkflowResult.errors,
-                            data = null!
-                        };
+                        existenciaWorkflowResult = workflowLookupResult;
                     }
+                }
+
+                if (registroResult.success
+                    && registroResult.data != null
+                    && !existenciaWorkflowResult.success)
+                {
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    {
+                        success = false,
+                        message = existenciaWorkflowResult.message,
+                        errors = existenciaWorkflowResult.errors,
+                        data = null!
+                    };
                 }
 
                 return registroResult;
