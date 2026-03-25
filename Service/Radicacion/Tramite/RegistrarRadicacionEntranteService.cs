@@ -314,16 +314,20 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                var requiereActividadRelacionadaPorTipoEnvio =
+                    RequiereActividadRelacionadaPorTipoEnvio(citaEstructuraTipoDoEntrante.data);
+
                 var validacionUsuarioWorkflow = await ValidarUsuarioWorkflowInternoAsync(
                     requestCanonico,
-                    defaultDbAlias);
+                    defaultDbAlias,
+                    requiereActividadRelacionadaPorTipoEnvio);
                 if (validacionUsuarioWorkflow.ValidationResponse != null)
                 {
                     return validacionUsuarioWorkflow.ValidationResponse;
                 }
 
                 var usuarioWorkflowInterno = validacionUsuarioWorkflow.UsuarioWorkflow;
-                if (requestCanonico.tipoModuloRadicacion != 2
+                if ((requestCanonico.tipoModuloRadicacion != 2 || requiereActividadRelacionadaPorTipoEnvio)
                     && (usuarioWorkflowInterno == null || usuarioWorkflowInterno.idU_suario <= 0))
                 {
                     return Validation(
@@ -649,11 +653,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         private async Task<UsuarioWorkflowInternoValidationResult> ValidarUsuarioWorkflowInternoAsync(
             RegistrarRadicacionEntranteRequestDto requestCanonico,
-            string defaultDbAlias)
+            string defaultDbAlias,
+            bool requiereActividadRelacionadaPorTipoEnvio)
         {
             try
             {
-                if (requestCanonico.tipoModuloRadicacion == 2)
+                if (requestCanonico.tipoModuloRadicacion == 2 && !requiereActividadRelacionadaPorTipoEnvio)
                 {
                     return UsuarioWorkflowInternoValidationResult.Success(null);
                 }
@@ -754,9 +759,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         {
             try
             {
-                var requiereActividadRelacionada =
-                    citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2
-                    || citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 3;
+                var requiereActividadRelacionada = RequiereActividadRelacionadaPorTipoEnvio(citaEstructuraTipoDoEntrante);
 
                 if (!requiereActividadRelacionada)
                 {
@@ -835,6 +838,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     data = null!
                 });
             }
+        }
+
+        private static bool RequiereActividadRelacionadaPorTipoEnvio(TipoDocEntrante citaEstructuraTipoDoEntrante)
+        {
+            return citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2
+                || citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 3;
         }
 
         private async Task<AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>?> ConsultarExistenciaRadicadoRutaWorkflowAsync(
