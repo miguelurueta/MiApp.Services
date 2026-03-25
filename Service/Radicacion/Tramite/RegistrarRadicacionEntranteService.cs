@@ -371,25 +371,24 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>? existenciaWorkflowResult = null;
                 if (registroResult.success && registroResult.data != null)
                 {
-                    existenciaWorkflowResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
+                    var existenciaWorkflowResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
                         requestCanonico,
                         citaEstructuraTipoDoEntrante.data,
                         workflowValidation.data,
                         registroResult.data);
-                }
 
-                if (existenciaWorkflowResult is not null && !existenciaWorkflowResult.success)
-                {
-                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                    if (existenciaWorkflowResult is not null && !existenciaWorkflowResult.success)
                     {
-                        success = false,
-                        message = existenciaWorkflowResult.message,
-                        errors = existenciaWorkflowResult.errors,
-                        data = null!
-                    };
+                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                        {
+                            success = false,
+                            message = existenciaWorkflowResult.message,
+                            errors = existenciaWorkflowResult.errors,
+                            data = null!
+                        };
+                    }
                 }
 
                 return registroResult;
@@ -941,11 +940,18 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 };
             }
 
-            return await _solicitaExistenciaRadicadoRutaWorkflowService
+            var existenciaWorkflowResult = await _solicitaExistenciaRadicadoRutaWorkflowService
                 .SolicitaExistenciaRadicadoRutaWorkflowAsync(
                     consecutivoRadicado,
                     workflowValidation.NombreRuta,
                     defaultDbAliasWorkflow);
+
+            if (existenciaWorkflowResult.success && existenciaWorkflowResult.data == null)
+            {
+                existenciaWorkflowResult.data = new SolicitaExistenciaRadicadoRutaWorkflowDto();
+            }
+
+            return existenciaWorkflowResult;
         }
 
         private sealed class UsuarioWorkflowInternoValidationResult
