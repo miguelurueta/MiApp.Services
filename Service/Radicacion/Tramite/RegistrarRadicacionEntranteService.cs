@@ -326,7 +326,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
 
                 var usuarioWorkflowInterno = validacionUsuarioWorkflow.UsuarioWorkflow;
-                if ((requestCanonico.tipoModuloRadicacion != 2 || requiereWorkflowPorTipoEnvio)
+                if (( requiereWorkflowPorTipoEnvio)
                     && (usuarioWorkflowInterno == null || usuarioWorkflowInterno.idU_suario <= 0))
                 {
                     return Validation(
@@ -659,7 +659,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         {
             try
             {
-                if (requestCanonico.tipoModuloRadicacion == 2 && !requiereActividadRelacionadaPorTipoEnvio)
+                if ( !requiereActividadRelacionadaPorTipoEnvio)
                 {
                     return UsuarioWorkflowInternoValidationResult.Success(null);
                 }
