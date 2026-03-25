@@ -270,7 +270,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                if (requestCanonico.tipoModuloRadicacion == 2
+                var requiereWorkflowPorTipoEnvio = RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante.data);
+
+                if (requiereWorkflowPorTipoEnvio
                     && requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow > 0
                     && actividadInicioFlujo.data == null)
                 {
@@ -294,7 +296,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
                 var rutaWorkflowPreRegistro = workflowValidation.data?.RutaWorkflow;
-                if (requestCanonico.tipoModuloRadicacion == 2
+                if (requiereWorkflowPorTipoEnvio
                     && (rutaWorkflowPreRegistro == null || rutaWorkflowPreRegistro.id_Ruta <= 0))
                 {
                     return Validation(
@@ -302,7 +304,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "No existe estructura workflow valida en la prevalidacion para continuar el registro");
                 }
 
-                var rutaWorkflowResult = await ValidarRutaWorkflowInternaAsync(requestCanonico);
+                var rutaWorkflowResult = await ValidarRutaWorkflowInternaAsync(requestCanonico, citaEstructuraTipoDoEntrante.data);
                 if (!rutaWorkflowResult.success)
                 {
                     return new AppResponses<RegistrarRadicacionEntranteResponseDto>
@@ -314,20 +316,17 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                var requiereActividadRelacionadaPorTipoEnvio =
-                    RequiereActividadRelacionadaPorTipoEnvio(citaEstructuraTipoDoEntrante.data);
-
                 var validacionUsuarioWorkflow = await ValidarUsuarioWorkflowInternoAsync(
                     requestCanonico,
                     defaultDbAlias,
-                    requiereActividadRelacionadaPorTipoEnvio);
+                    requiereWorkflowPorTipoEnvio);
                 if (validacionUsuarioWorkflow.ValidationResponse != null)
                 {
                     return validacionUsuarioWorkflow.ValidationResponse;
                 }
 
                 var usuarioWorkflowInterno = validacionUsuarioWorkflow.UsuarioWorkflow;
-                if ((requestCanonico.tipoModuloRadicacion != 2 || requiereActividadRelacionadaPorTipoEnvio)
+                if ((requestCanonico.tipoModuloRadicacion != 2 || requiereWorkflowPorTipoEnvio)
                     && (usuarioWorkflowInterno == null || usuarioWorkflowInterno.idU_suario <= 0))
                 {
                     return Validation(
@@ -376,6 +375,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 {
                     var existenciaWorkflowResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
                         requestCanonico,
+                        citaEstructuraTipoDoEntrante.data,
                         workflowValidation.data,
                         registroResult.data);
 
@@ -498,7 +498,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             string defaultDbAlias,
             TipoDocEntrante tipoDocEntrante)
         {
-            if (requestCanonico.tipoModuloRadicacion != 2)
+            if (!RequiereWorkflowPorTipoEnvio(tipoDocEntrante))
             {
                 return new AppResponses<ValidaPreRegistroWorkflowResultDto?>
                 {
@@ -535,11 +535,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         }
 
         private async Task<AppResponses<SolicitaEstructuraRutaWorkflowDto?>> ValidarRutaWorkflowInternaAsync(
-            RegistrarRadicacionEntranteRequestDto requestCanonico)
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            TipoDocEntrante tipoDocEntrante)
         {
             try
             {
-                if (requestCanonico.tipoModuloRadicacion == 2)
+                if (RequiereWorkflowPorTipoEnvio(tipoDocEntrante))
                 {
                     return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
                     {
@@ -759,7 +760,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         {
             try
             {
-                var requiereActividadRelacionada = RequiereActividadRelacionadaPorTipoEnvio(citaEstructuraTipoDoEntrante);
+                var requiereActividadRelacionada = RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante);
 
                 if (!requiereActividadRelacionada)
                 {
@@ -840,7 +841,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
-        private static bool RequiereActividadRelacionadaPorTipoEnvio(TipoDocEntrante citaEstructuraTipoDoEntrante)
+        private static bool RequiereWorkflowPorTipoEnvio(TipoDocEntrante citaEstructuraTipoDoEntrante)
         {
             return citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2
                 || citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 3;
@@ -848,10 +849,11 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         private async Task<AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>?> ConsultarExistenciaRadicadoRutaWorkflowAsync(
             RegistrarRadicacionEntranteRequestDto requestCanonico,
+            TipoDocEntrante tipoDocEntrante,
             ValidaPreRegistroWorkflowResultDto? workflowValidation,
             RegistrarRadicacionEntranteResponseDto registroResult)
         {
-            if (requestCanonico.tipoModuloRadicacion != 2 || workflowValidation == null)
+            if (!RequiereWorkflowPorTipoEnvio(tipoDocEntrante) || workflowValidation == null)
             {
                 return null;
             }
