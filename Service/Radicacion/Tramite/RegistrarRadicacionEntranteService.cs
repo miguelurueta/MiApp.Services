@@ -371,24 +371,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>? existenciaWorkflowResult = null;
                 if (registroResult.success && registroResult.data != null)
                 {
-                    var existenciaWorkflowResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
+                    existenciaWorkflowResult = await ConsultarExistenciaRadicadoRutaWorkflowAsync(
                         requestCanonico,
                         citaEstructuraTipoDoEntrante.data,
                         workflowValidation.data,
                         registroResult.data);
+                }
 
-                    if (existenciaWorkflowResult is not null && !existenciaWorkflowResult.success)
+                if (existenciaWorkflowResult is not null && !existenciaWorkflowResult.success)
+                {
+                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
                     {
-                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                        {
-                            success = false,
-                            message = existenciaWorkflowResult.message,
-                            errors = existenciaWorkflowResult.errors,
-                            data = null!
-                        };
-                    }
+                        success = false,
+                        message = existenciaWorkflowResult.message,
+                        errors = existenciaWorkflowResult.errors,
+                        data = null!
+                    };
                 }
 
                 return registroResult;
