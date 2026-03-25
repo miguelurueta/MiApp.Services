@@ -10,6 +10,7 @@ using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Repository.Repositorio.Workflow.Flujo;
 using MiApp.Repository.Repositorio.Workflow.Grupo;
+using MiApp.Repository.Repositorio.Workflow.RutaTrabajo;
 using MiApp.Repository.Repositorio.Workflow.usuario;
 using MiApp.Services.Service.Radicacion.RelacionCamposRutaWorklflow;
 using MiApp.Services.Service.Radicacion.Configuracion;
@@ -45,6 +46,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly ICurrentUserService _currentUserService;
         private readonly ISolicitaEstructuraRutaWorkflowService? _solicitaEstructuraRutaWorkflowService;
         private readonly ISolicitaExistenciaRadicadoRutaWorkflowService? _solicitaExistenciaRadicadoRutaWorkflowService;
+        private readonly IRegistroRadicadoTareaWorkflowRepository? _registroRadicadoTareaWorkflowRepository;
         private readonly IUsuarioWorkflowR? _usuarioWorkflowRepository;
         private readonly IGruposWorkflowR? _gruposWorkflowRepository;
 
@@ -62,6 +64,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             ICurrentUserService currentUserService,
             ISolicitaEstructuraRutaWorkflowService? solicitaEstructuraRutaWorkflowService = null,
             ISolicitaExistenciaRadicadoRutaWorkflowService? solicitaExistenciaRadicadoRutaWorkflowService = null,
+            IRegistroRadicadoTareaWorkflowRepository? registroRadicadoTareaWorkflowRepository = null,
             IUsuarioWorkflowR? usuarioWorkflowRepository = null,
             IGruposWorkflowR? gruposWorkflowRepository = null)
         {
@@ -78,6 +81,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _currentUserService = currentUserService;
             _solicitaEstructuraRutaWorkflowService = solicitaEstructuraRutaWorkflowService;
             _solicitaExistenciaRadicadoRutaWorkflowService = solicitaExistenciaRadicadoRutaWorkflowService;
+            _registroRadicadoTareaWorkflowRepository = registroRadicadoTareaWorkflowRepository;
             _usuarioWorkflowRepository = usuarioWorkflowRepository;
             _gruposWorkflowRepository = gruposWorkflowRepository;
         }
@@ -404,6 +408,47 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         errors = existenciaWorkflowResult.errors,
                         data = null!
                     };
+                }
+
+                var localRegistroTareaWorkflowResultDto = new RegistroTareaWorkflowResultDto();
+
+                if (registroResult.success
+                    && registroResult.data != null
+                    && RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante.data)
+                    && workflowValidation.data != null
+                    && actividadInicioFlujo.data != null
+                    && usuarioWorkflowInterno != null
+                    && localGruposWorkflow != null
+                    && (existenciaWorkflowResult.data?.IdTareaWorkflow ?? 0) == 0)
+                {
+                    var registroTareaWorkflowResult = await RegistrarTareaWorkflowInternaAsync(
+                        requestCanonico,
+                        citaEstructuraTipoDoEntrante.data,
+                        workflowValidation.data,
+                        actividadInicioFlujo.data,
+                        usuarioWorkflowInterno,
+                        localGruposWorkflow);
+
+                    if (!registroTareaWorkflowResult.success)
+                    {
+                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                        {
+                            success = false,
+                            message = registroTareaWorkflowResult.message,
+                            errors = registroTareaWorkflowResult.errors,
+                            data = null!
+                        };
+                    }
+
+                    if (registroTareaWorkflowResult.data == null
+                        || registroTareaWorkflowResult.data.idTareaWorkflow <= 0)
+                    {
+                        return Validation(
+                            "RegistroTareaWorkflowResultDto",
+                            "No se pudo registrar la tarea workflow para continuar el proceso");
+                    }
+
+                    localRegistroTareaWorkflowResultDto = registroTareaWorkflowResult.data;
                 }
 
                 return registroResult;
@@ -967,6 +1012,132 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
 
             return existenciaWorkflowResult;
+        }
+
+        private async Task<AppResponses<RegistroTareaWorkflowResultDto>> RegistrarTareaWorkflowInternaAsync(
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            TipoDocEntrante tipoDocEntrante,
+            ValidaPreRegistroWorkflowResultDto workflowValidation,
+            SolicitaDatosActividadInicioFlujo actividadInicioFlujo,
+            UsuarioWorkflow usuarioWorkflowInterno,
+            GruposWorkflow gruposWorkflow)
+        {
+            try
+            {
+                if (_registroRadicadoTareaWorkflowRepository == null)
+                {
+                    return new AppResponses<RegistroTareaWorkflowResultDto>
+                    {
+                        success = false,
+                        message = "Repositorio RegistrarTareaWorkflowAsync requerido para registrar tarea workflow",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "RegistrarTareaWorkflowAsync",
+                                Message = "Repositorio no registrado para registrar tarea workflow",
+                                Type = "Dependency"
+                            }
+                        ],
+                        data = null
+                    };
+                }
+
+                var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+                if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+                {
+                    return new AppResponses<RegistroTareaWorkflowResultDto>
+                    {
+                        success = false,
+                        message = "Claim defaulaliaswf requerido para registrar tarea workflow",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "defaulaliaswf",
+                                Message = "Claim defaulaliaswf requerido para registrar tarea workflow",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = null
+                    };
+                }
+
+                var rutaWorkflow = workflowValidation.RutaWorkflow;
+                if (rutaWorkflow == null || rutaWorkflow.id_Ruta <= 0 || string.IsNullOrWhiteSpace(rutaWorkflow.Nombre_Ruta))
+                {
+                    return new AppResponses<RegistroTareaWorkflowResultDto>
+                    {
+                        success = false,
+                        message = "Ruta workflow requerida para registrar tarea workflow",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "RutaWorkflow",
+                                Message = "Ruta workflow requerida para registrar tarea workflow",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = null
+                    };
+                }
+
+                var idFlujoTrabajo = requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0;
+                if (idFlujoTrabajo <= 0)
+                {
+                    return new AppResponses<RegistroTareaWorkflowResultDto>
+                    {
+                        success = false,
+                        message = "IdTipoFlujoWorkflow requerido para registrar tarea workflow",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "id_tipo_flujo_workflow",
+                                Message = "IdTipoFlujoWorkflow requerido para registrar tarea workflow",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = null
+                    };
+                }
+
+                return await _registroRadicadoTareaWorkflowRepository.RegistrarTareaWorkflowAsync(
+                    rutaWorkflow.id_Ruta,
+                    rutaWorkflow.Nombre_Ruta,
+                    tipoDocEntrante.codigo_gabinete_workflow,
+                    null,
+                    gruposWorkflow.id_Actividad,
+                    usuarioWorkflowInterno.idU_suario,
+                    idFlujoTrabajo,
+                    actividadInicioFlujo.IdActividadFlujoTrabajo,
+                    actividadInicioFlujo.IdUsuarioWorkflowFlujoTrabajo,
+                    0,
+                    tipoDocEntrante.activo_modulo_respuesta,
+                    0,
+                    workflowValidation.Relaciones,
+                    DateTime.Now,
+                    defaultDbAliasWorkflow);
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<RegistroTareaWorkflowResultDto>
+                {
+                    success = false,
+                    message = "Error al registrar tarea workflow interna",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "RegistrarTareaWorkflowInternaAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ],
+                    data = null
+                };
+            }
         }
 
         private sealed class UsuarioWorkflowInternoValidationResult
