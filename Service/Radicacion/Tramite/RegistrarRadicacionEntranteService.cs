@@ -467,7 +467,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     && localRegistroTareaWorkflowResultDto != null
                     && localRegistroTareaWorkflowResultDto.idTareaWorkflow > 0)
                 {
-                    var actualizacionEstadoModulo = await ActualizaEstadoModuloRadicacionAsync(registroResult.data);
+                    var actualizacionEstadoModulo = await ActualizaEstadoModuloRadicacionAsync(
+                        registroResult.data,
+                        localRegistroTareaWorkflowResultDto);
                     if (!actualizacionEstadoModulo.success)
                     {
                         return new AppResponses<RegistrarRadicacionEntranteResponseDto>
@@ -1177,7 +1179,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         }
 
         private async Task<AppResponses<bool>> ActualizaEstadoModuloRadicacionAsync(
-            RegistrarRadicacionEntranteResponseDto registroResult)
+            RegistrarRadicacionEntranteResponseDto registroResult,
+            RegistroTareaWorkflowResultDto registroTareaWorkflowResult)
         {
             try
             {
@@ -1225,6 +1228,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                if (registroTareaWorkflowResult == null || registroTareaWorkflowResult.idTareaWorkflow <= 0)
+                {
+                    return new AppResponses<bool>
+                    {
+                        success = false,
+                        message = "IdTareaWorkflow requerido para actualizar estado del modulo de radicacion",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "IdTareaWorkflow",
+                                Message = "IdTareaWorkflow requerido para actualizar estado del modulo de radicacion",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = false
+                    };
+                }
+
                 var defaultDbAlias = _currentUserService.GetClaimValue("defaulalias");
                 if (string.IsNullOrWhiteSpace(defaultDbAlias))
                 {
@@ -1248,7 +1270,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 return await _raRadEstadosModuloRadicacionRepository.ActualizaEstadoModuloRadicacio(
                     defaultDbAlias,
                     idEstadoRadicado,
-                    1);
+                    1,
+                    registroTareaWorkflowResult.idTareaWorkflow);
             }
             catch (Exception ex)
             {
