@@ -365,13 +365,21 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 if (registroResult.success
                     && registroResult.data != null
                     && (returnRegistraRadicacion == null
-                        || (string.IsNullOrWhiteSpace(returnRegistraRadicacion.ConsecutivoRadicado)
-                            && returnRegistraRadicacion.IdRadicado <= 0)))
+                        || string.IsNullOrWhiteSpace(returnRegistraRadicacion.ConsecutivoRadicado)
+                        || returnRegistraRadicacion.IdRadicado <= 0
+                        || returnRegistraRadicacion.IdEstadoRadicado <= 0))
                 {
                     registroResult.data.ReturnRegistraRadicacion = new ReturnRegistraRadicacionDto
                     {
-                        ConsecutivoRadicado = registroResult.data.ConsecutivoRadicado,
-                        IdRadicado = ResolveIdRadicadoFromMetadata(registroResult.data.MetadataOperativa)
+                        ConsecutivoRadicado = string.IsNullOrWhiteSpace(returnRegistraRadicacion?.ConsecutivoRadicado)
+                            ? registroResult.data.ConsecutivoRadicado
+                            : returnRegistraRadicacion.ConsecutivoRadicado,
+                        IdRadicado = returnRegistraRadicacion?.IdRadicado > 0
+                            ? returnRegistraRadicacion.IdRadicado
+                            : ResolveIdRadicadoFromMetadata(registroResult.data.MetadataOperativa),
+                        IdEstadoRadicado = returnRegistraRadicacion?.IdEstadoRadicado > 0
+                            ? returnRegistraRadicacion.IdEstadoRadicado
+                            : ResolveIdEstadoRadicadoFromMetadata(registroResult.data.MetadataOperativa)
                     };
                 }
 
@@ -1199,6 +1207,29 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
 
             if (!metadataOperativa.TryGetValue("idRadicado", out var rawValue) || rawValue == null)
+            {
+                return 0;
+            }
+
+            return rawValue switch
+            {
+                int intValue => intValue,
+                long longValue when longValue <= int.MaxValue && longValue >= int.MinValue => (int)longValue,
+                short shortValue => shortValue,
+                byte byteValue => byteValue,
+                string stringValue when int.TryParse(stringValue, out var parsedValue) => parsedValue,
+                _ => 0
+            };
+        }
+
+        private static int ResolveIdEstadoRadicadoFromMetadata(Dictionary<string, object?>? metadataOperativa)
+        {
+            if (metadataOperativa == null)
+            {
+                return 0;
+            }
+
+            if (!metadataOperativa.TryGetValue("idEstadoRadicado", out var rawValue) || rawValue == null)
             {
                 return 0;
             }
