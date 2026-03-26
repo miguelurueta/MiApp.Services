@@ -43,6 +43,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IValidaCamposRadicacionService _validaCamposRadicacionService;
         private readonly IValidaPreRegistroWorkflowService _validaPreRegistroWorkflowService;
         private readonly ISolicitaDatosActividadInicioFlujoRepository _solicitaDatosActividadInicioFlujoRepository;
+        private readonly IRaRadEstadosModuloRadicacionR? _raRadEstadosModuloRadicacionRepository;
         private readonly ICurrentUserService _currentUserService;
         private readonly ISolicitaEstructuraRutaWorkflowService? _solicitaEstructuraRutaWorkflowService;
         private readonly ISolicitaExistenciaRadicadoRutaWorkflowService? _solicitaExistenciaRadicadoRutaWorkflowService;
@@ -61,6 +62,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             IValidaCamposRadicacionService validaCamposRadicacionService,
             IValidaPreRegistroWorkflowService validaPreRegistroWorkflowService,
             ISolicitaDatosActividadInicioFlujoRepository solicitaDatosActividadInicioFlujoRepository,
+            IRaRadEstadosModuloRadicacionR? raRadEstadosModuloRadicacionRepository,
             ICurrentUserService currentUserService,
             ISolicitaEstructuraRutaWorkflowService? solicitaEstructuraRutaWorkflowService = null,
             ISolicitaExistenciaRadicadoRutaWorkflowService? solicitaExistenciaRadicadoRutaWorkflowService = null,
@@ -78,6 +80,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _validaCamposRadicacionService = validaCamposRadicacionService;
             _validaPreRegistroWorkflowService = validaPreRegistroWorkflowService;
             _solicitaDatosActividadInicioFlujoRepository = solicitaDatosActividadInicioFlujoRepository;
+            _raRadEstadosModuloRadicacionRepository = raRadEstadosModuloRadicacionRepository;
             _currentUserService = currentUserService;
             _solicitaEstructuraRutaWorkflowService = solicitaEstructuraRutaWorkflowService;
             _solicitaExistenciaRadicadoRutaWorkflowService = solicitaExistenciaRadicadoRutaWorkflowService;
@@ -457,6 +460,31 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     }
 
                     localRegistroTareaWorkflowResultDto = registroTareaWorkflowResult.data;
+                }
+
+                if (registroResult.success
+                    && registroResult.data != null
+                    && localRegistroTareaWorkflowResultDto != null
+                    && localRegistroTareaWorkflowResultDto.idTareaWorkflow > 0)
+                {
+                    var actualizacionEstadoModulo = await ActualizaEstadoModuloRadicacionAsync(registroResult.data);
+                    if (!actualizacionEstadoModulo.success)
+                    {
+                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                        {
+                            success = false,
+                            message = actualizacionEstadoModulo.message,
+                            errors = actualizacionEstadoModulo.errors,
+                            data = null!
+                        };
+                    }
+
+                    if (!actualizacionEstadoModulo.data)
+                    {
+                        return Validation(
+                            "IdEstadoRadicado",
+                            "No se pudo actualizar el estado del modulo de radicacion despues de registrar la tarea workflow");
+                    }
                 }
 
                 return registroResult;
@@ -1144,6 +1172,100 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         }
                     ],
                     data = null
+                };
+            }
+        }
+
+        private async Task<AppResponses<bool>> ActualizaEstadoModuloRadicacionAsync(
+            RegistrarRadicacionEntranteResponseDto registroResult)
+        {
+            try
+            {
+                if (_raRadEstadosModuloRadicacionRepository == null)
+                {
+                    return new AppResponses<bool>
+                    {
+                        success = false,
+                        message = "Repositorio ActualizaEstadoModuloRadicacio requerido para actualizar estado del modulo de radicacion",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "ActualizaEstadoModuloRadicacio",
+                                Message = "Repositorio no registrado para actualizar estado del modulo de radicacion",
+                                Type = "Dependency"
+                            }
+                        ],
+                        data = false
+                    };
+                }
+
+                var idEstadoRadicado = registroResult.ReturnRegistraRadicacion?.IdEstadoRadicado ?? 0;
+                if (idEstadoRadicado <= 0)
+                {
+                    idEstadoRadicado = ResolveIdEstadoRadicadoFromMetadata(registroResult.MetadataOperativa);
+                }
+
+                if (idEstadoRadicado <= 0)
+                {
+                    return new AppResponses<bool>
+                    {
+                        success = false,
+                        message = "IdEstadoRadicado requerido para actualizar estado del modulo de radicacion",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "IdEstadoRadicado",
+                                Message = "IdEstadoRadicado requerido para actualizar estado del modulo de radicacion",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = false
+                    };
+                }
+
+                var defaultDbAlias = _currentUserService.GetClaimValue("defaulalias");
+                if (string.IsNullOrWhiteSpace(defaultDbAlias))
+                {
+                    return new AppResponses<bool>
+                    {
+                        success = false,
+                        message = "Claim defaulalias requerido para actualizar estado del modulo de radicacion",
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "defaulalias",
+                                Message = "Claim defaulalias requerido para actualizar estado del modulo de radicacion",
+                                Type = "Validation"
+                            }
+                        ],
+                        data = false
+                    };
+                }
+
+                return await _raRadEstadosModuloRadicacionRepository.ActualizaEstadoModuloRadicacio(
+                    defaultDbAlias,
+                    idEstadoRadicado,
+                    1);
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<bool>
+                {
+                    success = false,
+                    message = "Error al actualizar estado del modulo de radicacion",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "ActualizaEstadoModuloRadicacionAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ],
+                    data = false
                 };
             }
         }
