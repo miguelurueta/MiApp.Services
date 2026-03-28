@@ -64,6 +64,7 @@ namespace MiApp.Services.Service.UI.MuiTable
                 {
                     Key = "actions",
                     ColumnName = "actions",
+                    Field = "actions",
                     DataIndex = "actions",
                     HeaderName = "Opciones",
                     Title = "Opciones",
@@ -153,6 +154,11 @@ namespace MiApp.Services.Service.UI.MuiTable
                 column.ColumnName = !string.IsNullOrWhiteSpace(column.DataIndex) ? column.DataIndex : column.Key;
             }
 
+            if (string.IsNullOrWhiteSpace(column.Field))
+            {
+                column.Field = !string.IsNullOrWhiteSpace(column.ColumnName) ? column.ColumnName : column.Key;
+            }
+
             if (string.IsNullOrWhiteSpace(column.DataIndex))
             {
                 column.DataIndex = !string.IsNullOrWhiteSpace(column.ColumnName) ? column.ColumnName : column.Key;
@@ -172,17 +178,28 @@ namespace MiApp.Services.Service.UI.MuiTable
             {
                 column.Filterable = false;
                 column.FilterType = "none";
+                column.AgGridFilterType = "none";
                 return column;
             }
 
-            if (string.IsNullOrWhiteSpace(column.FilterType))
+            if (string.IsNullOrWhiteSpace(column.FilterType) ||
+                string.Equals(column.FilterType, "text", StringComparison.OrdinalIgnoreCase))
             {
-                column.FilterType = InferFilterType(column);
+                var inferredFilterType = InferFilterType(column);
+                if (!string.IsNullOrWhiteSpace(inferredFilterType))
+                {
+                    column.FilterType = inferredFilterType;
+                }
             }
 
             if (!column.Filterable)
             {
                 column.FilterType = "none";
+            }
+
+            if (string.IsNullOrWhiteSpace(column.AgGridFilterType))
+            {
+                column.AgGridFilterType = InferAgGridFilterType(column);
             }
 
             return column;
@@ -214,6 +231,32 @@ namespace MiApp.Services.Service.UI.MuiTable
             }
 
             return "text";
+        }
+
+        private static string InferAgGridFilterType(UiColumnDto column)
+        {
+            if (!column.Filterable || string.Equals(column.FilterType, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                return "none";
+            }
+
+            if (string.Equals(column.FilterType, "date", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(column.FilterType, "datetime", StringComparison.OrdinalIgnoreCase))
+            {
+                return "agDateColumnFilter";
+            }
+
+            if (string.Equals(column.FilterType, "select", StringComparison.OrdinalIgnoreCase))
+            {
+                return "agSetColumnFilter";
+            }
+
+            if (string.Equals(column.DataType, "number", StringComparison.OrdinalIgnoreCase))
+            {
+                return "agNumberColumnFilter";
+            }
+
+            return "agTextColumnFilter";
         }
     }
 
