@@ -182,14 +182,13 @@ namespace MiApp.Services.Service.UI.MuiTable
                 return column;
             }
 
+            var inferredFilterType = InferFilterType(column);
+
             if (string.IsNullOrWhiteSpace(column.FilterType) ||
-                string.Equals(column.FilterType, "text", StringComparison.OrdinalIgnoreCase))
+                (string.Equals(column.FilterType, "text", StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(inferredFilterType, "text", StringComparison.OrdinalIgnoreCase)))
             {
-                var inferredFilterType = InferFilterType(column);
-                if (!string.IsNullOrWhiteSpace(inferredFilterType))
-                {
-                    column.FilterType = inferredFilterType;
-                }
+                column.FilterType = inferredFilterType;
             }
 
             if (!column.Filterable)
