@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Workflow.BandejaCorrespondencia;
 using MiApp.Repository.Repositorio.Workflow.Grupo;
 using MiApp.Repository.Repositorio.Workflow.RutaTrabajo;
 using MiApp.Repository.Repositorio.Workflow.usuario;
+using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
 using MiApp.Services.Service.Usuario;
 
 namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
@@ -16,12 +17,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         /// <summary>
         /// Resuelve el contexto workflow a partir del usuario de gestion y los repositorios existentes.
         /// </summary>
-        /// <param name="request">Solicitud base enviada por frontend.</param>
-        /// <param name="defaultDbAlias">Alias de base de datos.</param>
+        /// <param name="idUsuarioGestion">Identificador del usuario de gestion.</param>
         /// <returns>Respuesta controlada con el contexto workflow listo para consumo interno.</returns>
-        Task<AppResponses<WorkflowInboxResolvedContextDto>> ResolveAsync(
-            WorkflowInboxDynamicTableRequestDto request,
-            string defaultDbAlias);
+        Task<AppResponses<WorkflowInboxResolvedContextDto>> ResolveAsync(int idUsuarioGestion);
     }
 
     /// <summary>
@@ -33,48 +31,51 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         private readonly IUsuarioWorkflowR _usuarioWorkflowRepository;
         private readonly ISolicitaEstructuraRutaWorkflowRepository _rutaWorkflowRepository;
         private readonly IGruposWorkflowR _gruposWorkflowRepository;
+        private readonly ICurrentUserService _currentUserService;
 
         public WorkflowInboxContextResolverService(
             IRemitDestInternoR remitDestInternoRepository,
             IUsuarioWorkflowR usuarioWorkflowRepository,
             ISolicitaEstructuraRutaWorkflowRepository rutaWorkflowRepository,
-            IGruposWorkflowR gruposWorkflowRepository)
+            IGruposWorkflowR gruposWorkflowRepository,
+            ICurrentUserService currentUserService)
         {
             _remitDestInternoRepository = remitDestInternoRepository;
             _usuarioWorkflowRepository = usuarioWorkflowRepository;
             _rutaWorkflowRepository = rutaWorkflowRepository;
             _gruposWorkflowRepository = gruposWorkflowRepository;
+            _currentUserService = currentUserService;
         }
 
         /// <inheritdoc />
-        public async Task<AppResponses<WorkflowInboxResolvedContextDto>> ResolveAsync(
-            WorkflowInboxDynamicTableRequestDto request,
-            string defaultDbAlias)
+        public async Task<AppResponses<WorkflowInboxResolvedContextDto>> ResolveAsync(int idUsuarioGestion)
         {
-            if (request == null)
+            if (idUsuarioGestion <= 0)
             {
-                return Validation("request", "Request requerido");
+                return Validation("idUsuarioGestion", "IdUsuarioGestion requerido");
             }
 
-            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            var defaultDbAliasGestion = _currentUserService.GetClaimValue("defaulalias");
+            if (string.IsNullOrWhiteSpace(defaultDbAliasGestion))
             {
-                return Validation("defaultDbAlias", "DefaultDbAlias requerido");
+                return Validation("defaulalias", "Claim defaulalias requerido para consultar usuario de gestion");
             }
 
-            if (request.IdUsuarioGestion <= 0)
+            var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
             {
-                return Validation("request.IdUsuarioGestion", "IdUsuarioGestion requerido");
+                return Validation("defaulaliaswf", "Claim defaulaliaswf requerido para consultar contexto workflow");
             }
 
             try
             {
                 var usuarioGestion = await _remitDestInternoRepository
-                    .SolicitaEstructuraIdUsuarioGestion(request.IdUsuarioGestion, defaultDbAlias.Trim());
+                    .SolicitaEstructuraIdUsuarioGestion(idUsuarioGestion, defaultDbAliasGestion.Trim());
 
                 if (!usuarioGestion.success || usuarioGestion.data == null)
                 {
                     return Failure(
-                        "request.IdUsuarioGestion",
+                        "idUsuarioGestion",
                         "No fue posible resolver el usuario de gestion.",
                         usuarioGestion.errors);
                 }
@@ -88,7 +89,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 }
 
                 var usuarioWorkflow = await _usuarioWorkflowRepository
-                    .SolicitaEstructuraIdUsuarioWorkflowId(idUsuarioWorkflow, defaultDbAlias.Trim());
+                    .SolicitaEstructuraIdUsuarioWorkflowId(idUsuarioWorkflow, defaultDbAliasWorkflow.Trim());
 
                 if (!usuarioWorkflow.Success || usuarioWorkflow.Data == null)
                 {
@@ -107,7 +108,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 }
 
                 var rutas = await _rutaWorkflowRepository
-                    .SolicitaEstructuraRutaWorkflowAsync(defaultDbAlias.Trim());
+                    .SolicitaEstructuraRutaWorkflowAsync(defaultDbAliasWorkflow.Trim());
 
                 if (!rutas.success || rutas.data == null)
                 {
@@ -128,7 +129,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 }
 
                 var grupo = await _gruposWorkflowRepository
-                    .SolicitaEstructuraGrupoWorkflow(idGrupoWorkflow, defaultDbAlias.Trim());
+                    .SolicitaEstructuraGrupoWorkflow(idGrupoWorkflow, defaultDbAliasWorkflow.Trim());
 
                 if (!grupo.Success || grupo.Data == null)
                 {
@@ -171,7 +172,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                         new AppError
                         {
                             Type = "Exception",
-                            Field = "request.IdUsuarioGestion",
+                            Field = "idUsuarioGestion",
                             Message = ex.Message
                         }
                     ]
