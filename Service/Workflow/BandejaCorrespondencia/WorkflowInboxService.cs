@@ -1,4 +1,3 @@
-using System.Dynamic;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.UI.MuiTable;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -90,7 +89,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     dynamicColumns,
                     defaultDbAliasWorkflow);
 
-                var result = await _dapperCrudEngine.GetAllAsync<ExpandoObject>(queryOptions);
+                var result = await _dapperCrudEngine.GetAllAsync<object>(queryOptions);
                 if (result == null || !result.Success)
                 {
                     return new AppResponses<List<Dictionary<string, object?>>>
@@ -139,25 +138,41 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
         }
 
-        private static List<Dictionary<string, object?>> NormalizeRows(IEnumerable<ExpandoObject>? rows)
+        private static List<Dictionary<string, object?>> NormalizeRows(IEnumerable<object>? rows)
         {
             return rows?
                 .Select(NormalizeRow)
                 .ToList() ?? [];
         }
 
-        private static Dictionary<string, object?> NormalizeRow(ExpandoObject row)
+        private static Dictionary<string, object?> NormalizeRow(object row)
         {
             var normalized = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in (IDictionary<string, object?>)row)
+            if (row is IDictionary<string, object> values)
             {
-                var key = pair.Key?.Trim();
-                if (string.IsNullOrWhiteSpace(key))
+                foreach (var pair in values)
                 {
-                    continue;
-                }
+                    var key = pair.Key?.Trim();
+                    if (string.IsNullOrWhiteSpace(key))
+                    {
+                        continue;
+                    }
 
-                normalized[key] = pair.Value;
+                    normalized[key] = pair.Value;
+                }
+            }
+            else if (row is IDictionary<string, object?> nullableValues)
+            {
+                foreach (var pair in nullableValues)
+                {
+                    var key = pair.Key?.Trim();
+                    if (string.IsNullOrWhiteSpace(key))
+                    {
+                        continue;
+                    }
+
+                    normalized[key] = pair.Value;
+                }
             }
 
             if (!normalized.ContainsKey("id") && normalized.TryGetValue("id_tarea", out var idTarea))
