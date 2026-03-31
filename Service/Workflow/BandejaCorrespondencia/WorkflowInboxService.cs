@@ -18,7 +18,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         /// <summary>
         /// Consulta filas del inbox workflow para la bandeja de gestion.
         /// </summary>
-        Task<AppResponses<List<ExpandoObject>>> GetInboxAsync(
+        Task<AppResponses<List<Dictionary<string, object?>>>> GetInboxAsync(
             WorkflowInboxDynamicTableRequestDto request,
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
@@ -56,7 +56,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         }
 
         /// <inheritdoc />
-        public async Task<AppResponses<List<ExpandoObject>>> GetInboxAsync(
+        public async Task<AppResponses<List<Dictionary<string, object?>>>> GetInboxAsync(
             WorkflowInboxDynamicTableRequestDto request,
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
@@ -93,7 +93,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 var result = await _dapperCrudEngine.GetAllAsync<ExpandoObject>(queryOptions);
                 if (result == null || !result.Success)
                 {
-                    return new AppResponses<List<ExpandoObject>>
+                    return new AppResponses<List<Dictionary<string, object?>>>
                     {
                         success = false,
                         message = "Error consultando bandeja workflow",
@@ -110,8 +110,8 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     };
                 }
 
-                var rows = result.Data?.ToList() ?? [];
-                return new AppResponses<List<ExpandoObject>>
+                var rows = NormalizeRows(result.Data);
+                return new AppResponses<List<Dictionary<string, object?>>>
                 {
                     success = true,
                     message = rows.Count == 0 ? "Sin resultados" : "OK",
@@ -121,7 +121,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
             catch (Exception ex)
             {
-                return new AppResponses<List<ExpandoObject>>
+                return new AppResponses<List<Dictionary<string, object?>>>
                 {
                     success = false,
                     message = "Error consultando bandeja workflow",
@@ -139,7 +139,36 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
         }
 
-        private static AppResponses<List<ExpandoObject>> Validation(string field, string message) => new()
+        private static List<Dictionary<string, object?>> NormalizeRows(IEnumerable<ExpandoObject>? rows)
+        {
+            return rows?
+                .Select(NormalizeRow)
+                .ToList() ?? [];
+        }
+
+        private static Dictionary<string, object?> NormalizeRow(ExpandoObject row)
+        {
+            var normalized = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in (IDictionary<string, object?>)row)
+            {
+                var key = pair.Key?.Trim();
+                if (string.IsNullOrWhiteSpace(key))
+                {
+                    continue;
+                }
+
+                normalized[key] = pair.Value;
+            }
+
+            if (!normalized.ContainsKey("id") && normalized.TryGetValue("id_tarea", out var idTarea))
+            {
+                normalized["id"] = idTarea;
+            }
+
+            return normalized;
+        }
+
+        private static AppResponses<List<Dictionary<string, object?>>> Validation(string field, string message) => new()
         {
             success = false,
             message = message,
@@ -205,7 +234,6 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     "defaulaliaswf",
                     "Claim defaulaliaswf requerido para consultar bandeja workflow");
             }
-
             try
             {
                 var contextResult = await _contextResolverService.ResolveAsync(idUsuarioGestion);
@@ -331,17 +359,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             };
         }
 
-        private static Dictionary<string, object?> ToUiRowPayload(ExpandoObject row)
+        private static Dictionary<string, object?> ToUiRowPayload(Dictionary<string, object?> row)
         {
-            var values = ((IDictionary<string, object?>)row)
-                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
-
-            if (!values.ContainsKey("id") && values.TryGetValue("id_tarea", out var idTarea))
-            {
-                values["id"] = idTarea;
-            }
-
-            return values;
+            return new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase);
         }
 
         private static List<UiCellActionDto> BuildCellActions() =>
