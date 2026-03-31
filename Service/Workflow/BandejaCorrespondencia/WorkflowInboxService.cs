@@ -34,7 +34,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         /// Resuelve contexto, metadata y datos de bandeja workflow para el usuario autenticado.
         /// </summary>
         Task<AppResponses<DynamicUiTableDto>> SolicitaBandejaWorkflowAsync(
-            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxApiRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias);
     }
@@ -179,7 +179,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 
         /// <inheritdoc />
         public async Task<AppResponses<DynamicUiTableDto>> SolicitaBandejaWorkflowAsync(
-            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxApiRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias)
         {
@@ -215,13 +215,14 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 }
 
                 var context = contextResult.data;
+                var internalRequest = BuildInternalRequest(request, context, idUsuarioGestion, defaultDbAlias);
 
                 var metadataResult = await _routeColumnConfigRepository.GetColumnsByRouteAsync(
                     new WorkflowRouteColumnConfigRequestDto
                     {
                         IdRutaWorkflow = context.IdRutaWorkflow,
                         DefaultDbAlias = defaultDbAliasWorkflow.Trim(),
-                        Mode = request.ColumnMode
+                        Mode = internalRequest.ColumnMode
                     });
 
                 if (!metadataResult.success || metadataResult.data == null)
@@ -231,7 +232,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 
                 var dynamicColumns = metadataResult.data.Columns ?? [];
                 var inboxResult = await _workflowInboxRepository.GetInboxAsync(
-                    request,
+                    internalRequest,
                     context,
                     dynamicColumns,
                     defaultDbAliasWorkflow.Trim());
@@ -258,13 +259,13 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 {
                     Request = new DynamicUiTableQueryRequestDto
                     {
-                        TableId = TableId,
+                        TableId = internalRequest.TableId,
                         DefaultDbAlias = defaultDbAlias,
-                        Page = request.Page <= 0 ? 1 : request.Page,
-                        PageSize = request.PageSize <= 0 ? rows.Count : request.PageSize,
-                        SortField = request.SortField,
-                        SortDir = request.SortDir,
-                        Search = request.Search,
+                        Page = internalRequest.Page <= 0 ? 1 : internalRequest.Page,
+                        PageSize = internalRequest.PageSize <= 0 ? rows.Count : internalRequest.PageSize,
+                        SortField = internalRequest.SortField,
+                        SortDir = internalRequest.SortDir,
+                        Search = internalRequest.Search,
                         IncludeConfig = true,
                         UseColumnConfigFromDb = false
                     },
@@ -301,6 +302,33 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     ]
                 };
             }
+        }
+
+        private static WorkflowInboxDynamicTableRequestDto BuildInternalRequest(
+            WorkflowInboxApiRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            return new WorkflowInboxDynamicTableRequestDto
+            {
+                TableId = TableId,
+                IdUsuarioGestion = idUsuarioGestion,
+                IdRutaWorkflow = context.IdRutaWorkflow,
+                NombreRuta = context.NombreRuta,
+                DefaultDbAlias = defaultDbAlias.Trim(),
+                IdActividad = context.IdActividad,
+                IdUsuarioWorkflow = context.IdUsuarioWorkflow,
+                ColumnMode = request.ColumnMode,
+                EstadoTramite = request.EstadoTramite,
+                TipoConsulta = request.SearchType,
+                Search = request.Search,
+                SortField = request.SortField,
+                SortDir = request.SortDir,
+                Page = request.Page,
+                PageSize = request.PageSize,
+                StructuredFilters = request.StructuredFilters ?? []
+            };
         }
 
         private static Dictionary<string, object?> ToUiRowPayload(ExpandoObject row)
