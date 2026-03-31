@@ -13,9 +13,15 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         /// Construye la consulta dinamica de la bandeja workflow sin ejecutar SQL.
         /// </summary>
         /// <param name="request">Solicitud de la tabla dinamica workflow.</param>
+        /// <param name="context">Contexto workflow resuelto en backend.</param>
         /// <param name="dynamicColumns">Columnas dinamicas resueltas para la ruta.</param>
+        /// <param name="defaultDbAliasWorkflow">Alias de workflow que debe ejecutar la consulta final.</param>
         /// <returns>QueryOptions listo para el DapperCrudEngine.</returns>
-        QueryOptions Build(WorkflowInboxDynamicTableRequestDto request, List<WorkflowDynamicColumnDefinitionDto> dynamicColumns);
+        QueryOptions Build(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow);
     }
 
     /// <summary>
@@ -36,9 +42,14 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         }
 
         /// <inheritdoc />
-        public QueryOptions Build(WorkflowInboxDynamicTableRequestDto request, List<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
+        public QueryOptions Build(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow)
         {
             ArgumentNullException.ThrowIfNull(request);
+            ArgumentNullException.ThrowIfNull(context);
             ArgumentNullException.ThrowIfNull(dynamicColumns);
 
             try
@@ -54,8 +65,8 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 
                 var options = new QueryOptions
                 {
-                    TableName = $"dat_adic_tar{_policy.SanitizeRouteName(request.NombreRuta)} DAT",
-                    DefaultAlias = request.DefaultDbAlias?.Trim() ?? string.Empty,
+                    TableName = $"dat_adic_tar{_policy.SanitizeRouteName(context.NombreRuta)} DAT",
+                    DefaultAlias = defaultDbAliasWorkflow?.Trim() ?? string.Empty,
                     Limit = limit,
                     Offset = (page - 1) * limit,
                     Columns = BuildColumns(safeColumns),
@@ -63,7 +74,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     [
                         "INNER JOIN estados_tarea_workflow etw ON etw.Inicio_Tareas_Workflow_id_Tarea = DAT.INICIO_TAREAS_WORKFLOW_ID_TAREA"
                     ],
-                    Filters = BuildFilters(request),
+                    Filters = BuildFilters(request, context),
                     AdvancedFilters = BuildAdvancedFilters(request),
                     RawConditions = BuildRawConditions(request, safeColumns),
                     OrderByFields =
@@ -101,12 +112,14 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             return columns;
         }
 
-        private static Dictionary<string, object> BuildFilters(WorkflowInboxDynamicTableRequestDto request)
+        private static Dictionary<string, object> BuildFilters(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context)
         {
             var filters = new Dictionary<string, object>
             {
-                ["Id_Actividad"] = request.IdActividad,
-                ["Id_Usuario"] = request.IdUsuarioWorkflow,
+                ["Id_Actividad"] = context.IdActividad,
+                ["Id_Usuario"] = context.IdUsuarioWorkflow,
                 ["Estado_Tarea"] = 0,
                 ["ESTADO_ACTIVIDA_MODULO_RAD"] = 0,
                 ["estado_modulo_radicado"] = 1

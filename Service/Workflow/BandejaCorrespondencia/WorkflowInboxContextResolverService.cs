@@ -107,6 +107,14 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                         "El usuario workflow no tiene un grupo workflow valido.");
                 }
 
+                var idRutaWorkflow = usuarioWorkflow.Data.Grupos_Workflow_Rutas_Workflow_id_Ruta;
+                if (idRutaWorkflow <= 0)
+                {
+                    return Failure(
+                        "IdRutaWorkflow",
+                        "El usuario workflow no tiene una ruta workflow valida.");
+                }
+
                 var rutas = await _rutaWorkflowRepository
                     .SolicitaEstructuraRutaWorkflowAsync(defaultDbAliasWorkflow.Trim());
 
@@ -154,6 +162,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     {
                         IdUsuarioWorkflow = idUsuarioWorkflow,
                         IdGrupoWorkflow = idGrupoWorkflow,
+                        IdRutaWorkflow = idRutaWorkflow,
                         NombreRuta = ruta.Nombre_Ruta,
                         IdActividad = grupo.Data.id_Actividad
                     },
