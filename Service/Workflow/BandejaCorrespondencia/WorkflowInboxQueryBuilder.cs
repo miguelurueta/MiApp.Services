@@ -165,7 +165,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 return rawConditions;
             }
 
-            switch (request.SearchType)
+            switch (request.TipoConsulta)
             {
                 case 2:
                     var likeCondition = ApplyLikeSearch(search, dynamicColumns);
