@@ -1,0 +1,373 @@
+using System.Dynamic;
+using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.UI.MuiTable;
+using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.DTOs.DTOs.Workflow.BandejaCorrespondencia;
+using MiApp.Repository.DataAccess;
+using MiApp.Repository.Repositorio.Workflow.BandejaCorrespondencia;
+using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
+using MiApp.Services.Service.UI.MuiTable;
+
+namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
+{
+    /// <summary>
+    /// Ejecuta la consulta final de la bandeja workflow usando el contexto resuelto y la metadata dinamica.
+    /// </summary>
+    public interface IWorkflowInboxRepository
+    {
+        /// <summary>
+        /// Consulta filas del inbox workflow para la bandeja de gestion.
+        /// </summary>
+        Task<AppResponses<List<ExpandoObject>>> GetInboxAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow);
+    }
+
+    /// <summary>
+    /// Servicio final que expone la bandeja workflow como DynamicUiTableDto.
+    /// </summary>
+    public interface IWorkflowInboxService
+    {
+        /// <summary>
+        /// Resuelve contexto, metadata y datos de bandeja workflow para el usuario autenticado.
+        /// </summary>
+        Task<AppResponses<DynamicUiTableDto>> SolicitaBandejaWorkflowAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias);
+    }
+
+    /// <summary>
+    /// Adaptador final hacia Dapper para el inbox workflow.
+    /// </summary>
+    public sealed class WorkflowInboxRepository : IWorkflowInboxRepository
+    {
+        private readonly IDapperCrudEngine _dapperCrudEngine;
+        private readonly IWorkflowInboxQueryBuilder _queryBuilder;
+
+        public WorkflowInboxRepository(
+            IDapperCrudEngine dapperCrudEngine,
+            IWorkflowInboxQueryBuilder queryBuilder)
+        {
+            _dapperCrudEngine = dapperCrudEngine;
+            _queryBuilder = queryBuilder;
+        }
+
+        /// <inheritdoc />
+        public async Task<AppResponses<List<ExpandoObject>>> GetInboxAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow)
+        {
+            if (request == null)
+            {
+                return Validation("request", "Request requerido");
+            }
+
+            if (context == null)
+            {
+                return Validation("context", "Context requerido");
+            }
+
+            if (dynamicColumns == null)
+            {
+                return Validation("dynamicColumns", "DynamicColumns requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return Validation("defaultDbAliasWorkflow", "DefaultDbAliasWorkflow requerido");
+            }
+
+            try
+            {
+                var queryOptions = _queryBuilder.Build(
+                    request,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow);
+
+                var result = await _dapperCrudEngine.GetAllAsync<ExpandoObject>(queryOptions);
+                if (result == null || !result.Success)
+                {
+                    return new AppResponses<List<ExpandoObject>>
+                    {
+                        success = false,
+                        message = "Error consultando bandeja workflow",
+                        data = null!,
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "GetInboxAsync",
+                                Message = result?.Message ?? "Sin respuesta del motor de datos",
+                                Type = "Repository"
+                            }
+                        ]
+                    };
+                }
+
+                var rows = result.Data?.ToList() ?? [];
+                return new AppResponses<List<ExpandoObject>>
+                {
+                    success = true,
+                    message = rows.Count == 0 ? "Sin resultados" : "OK",
+                    data = rows,
+                    errors = []
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<List<ExpandoObject>>
+                {
+                    success = false,
+                    message = "Error consultando bandeja workflow",
+                    data = null!,
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "GetInboxAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ]
+                };
+            }
+        }
+
+        private static AppResponses<List<ExpandoObject>> Validation(string field, string message) => new()
+        {
+            success = false,
+            message = message,
+            data = null!,
+            errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
+        };
+    }
+
+    /// <summary>
+    /// Orquesta el flujo final de la bandeja workflow dinámica.
+    /// </summary>
+    public sealed class WorkflowInboxService : IWorkflowInboxService
+    {
+        private const string TableId = "workflowInboxgestion";
+        private readonly IWorkflowInboxContextResolverService _contextResolverService;
+        private readonly IWorkflowRouteColumnConfigRepository _routeColumnConfigRepository;
+        private readonly IWorkflowInboxRepository _workflowInboxRepository;
+        private readonly IWorkflowDynamicUiColumnBuilder _workflowDynamicUiColumnBuilder;
+        private readonly IDynamicUiTableBuilder _dynamicUiTableBuilder;
+        private readonly ICurrentUserService _currentUserService;
+
+        public WorkflowInboxService(
+            IWorkflowInboxContextResolverService contextResolverService,
+            IWorkflowRouteColumnConfigRepository routeColumnConfigRepository,
+            IWorkflowInboxRepository workflowInboxRepository,
+            IWorkflowDynamicUiColumnBuilder workflowDynamicUiColumnBuilder,
+            IDynamicUiTableBuilder dynamicUiTableBuilder,
+            ICurrentUserService currentUserService)
+        {
+            _contextResolverService = contextResolverService;
+            _routeColumnConfigRepository = routeColumnConfigRepository;
+            _workflowInboxRepository = workflowInboxRepository;
+            _workflowDynamicUiColumnBuilder = workflowDynamicUiColumnBuilder;
+            _dynamicUiTableBuilder = dynamicUiTableBuilder;
+            _currentUserService = currentUserService;
+        }
+
+        /// <inheritdoc />
+        public async Task<AppResponses<DynamicUiTableDto>> SolicitaBandejaWorkflowAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            if (request == null)
+            {
+                return Validation("request", "Request requerido");
+            }
+
+            if (idUsuarioGestion <= 0)
+            {
+                return Validation("idUsuarioGestion", "IdUsuarioGestion requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return Validation("defaultDbAlias", "DefaultDbAlias requerido");
+            }
+
+            var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return Validation(
+                    "defaulaliaswf",
+                    "Claim defaulaliaswf requerido para consultar bandeja workflow");
+            }
+
+            try
+            {
+                var contextResult = await _contextResolverService.ResolveAsync(idUsuarioGestion);
+                if (!contextResult.success || contextResult.data == null)
+                {
+                    return FromFailure(contextResult, "No fue posible resolver el contexto workflow.");
+                }
+
+                var context = contextResult.data;
+
+                var metadataResult = await _routeColumnConfigRepository.GetColumnsByRouteAsync(
+                    new WorkflowRouteColumnConfigRequestDto
+                    {
+                        IdRutaWorkflow = context.IdRutaWorkflow,
+                        DefaultDbAlias = defaultDbAliasWorkflow.Trim(),
+                        Mode = request.ColumnMode
+                    });
+
+                if (!metadataResult.success || metadataResult.data == null)
+                {
+                    return FromFailure(metadataResult, "No fue posible resolver la metadata workflow.");
+                }
+
+                var dynamicColumns = metadataResult.data.Columns ?? [];
+                var inboxResult = await _workflowInboxRepository.GetInboxAsync(
+                    request,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow.Trim());
+
+                if (!inboxResult.success)
+                {
+                    return FromFailure(inboxResult, "No fue posible consultar la bandeja workflow.");
+                }
+
+                var rows = inboxResult.data ?? [];
+                if (rows.Count == 0)
+                {
+                    return new AppResponses<DynamicUiTableDto>
+                    {
+                        success = true,
+                        message = "Sin resultados",
+                        data = null!,
+                        errors = []
+                    };
+                }
+
+                var uiColumns = _workflowDynamicUiColumnBuilder.Build(dynamicColumns);
+                var table = await _dynamicUiTableBuilder.BuildAsync(new DynamicUiTableBuildInput
+                {
+                    Request = new DynamicUiTableQueryRequestDto
+                    {
+                        TableId = TableId,
+                        DefaultDbAlias = defaultDbAlias,
+                        Page = request.Page <= 0 ? 1 : request.Page,
+                        PageSize = request.PageSize <= 0 ? rows.Count : request.PageSize,
+                        SortField = request.SortField,
+                        SortDir = request.SortDir,
+                        Search = request.Search,
+                        IncludeConfig = true,
+                        UseColumnConfigFromDb = false
+                    },
+                    Rows = rows.Select(ToUiRowPayload).Cast<object>().ToList(),
+                    Total = rows.Count,
+                    Actions = [],
+                    CellActions = BuildCellActions(),
+                    Columns = uiColumns
+                });
+
+                return new AppResponses<DynamicUiTableDto>
+                {
+                    success = true,
+                    message = "OK",
+                    data = table,
+                    errors = []
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<DynamicUiTableDto>
+                {
+                    success = false,
+                    message = "Error consultando bandeja workflow",
+                    data = null!,
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "SolicitaBandejaWorkflowAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ]
+                };
+            }
+        }
+
+        private static Dictionary<string, object?> ToUiRowPayload(ExpandoObject row)
+        {
+            var values = ((IDictionary<string, object?>)row)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+
+            if (!values.ContainsKey("id") && values.TryGetValue("id_tarea", out var idTarea))
+            {
+                values["id"] = idTarea;
+            }
+
+            return values;
+        }
+
+        private static List<UiCellActionDto> BuildCellActions() =>
+        [
+            new UiCellActionDto
+            {
+                ColumnKey = "acciones",
+                Action = new UiActionDto
+                {
+                    ActionId = "gestionar_tramite",
+                    Label = "Gestionar trámite",
+                    Placement = "row",
+                    Presentation = "icon_button",
+                    Behavior = "client_event",
+                    Icon = "gestionar_tramite",
+                    Tone = "primary",
+                    Request = new DynamicUiActionRequestDto
+                    {
+                        RowIdField = "id_tarea",
+                        PayloadFields = new Dictionary<string, string>
+                        {
+                            ["id_tarea"] = "id_tarea"
+                        }
+                    },
+                    BehaviorConfig = new Dictionary<string, object?>
+                    {
+                        ["menuItems"] = new[]
+                        {
+                            "gestionar_tramite_menu",
+                            "reasignar_tramite",
+                            "redireccionar_externo",
+                            "archivar_tramite"
+                        }
+                    }
+                }
+            }
+        ];
+
+        private static AppResponses<DynamicUiTableDto> Validation(string field, string message) => new()
+        {
+            success = false,
+            message = message,
+            data = null!,
+            errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
+        };
+
+        private static AppResponses<DynamicUiTableDto> FromFailure<T>(
+            AppResponses<T> source,
+            string fallbackMessage) => new()
+        {
+            success = false,
+            message = string.IsNullOrWhiteSpace(source.message) ? fallbackMessage : source.message,
+            data = null!,
+            errors = source.errors ?? [new AppError { Field = "workflowInbox", Message = fallbackMessage, Type = "Functional" }]
+        };
+    }
+}
