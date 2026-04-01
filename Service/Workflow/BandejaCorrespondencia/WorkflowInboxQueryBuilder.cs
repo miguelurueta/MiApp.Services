@@ -60,7 +60,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     .Select(group => group.First())
                     .ToList();
 
-                var limit = request.PageSize <= 0 ? 25 : request.PageSize;
+                var limit = ResolveEffectiveLimit(request, context);
                 var page = request.Page <= 0 ? 1 : request.Page;
 
                 var options = new QueryOptions
@@ -151,6 +151,18 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     Value = DBNull.Value
                 }
             ];
+        }
+
+        private static int ResolveEffectiveLimit(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context)
+        {
+            if (context.NumeroTareaLista is > 0)
+            {
+                return context.NumeroTareaLista.Value;
+            }
+
+            return request.PageSize <= 0 ? 1000 : request.PageSize;
         }
 
         private List<string> BuildRawConditions(
