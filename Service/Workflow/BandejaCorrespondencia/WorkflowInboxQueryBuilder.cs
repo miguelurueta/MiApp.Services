@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using MiApp.DTOs.DTOs.Workflow.BandejaCorrespondencia;
 using MiApp.Repository.DataAccess;
@@ -172,30 +173,49 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             var rawConditions = new List<string>();
             var search = request.Search?.Trim();
 
-            if (string.IsNullOrWhiteSpace(search))
+            if (!string.IsNullOrWhiteSpace(search))
             {
-                return rawConditions;
+                switch (request.TipoConsulta)
+                {
+                    case 2:
+                        var likeCondition = ApplyLikeSearch(search, dynamicColumns);
+                        if (!string.IsNullOrWhiteSpace(likeCondition))
+                        {
+                            rawConditions.Add(likeCondition);
+                        }
+                        break;
+                    case 3:
+                        var advancedCondition = ApplyAdvancedSearch(search, dynamicColumns);
+                        if (!string.IsNullOrWhiteSpace(advancedCondition))
+                        {
+                            rawConditions.Add(advancedCondition);
+                        }
+                        break;
+                }
             }
 
-            switch (request.TipoConsulta)
-            {
-                case 2:
-                    var likeCondition = ApplyLikeSearch(search, dynamicColumns);
-                    if (!string.IsNullOrWhiteSpace(likeCondition))
-                    {
-                        rawConditions.Add(likeCondition);
-                    }
-                    break;
-                case 3:
-                    var advancedCondition = ApplyAdvancedSearch(search, dynamicColumns);
-                    if (!string.IsNullOrWhiteSpace(advancedCondition))
-                    {
-                        rawConditions.Add(advancedCondition);
-                    }
-                    break;
-            }
-
+            rawConditions.AddRange(BuildStructuredFilterConditions(request.StructuredFilters, dynamicColumns));
             return rawConditions;
+        }
+
+        private IEnumerable<string> BuildStructuredFilterConditions(
+            IEnumerable<WorkflowStructuredFilterDto>? structuredFilters,
+            IReadOnlyCollection<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
+        {
+            if (structuredFilters == null)
+            {
+                yield break;
+            }
+
+            foreach (var filter in structuredFilters)
+            {
+                if (filter == null)
+                {
+                    continue;
+                }
+
+                yield return ApplyStructuredFilter(filter, dynamicColumns);
+            }
         }
 
         private string? ApplyLikeSearch(string search, IReadOnlyCollection<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
@@ -224,6 +244,31 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             return string.IsNullOrWhiteSpace(sanitizedExpression)
                 ? null
                 : $"AND ({sanitizedExpression})";
+        }
+
+        private string ApplyStructuredFilter(
+            WorkflowStructuredFilterDto filter,
+            IReadOnlyCollection<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
+        {
+            var descriptor = _policy.ResolveStructuredFilterDescriptor(filter.Field, dynamicColumns);
+            var normalizedOperator = _policy.NormalizeStructuredOperator(filter.Operator);
+
+            return normalizedOperator switch
+            {
+                "eq" => $"AND ({descriptor.SqlColumn} = {_policy.BuildSqlLiteral(filter.Value, descriptor.DataType)})",
+                "neq" => $"AND ({descriptor.SqlColumn} <> {_policy.BuildSqlLiteral(filter.Value, descriptor.DataType)})",
+                "contains" => $"AND ({descriptor.SqlColumn} LIKE '%{_policy.BuildLikePattern(filter.Value, descriptor.DataType, string.Empty, string.Empty)}%')",
+                "startsWith" => $"AND ({descriptor.SqlColumn} LIKE '{_policy.BuildLikePattern(filter.Value, descriptor.DataType, string.Empty, "%")}')",
+                "endsWith" => $"AND ({descriptor.SqlColumn} LIKE '{_policy.BuildLikePattern(filter.Value, descriptor.DataType, "%", string.Empty)}')",
+                "gt" => $"AND ({descriptor.SqlColumn} > {_policy.BuildComparableLiteral(filter.Value, descriptor.DataType)})",
+                "gte" => $"AND ({descriptor.SqlColumn} >= {_policy.BuildComparableLiteral(filter.Value, descriptor.DataType)})",
+                "lt" => $"AND ({descriptor.SqlColumn} < {_policy.BuildComparableLiteral(filter.Value, descriptor.DataType)})",
+                "lte" => $"AND ({descriptor.SqlColumn} <= {_policy.BuildComparableLiteral(filter.Value, descriptor.DataType)})",
+                "between" => $"AND ({descriptor.SqlColumn} BETWEEN {_policy.BuildComparableLiteral(filter.ValueFrom, descriptor.DataType)} AND {_policy.BuildComparableLiteral(filter.ValueTo, descriptor.DataType)})",
+                "isNull" => $"AND ({descriptor.SqlColumn} IS NULL)",
+                "isNotNull" => $"AND ({descriptor.SqlColumn} IS NOT NULL)",
+                _ => throw new InvalidOperationException($"Operador structured filter no soportado: {filter.Operator}")
+            };
         }
 
         private string? ResolveColumn(string? sortField, IReadOnlyCollection<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
@@ -268,6 +313,22 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             "FALSE"
         };
 
+        private static readonly HashSet<string> AllowedStructuredOperators = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "eq",
+            "neq",
+            "contains",
+            "startsWith",
+            "endsWith",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "isNull",
+            "isNotNull"
+        };
+
         public bool IsSelectableColumn(WorkflowDynamicColumnDefinitionDto? column)
         {
             return column != null &&
@@ -279,6 +340,23 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         public bool IsTextDataType(string? dataType)
         {
             return string.Equals(dataType?.Trim(), "text", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public bool IsNumericDataType(string? dataType)
+        {
+            return string.Equals(dataType?.Trim(), "number", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dataType?.Trim(), "numeric", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dataType?.Trim(), "int", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dataType?.Trim(), "integer", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dataType?.Trim(), "decimal", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dataType?.Trim(), "double", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dataType?.Trim(), "float", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public bool IsDateDataType(string? dataType)
+        {
+            return string.Equals(dataType?.Trim(), "date", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dataType?.Trim(), "datetime", StringComparison.OrdinalIgnoreCase);
         }
 
         public string EscapeSqlLiteral(string value)
@@ -295,6 +373,97 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
 
             return $"DAT.{column.ColumnName.Trim()}";
+        }
+
+        public WorkflowStructuredFilterColumnDescriptor ResolveStructuredFilterDescriptor(
+            string? field,
+            IReadOnlyCollection<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
+        {
+            var normalizedField = field?.Trim();
+            if (string.IsNullOrWhiteSpace(normalizedField))
+            {
+                throw new InvalidOperationException("Structured filter requiere Field.");
+            }
+
+            if (string.Equals(normalizedField, "fecha_inicio", StringComparison.OrdinalIgnoreCase))
+            {
+                return new WorkflowStructuredFilterColumnDescriptor("etw.Fecha_Inicio", "datetime");
+            }
+
+            if (string.Equals(normalizedField, "ESTADO", StringComparison.OrdinalIgnoreCase))
+            {
+                return new WorkflowStructuredFilterColumnDescriptor("DAT.ESTADO_TRAMITE", "text");
+            }
+
+            if (string.Equals(normalizedField, "id_tarea", StringComparison.OrdinalIgnoreCase))
+            {
+                return new WorkflowStructuredFilterColumnDescriptor("etw.Inicio_Tareas_Workflow_id_Tarea", "number");
+            }
+
+            var dynamicColumn = dynamicColumns.FirstOrDefault(column =>
+                string.Equals(column.Key, normalizedField, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(column.ColumnName, normalizedField, StringComparison.OrdinalIgnoreCase));
+
+            if (dynamicColumn == null)
+            {
+                throw new InvalidOperationException($"Structured filter usa un campo no permitido: {normalizedField}");
+            }
+
+            return new WorkflowStructuredFilterColumnDescriptor(
+                ResolveDynamicSqlColumn(dynamicColumn),
+                dynamicColumn.DataType?.Trim() ?? "text");
+        }
+
+        public string NormalizeStructuredOperator(string? @operator)
+        {
+            var normalizedOperator = @operator?.Trim();
+            if (string.IsNullOrWhiteSpace(normalizedOperator) || !AllowedStructuredOperators.Contains(normalizedOperator))
+            {
+                throw new InvalidOperationException($"Structured filter usa un operador no valido: {@operator}");
+            }
+
+            return normalizedOperator;
+        }
+
+        public string BuildSqlLiteral(object? value, string dataType)
+        {
+            if (IsNumericDataType(dataType))
+            {
+                return BuildNumericLiteral(value);
+            }
+
+            if (IsDateDataType(dataType))
+            {
+                return BuildDateLiteral(value);
+            }
+
+            return BuildTextLiteral(value);
+        }
+
+        public string BuildComparableLiteral(object? value, string dataType)
+        {
+            if (!IsNumericDataType(dataType) && !IsDateDataType(dataType))
+            {
+                throw new InvalidOperationException($"Structured filter no soporta comparacion para tipo {dataType}.");
+            }
+
+            return BuildSqlLiteral(value, dataType);
+        }
+
+        public string BuildLikePattern(object? value, string dataType, string prefix, string suffix)
+        {
+            if (!IsTextDataType(dataType))
+            {
+                throw new InvalidOperationException("Structured filter LIKE solo aplica a campos texto.");
+            }
+
+            var rawValue = value?.ToString()?.Trim();
+            if (string.IsNullOrWhiteSpace(rawValue))
+            {
+                throw new InvalidOperationException("Structured filter requiere Value.");
+            }
+
+            return prefix + EscapeSqlLiteral(rawValue) + suffix;
         }
 
         public string SanitizeRouteName(string? routeName)
@@ -397,5 +566,45 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 
             return allowedColumns;
         }
+
+        private string BuildTextLiteral(object? value)
+        {
+            var rawValue = value?.ToString()?.Trim();
+            if (string.IsNullOrWhiteSpace(rawValue))
+            {
+                throw new InvalidOperationException("Structured filter requiere Value.");
+            }
+
+            return $"'{EscapeSqlLiteral(rawValue)}'";
+        }
+
+        private string BuildNumericLiteral(object? value)
+        {
+            var rawValue = value?.ToString()?.Trim();
+            if (string.IsNullOrWhiteSpace(rawValue) ||
+                !decimal.TryParse(rawValue, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedValue))
+            {
+                throw new InvalidOperationException("Structured filter requiere un valor numerico valido.");
+            }
+
+            return parsedValue.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private string BuildDateLiteral(object? value)
+        {
+            var rawValue = value?.ToString()?.Trim();
+            if (string.IsNullOrWhiteSpace(rawValue) || !DateTime.TryParse(rawValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            {
+                throw new InvalidOperationException("Structured filter requiere una fecha valida.");
+            }
+
+            var formattedDate = parsedDate.TimeOfDay == TimeSpan.Zero
+                ? parsedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                : parsedDate.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+            return $"'{formattedDate}'";
+        }
     }
+
+    public sealed record WorkflowStructuredFilterColumnDescriptor(string SqlColumn, string DataType);
 }
