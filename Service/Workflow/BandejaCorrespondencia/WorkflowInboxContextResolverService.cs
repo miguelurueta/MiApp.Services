@@ -31,6 +31,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         private readonly IUsuarioWorkflowR _usuarioWorkflowRepository;
         private readonly ISolicitaEstructuraRutaWorkflowRepository _rutaWorkflowRepository;
         private readonly IGruposWorkflowR _gruposWorkflowRepository;
+        private readonly ISolicitaConfiguracionListaUsuarioWorkflowRepository _configuracionListaUsuarioWorkflowRepository;
         private readonly ICurrentUserService _currentUserService;
 
         public WorkflowInboxContextResolverService(
@@ -38,12 +39,14 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             IUsuarioWorkflowR usuarioWorkflowRepository,
             ISolicitaEstructuraRutaWorkflowRepository rutaWorkflowRepository,
             IGruposWorkflowR gruposWorkflowRepository,
+            ISolicitaConfiguracionListaUsuarioWorkflowRepository configuracionListaUsuarioWorkflowRepository,
             ICurrentUserService currentUserService)
         {
             _remitDestInternoRepository = remitDestInternoRepository;
             _usuarioWorkflowRepository = usuarioWorkflowRepository;
             _rutaWorkflowRepository = rutaWorkflowRepository;
             _gruposWorkflowRepository = gruposWorkflowRepository;
+            _configuracionListaUsuarioWorkflowRepository = configuracionListaUsuarioWorkflowRepository;
             _currentUserService = currentUserService;
         }
 
@@ -154,6 +157,10 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                         "No fue posible completar el contexto workflow con una actividad valida.");
                 }
 
+                var numeroTareaLista = await ResolveNumeroTareaListaAsync(
+                    idUsuarioWorkflow,
+                    defaultDbAliasWorkflow.Trim());
+
                 return new AppResponses<WorkflowInboxResolvedContextDto>
                 {
                     success = true,
@@ -164,7 +171,8 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                         IdGrupoWorkflow = idGrupoWorkflow,
                         IdRutaWorkflow = idRutaWorkflow,
                         NombreRuta = ruta.Nombre_Ruta,
-                        IdActividad = grupo.Data.id_Actividad
+                        IdActividad = grupo.Data.id_Actividad,
+                        NumeroTareaLista = numeroTareaLista
                     },
                     errors = []
                 };
@@ -187,6 +195,20 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     ]
                 };
             }
+        }
+
+        private async Task<int?> ResolveNumeroTareaListaAsync(int idUsuarioWorkflow, string defaultDbAliasWorkflow)
+        {
+            var configuracion = await _configuracionListaUsuarioWorkflowRepository
+                .SolicitaConfiguracionListaUsuarioWorkflowAsync(idUsuarioWorkflow, defaultDbAliasWorkflow);
+
+            if (!configuracion.success || configuracion.data == null)
+            {
+                return null;
+            }
+
+            var numeroTareaLista = configuracion.data.Numero_Tarea_Lista;
+            return numeroTareaLista is > 0 ? numeroTareaLista : null;
         }
 
         private static AppResponses<WorkflowInboxResolvedContextDto> Validation(string field, string message)
