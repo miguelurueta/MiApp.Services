@@ -176,6 +176,8 @@ namespace MiApp.Services.Service.UI.MuiTable
                 column.Title = !string.IsNullOrWhiteSpace(column.HeaderName) ? column.HeaderName : column.Key;
             }
 
+            column.Pinned = NormalizePinned(column.Pinned);
+
             if (column.IsActionColumn)
             {
                 column.Filterable = false;
@@ -258,6 +260,21 @@ namespace MiApp.Services.Service.UI.MuiTable
             }
 
             return "agTextColumnFilter";
+        }
+
+        private static string? NormalizePinned(string? pinned)
+        {
+            if (string.IsNullOrWhiteSpace(pinned))
+            {
+                return null;
+            }
+
+            return pinned.Trim().ToLowerInvariant() switch
+            {
+                "left" => "left",
+                "right" => "right",
+                _ => null
+            };
         }
     }
 
