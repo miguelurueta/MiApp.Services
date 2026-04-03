@@ -6,6 +6,7 @@ using MiApp.Repository.DataAccess;
 using MiApp.Repository.Repositorio.Workflow.BandejaCorrespondencia;
 using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
 using MiApp.Services.Service.UI.MuiTable;
+using System.Collections;
 
 namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 {
@@ -249,6 +250,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     "defaulaliaswf",
                     "Claim defaulaliaswf requerido para consultar bandeja workflow");
             }
+
             try
             {
                 var contextResult = await _contextResolverService.ResolveAsync(idUsuarioGestion);
@@ -298,6 +300,10 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 }
 
                 var uiColumns = _workflowDynamicUiColumnBuilder.Build(dynamicColumns);
+                var cellActions = BuildCellActions();
+                var menuActions = BuildMenuActions();
+                ValidateMenuContract(cellActions, menuActions);
+
                 var table = await _dynamicUiTableBuilder.BuildAsync(new DynamicUiTableBuildInput
                 {
                     Request = new DynamicUiTableQueryRequestDto
@@ -315,8 +321,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     Rows = rows.Select(ToUiRowPayload).Cast<object>().ToList(),
                     Total = rows.Count,
                     Actions = [],
-                    CellActions = BuildCellActions(),
-                    Columns = uiColumns
+                    CellActions = cellActions,
+                    Columns = uiColumns,
+                    MenuActions = menuActions
                 });
 
                 return new AppResponses<DynamicUiTableDto>
@@ -405,15 +412,210 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     {
                         ["menuItems"] = new[]
                         {
-                            "gestionar_tramite_menu",
+                            "gestionar_tramite",
                             "reasignar_tramite",
-                            "redireccionar_externo",
-                            "archivar_tramite"
+                            "acciones_avanzadas"
                         }
                     }
                 }
             }
         ];
+
+        private static List<UiActionDto> BuildMenuActions() =>
+        [
+            new UiActionDto
+            {
+                ActionId = "gestionar_tramite",
+                Label = "Gestionar trámite",
+                Placement = "row",
+                Presentation = "menu_item",
+                Behavior = "client_event",
+                Icon = "gestionar_tramite",
+                Tone = "primary",
+                Request = new DynamicUiActionRequestDto
+                {
+                    RowIdField = "id_tarea",
+                    PayloadFields = new Dictionary<string, string>
+                    {
+                        ["id_tarea"] = "id_tarea"
+                    }
+                }
+            },
+            new UiActionDto
+            {
+                ActionId = "reasignar_tramite",
+                Label = "Reasignar trámite",
+                Placement = "row",
+                Presentation = "menu_item",
+                Behavior = "client_event",
+                Icon = "reasignar_tramite",
+                Request = new DynamicUiActionRequestDto
+                {
+                    RowIdField = "id_tarea",
+                    PayloadFields = new Dictionary<string, string>
+                    {
+                        ["id_tarea"] = "id_tarea"
+                    }
+                }
+            },
+            new UiActionDto
+            {
+                ActionId = "acciones_avanzadas",
+                Label = "Acciones avanzadas",
+                Placement = "row",
+                Presentation = "menu_item",
+                Behavior = "menu_group",
+                Children =
+                [
+                    new UiActionDto
+                    {
+                        ActionId = "redireccionar_externo",
+                        Label = "Redireccionar externo",
+                        Placement = "row",
+                        Presentation = "menu_item",
+                        Behavior = "client_event",
+                        Request = new DynamicUiActionRequestDto
+                        {
+                            RowIdField = "id_tarea",
+                            PayloadFields = new Dictionary<string, string>
+                            {
+                                ["id_tarea"] = "id_tarea"
+                            }
+                        }
+                    },
+                    new UiActionDto
+                    {
+                        IsDivider = true,
+                        Behavior = string.Empty
+                    },
+                    new UiActionDto
+                    {
+                        ActionId = "archivar_tramite",
+                        Label = "Archivar trámite",
+                        Placement = "row",
+                        Presentation = "menu_item",
+                        Behavior = "client_event",
+                        Tone = "danger",
+                        Request = new DynamicUiActionRequestDto
+                        {
+                            RowIdField = "id_tarea",
+                            PayloadFields = new Dictionary<string, string>
+                            {
+                                ["id_tarea"] = "id_tarea"
+                            }
+                        }
+                    }
+                ]
+            }
+        ];
+
+        private static void ValidateMenuContract(
+            IReadOnlyCollection<UiCellActionDto> cellActions,
+            IReadOnlyCollection<UiActionDto> menuActions)
+        {
+            var menuCatalog = FlattenMenuActions(menuActions);
+            var executableIds = menuCatalog
+                .Where(action => !action.IsDivider)
+                .Select(action => action.ActionId)
+                .Where(actionId => !string.IsNullOrWhiteSpace(actionId))
+                .ToList();
+
+            var duplicateActionId = executableIds
+                .GroupBy(actionId => actionId, StringComparer.Ordinal)
+                .FirstOrDefault(group => group.Count() > 1);
+
+            if (duplicateActionId != null)
+            {
+                throw new InvalidOperationException($"ActionId duplicado en MenuActions: {duplicateActionId.Key}");
+            }
+
+            foreach (var action in menuCatalog)
+            {
+                if (action.IsDivider)
+                {
+                    if (!string.IsNullOrWhiteSpace(action.ActionId) ||
+                        !string.IsNullOrWhiteSpace(action.Behavior) ||
+                        action.Request != null ||
+                        action.Children?.Count > 0)
+                    {
+                        throw new InvalidOperationException("Los divisores de MenuActions no pueden tener ActionId, Behavior, Request ni Children.");
+                    }
+
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(action.ActionId))
+                {
+                    throw new InvalidOperationException("Toda accion ejecutable o de submenu debe tener ActionId.");
+                }
+            }
+
+            foreach (var cellAction in cellActions)
+            {
+                if (cellAction.Action?.BehaviorConfig == null ||
+                    !cellAction.Action.BehaviorConfig.TryGetValue("menuItems", out var menuItemsValue) ||
+                    menuItemsValue == null)
+                {
+                    continue;
+                }
+
+                var menuItems = ToMenuItemIds(menuItemsValue);
+                foreach (var menuItem in menuItems)
+                {
+                    if (!executableIds.Contains(menuItem, StringComparer.Ordinal))
+                    {
+                        throw new InvalidOperationException($"menuItems referencia una accion inexistente: {menuItem}");
+                    }
+                }
+            }
+        }
+
+        private static List<UiActionDto> FlattenMenuActions(IEnumerable<UiActionDto> menuActions)
+        {
+            var result = new List<UiActionDto>();
+            foreach (var action in menuActions)
+            {
+                result.Add(action);
+                if (action.Children?.Count > 0)
+                {
+                    result.AddRange(FlattenMenuActions(action.Children));
+                }
+            }
+
+            return result;
+        }
+
+        private static List<string> ToMenuItemIds(object menuItemsValue)
+        {
+            if (menuItemsValue is string[] array)
+            {
+                return array.Where(value => !string.IsNullOrWhiteSpace(value)).ToList();
+            }
+
+            if (menuItemsValue is IEnumerable<string> enumerable)
+            {
+                return enumerable.Where(value => !string.IsNullOrWhiteSpace(value)).ToList();
+            }
+
+            if (menuItemsValue is IEnumerable rawEnumerable)
+            {
+                var values = new List<string>();
+                foreach (var item in rawEnumerable)
+                {
+                    if (item is string value && !string.IsNullOrWhiteSpace(value))
+                    {
+                        values.Add(value);
+                        continue;
+                    }
+
+                    throw new InvalidOperationException("BehaviorConfig.menuItems solo admite List<string> o string[].");
+                }
+
+                return values;
+            }
+
+            throw new InvalidOperationException("BehaviorConfig.menuItems tiene un formato invalido.");
+        }
 
         private static AppResponses<DynamicUiTableDto> Validation(string field, string message) => new()
         {
