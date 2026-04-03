@@ -18,11 +18,17 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         /// <summary>
         /// Consulta filas del inbox workflow para la bandeja de gestion.
         /// </summary>
-        Task<AppResponses<List<Dictionary<string, object?>>>> GetInboxAsync(
+        Task<AppResponses<WorkflowInboxRowsResultDto>> GetInboxAsync(
             WorkflowInboxDynamicTableRequestDto request,
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
+    }
+
+    public sealed class WorkflowInboxRowsResultDto
+    {
+        public List<Dictionary<string, object?>> Rows { get; set; } = [];
+        public int TotalRecords { get; set; }
     }
 
     /// <summary>
@@ -56,7 +62,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         }
 
         /// <inheritdoc />
-        public async Task<AppResponses<List<Dictionary<string, object?>>>> GetInboxAsync(
+        public async Task<AppResponses<WorkflowInboxRowsResultDto>> GetInboxAsync(
             WorkflowInboxDynamicTableRequestDto request,
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
@@ -93,7 +99,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 var result = await _dapperCrudEngine.GetAllAsync<object>(queryOptions);
                 if (result == null || !result.Success)
                 {
-                    return new AppResponses<List<Dictionary<string, object?>>>
+                    return new AppResponses<WorkflowInboxRowsResultDto>
                     {
                         success = false,
                         message = "Error consultando bandeja workflow",
@@ -111,17 +117,21 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 }
 
                 var rows = NormalizeRows(result.Data);
-                return new AppResponses<List<Dictionary<string, object?>>>
+                return new AppResponses<WorkflowInboxRowsResultDto>
                 {
                     success = true,
                     message = rows.Count == 0 ? "Sin resultados" : "OK",
-                    data = rows,
+                    data = new WorkflowInboxRowsResultDto
+                    {
+                        Rows = rows,
+                        TotalRecords = result.TotalRecords ?? rows.Count
+                    },
                     errors = []
                 };
             }
             catch (Exception ex)
             {
-                return new AppResponses<List<Dictionary<string, object?>>>
+                return new AppResponses<WorkflowInboxRowsResultDto>
                 {
                     success = false,
                     message = "Error consultando bandeja workflow",
@@ -184,7 +194,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             return normalized;
         }
 
-        private static AppResponses<List<Dictionary<string, object?>>> Validation(string field, string message) => new()
+        private static AppResponses<WorkflowInboxRowsResultDto> Validation(string field, string message) => new()
         {
             success = false,
             message = message,
@@ -287,22 +297,13 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     return FromFailure(inboxResult, "No fue posible consultar la bandeja workflow.");
                 }
 
-                var rows = inboxResult.data ?? [];
-                if (rows.Count == 0)
-                {
-                    return new AppResponses<DynamicUiTableDto>
-                    {
-                        success = true,
-                        message = "Sin resultados",
-                        data = null!,
-                        errors = []
-                    };
-                }
-
                 var uiColumns = _workflowDynamicUiColumnBuilder.Build(dynamicColumns);
                 var cellActions = BuildCellActions();
                 var menuActions = BuildMenuActions();
                 ValidateMenuContract(cellActions, menuActions);
+                var rows = inboxResult.data?.Rows ?? [];
+                var normalizedPage = NormalizePage(internalRequest.Page);
+                var effectivePageSize = ResolveEffectivePageSize(internalRequest.PageSize, context.NumeroTareaLista);
 
                 var table = await _dynamicUiTableBuilder.BuildAsync(new DynamicUiTableBuildInput
                 {
@@ -310,16 +311,17 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     {
                         TableId = internalRequest.TableId,
                         DefaultDbAlias = defaultDbAlias,
-                        Page = internalRequest.Page <= 0 ? 1 : internalRequest.Page,
-                        PageSize = internalRequest.PageSize <= 0 ? rows.Count : internalRequest.PageSize,
+                        Page = normalizedPage,
+                        PageSize = effectivePageSize,
                         SortField = internalRequest.SortField,
                         SortDir = internalRequest.SortDir,
                         Search = internalRequest.Search,
                         IncludeConfig = true,
-                        UseColumnConfigFromDb = false
+                        UseColumnConfigFromDb = false,
+                        UserClaims = _currentUserService.Permisos
                     },
                     Rows = rows.Select(ToUiRowPayload).Cast<object>().ToList(),
-                    Total = rows.Count,
+                    Total = inboxResult.data?.TotalRecords ?? rows.Count,
                     Actions = [],
                     CellActions = cellActions,
                     Columns = uiColumns,
@@ -329,7 +331,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 return new AppResponses<DynamicUiTableDto>
                 {
                     success = true,
-                    message = "OK",
+                    message = rows.Count == 0 ? "Sin resultados" : "OK",
                     data = table,
                     errors = []
                 };
@@ -384,6 +386,18 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         private static Dictionary<string, object?> ToUiRowPayload(Dictionary<string, object?> row)
         {
             return new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static int NormalizePage(int page) => page <= 0 ? 1 : page;
+
+        private static int ResolveEffectivePageSize(int requestedPageSize, int? numeroTareaLista)
+        {
+            if (numeroTareaLista is > 0)
+            {
+                return numeroTareaLista.Value;
+            }
+
+            return requestedPageSize <= 0 ? 1000 : requestedPageSize;
         }
 
         private static List<UiCellActionDto> BuildCellActions() =>
