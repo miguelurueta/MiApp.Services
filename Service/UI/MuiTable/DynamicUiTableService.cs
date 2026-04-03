@@ -35,6 +35,7 @@ namespace MiApp.Services.Service.UI.MuiTable
         public required List<UiActionDto> Actions { get; set; }
         public required List<UiCellActionDto> CellActions { get; set; }
         public required List<UiColumnDto> Columns { get; set; }
+        public List<UiActionDto> MenuActions { get; set; } = [];
     }
 
     public sealed class DynamicUiTableBuilder : IDynamicUiTableBuilder
@@ -92,6 +93,7 @@ namespace MiApp.Services.Service.UI.MuiTable
                 BulkActions = input.Actions.Where(a => a.Placement == "bulk").ToList(),
                 RowActions = input.Actions.Where(a => a.Placement == "row").ToList(),
                 CellActions = input.CellActions,
+                MenuActions = input.MenuActions,
                 UserClaims = input.Request.UserClaims,
                 Pagination = new PaginationDto
                 {
