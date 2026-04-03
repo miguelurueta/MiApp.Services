@@ -31,6 +31,11 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         public int TotalRecords { get; set; }
     }
 
+    public sealed class WorkflowInboxCountRowDto
+    {
+        public int Total_Count { get; set; }
+    }
+
     /// <summary>
     /// Servicio final que expone la bandeja workflow como DynamicUiTableDto.
     /// </summary>
@@ -95,6 +100,11 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     context,
                     dynamicColumns,
                     defaultDbAliasWorkflow);
+                var countQueryOptions = _queryBuilder.BuildCount(
+                    request,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow);
 
                 var result = await _dapperCrudEngine.GetAllAsync<object>(queryOptions);
                 if (result == null || !result.Success)
@@ -116,7 +126,28 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     };
                 }
 
+                var countResult = await _dapperCrudEngine.GetAllAsync<WorkflowInboxCountRowDto>(countQueryOptions);
+                if (countResult == null || !countResult.Success)
+                {
+                    return new AppResponses<WorkflowInboxRowsResultDto>
+                    {
+                        success = false,
+                        message = "Error consultando total de bandeja workflow",
+                        data = null!,
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "GetInboxAsync",
+                                Message = countResult?.Message ?? "Sin respuesta del motor de datos para el total",
+                                Type = "Repository"
+                            }
+                        ]
+                    };
+                }
+
                 var rows = NormalizeRows(result.Data);
+                var totalRecords = countResult.Data.FirstOrDefault()?.Total_Count ?? 0;
                 return new AppResponses<WorkflowInboxRowsResultDto>
                 {
                     success = true,
@@ -124,7 +155,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     data = new WorkflowInboxRowsResultDto
                     {
                         Rows = rows,
-                        TotalRecords = result.TotalRecords ?? rows.Count
+                        TotalRecords = totalRecords
                     },
                     errors = []
                 };
