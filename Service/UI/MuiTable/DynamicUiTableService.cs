@@ -35,6 +35,7 @@ namespace MiApp.Services.Service.UI.MuiTable
         public required List<UiActionDto> Actions { get; set; }
         public required List<UiCellActionDto> CellActions { get; set; }
         public required List<UiColumnDto> Columns { get; set; }
+        public List<UiActionDto> MenuActions { get; set; } = [];
     }
 
     public sealed class DynamicUiTableBuilder : IDynamicUiTableBuilder
@@ -92,6 +93,7 @@ namespace MiApp.Services.Service.UI.MuiTable
                 BulkActions = input.Actions.Where(a => a.Placement == "bulk").ToList(),
                 RowActions = input.Actions.Where(a => a.Placement == "row").ToList(),
                 CellActions = input.CellActions,
+                MenuActions = input.MenuActions,
                 UserClaims = input.Request.UserClaims,
                 Pagination = new PaginationDto
                 {
@@ -173,6 +175,8 @@ namespace MiApp.Services.Service.UI.MuiTable
             {
                 column.Title = !string.IsNullOrWhiteSpace(column.HeaderName) ? column.HeaderName : column.Key;
             }
+
+            column.Pinned = NormalizePinned(column.Pinned);
 
             if (column.IsActionColumn)
             {
@@ -256,6 +260,21 @@ namespace MiApp.Services.Service.UI.MuiTable
             }
 
             return "agTextColumnFilter";
+        }
+
+        private static string? NormalizePinned(string? pinned)
+        {
+            if (string.IsNullOrWhiteSpace(pinned))
+            {
+                return null;
+            }
+
+            return pinned.Trim().ToLowerInvariant() switch
+            {
+                "left" => "left",
+                "right" => "right",
+                _ => null
+            };
         }
     }
 
