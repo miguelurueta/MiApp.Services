@@ -23,6 +23,35 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
+
+        /// <summary>
+        /// Consulta el total filtrado para exportacion sin materializar el dataset completo.
+        /// </summary>
+        Task<AppResponses<int>> GetInboxCountAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow);
+
+        /// <summary>
+        /// Consulta todas las filas exportables reutilizando los filtros ya resueltos.
+        /// </summary>
+        Task<AppResponses<List<Dictionary<string, object?>>>> ExportInboxAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow);
+    }
+
+    public sealed class WorkflowInboxRowsResultDto
+    {
+        public List<Dictionary<string, object?>> Rows { get; set; } = [];
+        public int TotalRecords { get; set; }
+    }
+
+    public sealed class WorkflowInboxCountRowDto
+    {
+        public int Total_Count { get; set; }
     }
 
     public sealed class WorkflowInboxRowsResultDto
@@ -46,6 +75,14 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         /// </summary>
         Task<AppResponses<DynamicUiTableDto>> SolicitaBandejaWorkflowAsync(
             WorkflowInboxApiRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias);
+
+        /// <summary>
+        /// Exporta la bandeja workflow del usuario autenticado como CSV.
+        /// </summary>
+        Task<AppResponses<WorkflowInboxExportFileDto>> ExportBandejaWorkflowCsvAsync(
+            WorkflowInboxExportRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias);
     }
@@ -180,6 +217,170 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
         }
 
+        public async Task<AppResponses<int>> GetInboxCountAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow)
+        {
+            if (request == null)
+            {
+                return ValidationCount("request", "Request requerido");
+            }
+
+            if (context == null)
+            {
+                return ValidationCount("context", "Context requerido");
+            }
+
+            if (dynamicColumns == null)
+            {
+                return ValidationCount("dynamicColumns", "DynamicColumns requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return ValidationCount("defaultDbAliasWorkflow", "DefaultDbAliasWorkflow requerido");
+            }
+
+            try
+            {
+                var countQueryOptions = _queryBuilder.BuildCount(
+                    request,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow);
+
+                var countResult = await _dapperCrudEngine.GetAllAsync<WorkflowInboxCountRowDto>(countQueryOptions);
+                if (countResult == null || !countResult.Success)
+                {
+                    return new AppResponses<int>
+                    {
+                        success = false,
+                        message = "Error consultando total de bandeja workflow",
+                        data = 0,
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "GetInboxCountAsync",
+                                Message = countResult?.Message ?? "Sin respuesta del motor de datos para el total",
+                                Type = "Repository"
+                            }
+                        ]
+                    };
+                }
+
+                return new AppResponses<int>
+                {
+                    success = true,
+                    message = "OK",
+                    data = countResult.Data.FirstOrDefault()?.Total_Count ?? 0,
+                    errors = []
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<int>
+                {
+                    success = false,
+                    message = "Error consultando total de bandeja workflow",
+                    data = 0,
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "GetInboxCountAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ]
+                };
+            }
+        }
+
+        public async Task<AppResponses<List<Dictionary<string, object?>>>> ExportInboxAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow)
+        {
+            if (request == null)
+            {
+                return ValidationExport("request", "Request requerido");
+            }
+
+            if (context == null)
+            {
+                return ValidationExport("context", "Context requerido");
+            }
+
+            if (dynamicColumns == null)
+            {
+                return ValidationExport("dynamicColumns", "DynamicColumns requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return ValidationExport("defaultDbAliasWorkflow", "DefaultDbAliasWorkflow requerido");
+            }
+
+            try
+            {
+                var queryOptions = _queryBuilder.BuildExport(
+                    request,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow);
+
+                var result = await _dapperCrudEngine.GetAllAsync<object>(queryOptions);
+                if (result == null || !result.Success)
+                {
+                    return new AppResponses<List<Dictionary<string, object?>>>
+                    {
+                        success = false,
+                        message = "Error exportando bandeja workflow",
+                        data = [],
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "ExportInboxAsync",
+                                Message = result?.Message ?? "Sin respuesta del motor de datos",
+                                Type = "Repository"
+                            }
+                        ]
+                    };
+                }
+
+                return new AppResponses<List<Dictionary<string, object?>>>
+                {
+                    success = true,
+                    message = result.Data.Any() ? "OK" : "Sin resultados",
+                    data = NormalizeRows(result.Data),
+                    errors = []
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<List<Dictionary<string, object?>>>
+                {
+                    success = false,
+                    message = "Error exportando bandeja workflow",
+                    data = [],
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "ExportInboxAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ]
+                };
+            }
+        }
+
         private static List<Dictionary<string, object?>> NormalizeRows(IEnumerable<object>? rows)
         {
             return rows?
@@ -232,6 +433,22 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             data = null!,
             errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
         };
+
+        private static AppResponses<int> ValidationCount(string field, string message) => new()
+        {
+            success = false,
+            message = message,
+            data = 0,
+            errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
+        };
+
+        private static AppResponses<List<Dictionary<string, object?>>> ValidationExport(string field, string message) => new()
+        {
+            success = false,
+            message = message,
+            data = [],
+            errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
+        };
     }
 
     /// <summary>
@@ -240,6 +457,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
     public sealed class WorkflowInboxService : IWorkflowInboxService
     {
         private const string TableId = "workflowInboxgestion";
+        private const int ExportMaxRows = 50000;
         private readonly IWorkflowInboxContextResolverService _contextResolverService;
         private readonly IWorkflowRouteColumnConfigRepository _routeColumnConfigRepository;
         private readonly IWorkflowInboxRepository _workflowInboxRepository;
@@ -387,8 +605,177 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
         }
 
+        public async Task<AppResponses<WorkflowInboxExportFileDto>> ExportBandejaWorkflowCsvAsync(
+            WorkflowInboxExportRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            if (request == null)
+            {
+                return ValidationExportFile("request", "Request requerido");
+            }
+
+            if (idUsuarioGestion <= 0)
+            {
+                return ValidationExportFile("idUsuarioGestion", "IdUsuarioGestion requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return ValidationExportFile("defaultDbAlias", "DefaultDbAlias requerido");
+            }
+
+            if (!string.Equals(request.Format?.Trim(), "csv", StringComparison.OrdinalIgnoreCase))
+            {
+                return ValidationExportFile("format", "Formato de exportacion no soportado");
+            }
+
+            if (!string.Equals(request.ExportMode?.Trim(), "allMatching", StringComparison.OrdinalIgnoreCase))
+            {
+                return ValidationExportFile("exportMode", "Modo de exportacion no soportado");
+            }
+
+            var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return ValidationExportFile(
+                    "defaulaliaswf",
+                    "Claim defaulaliaswf requerido para exportar bandeja workflow");
+            }
+
+            try
+            {
+                var contextResult = await _contextResolverService.ResolveAsync(idUsuarioGestion);
+                if (!contextResult.success || contextResult.data == null)
+                {
+                    return FromExportFailure(contextResult, "No fue posible resolver el contexto workflow.");
+                }
+
+                var context = contextResult.data;
+                var internalRequest = BuildInternalExportRequest(request, context, idUsuarioGestion, defaultDbAlias);
+
+                var metadataResult = await _routeColumnConfigRepository.GetColumnsByRouteAsync(
+                    new WorkflowRouteColumnConfigRequestDto
+                    {
+                        IdRutaWorkflow = context.IdRutaWorkflow,
+                        DefaultDbAlias = defaultDbAliasWorkflow.Trim(),
+                        Mode = internalRequest.ColumnMode
+                    });
+
+                if (!metadataResult.success || metadataResult.data == null)
+                {
+                    return FromExportFailure(metadataResult, "No fue posible resolver la metadata workflow.");
+                }
+
+                var dynamicColumns = metadataResult.data.Columns ?? [];
+                var totalResult = await _workflowInboxRepository.GetInboxCountAsync(
+                    internalRequest,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow.Trim());
+
+                if (!totalResult.success)
+                {
+                    return FromExportFailure(totalResult, "No fue posible calcular el total exportable.");
+                }
+
+                if (totalResult.data > ExportMaxRows)
+                {
+                    return new AppResponses<WorkflowInboxExportFileDto>
+                    {
+                        success = false,
+                        message = $"La exportacion supera el limite permitido de {ExportMaxRows} registros.",
+                        data = null!,
+                        errors =
+                        [
+                            new AppError
+                            {
+                                Field = "exportLimit",
+                                Message = $"Total filtrado {totalResult.data} excede el limite de {ExportMaxRows}.",
+                                Type = "Functional"
+                            }
+                        ]
+                    };
+                }
+
+                var exportResult = await _workflowInboxRepository.ExportInboxAsync(
+                    internalRequest,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow.Trim());
+
+                if (!exportResult.success)
+                {
+                    return FromExportFailure(exportResult, "No fue posible exportar la bandeja workflow.");
+                }
+
+                var fileBytes = WorkflowInboxCsvBuilder.Build(
+                    BuildExportHeaderKeys(dynamicColumns),
+                    exportResult.data ?? []);
+
+                return new AppResponses<WorkflowInboxExportFileDto>
+                {
+                    success = true,
+                    message = exportResult.data?.Count > 0 ? "OK" : "Sin resultados",
+                    data = new WorkflowInboxExportFileDto
+                    {
+                        ContentType = "text/csv",
+                        FileName = BuildExportFileName(request.ReportTitle),
+                        FileBytes = fileBytes,
+                        TotalRecords = totalResult.data
+                    },
+                    errors = []
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<WorkflowInboxExportFileDto>
+                {
+                    success = false,
+                    message = "Error exportando bandeja workflow",
+                    data = null!,
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "ExportBandejaWorkflowCsvAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ]
+                };
+            }
+        }
+
         private static WorkflowInboxDynamicTableRequestDto BuildInternalRequest(
             WorkflowInboxApiRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            return new WorkflowInboxDynamicTableRequestDto
+            {
+                TableId = TableId,
+                IdUsuarioGestion = idUsuarioGestion,
+                IdRutaWorkflow = context.IdRutaWorkflow,
+                NombreRuta = context.NombreRuta,
+                DefaultDbAlias = defaultDbAlias.Trim(),
+                IdActividad = context.IdActividad,
+                IdUsuarioWorkflow = context.IdUsuarioWorkflow,
+                ColumnMode = request.ColumnMode,
+                EstadoTramite = request.EstadoTramite,
+                TipoConsulta = request.SearchType,
+                Search = request.Search,
+                SortField = request.SortField,
+                SortDir = request.SortDir,
+                Page = request.Page,
+                PageSize = request.PageSize,
+                StructuredFilters = request.StructuredFilters ?? []
+            };
+        }
+
+        private static WorkflowInboxDynamicTableRequestDto BuildInternalExportRequest(
+            WorkflowInboxExportRequestDto request,
             WorkflowInboxResolvedContextDto context,
             int idUsuarioGestion,
             string defaultDbAlias)
@@ -679,5 +1066,81 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             data = null!,
             errors = source.errors ?? [new AppError { Field = "workflowInbox", Message = fallbackMessage, Type = "Functional" }]
         };
+
+        private static AppResponses<WorkflowInboxExportFileDto> ValidationExportFile(string field, string message) => new()
+        {
+            success = false,
+            message = message,
+            data = null!,
+            errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
+        };
+
+        private static AppResponses<WorkflowInboxExportFileDto> FromExportFailure<T>(
+            AppResponses<T> source,
+            string fallbackMessage) => new()
+        {
+            success = false,
+            message = string.IsNullOrWhiteSpace(source.message) ? fallbackMessage : source.message,
+            data = null!,
+            errors = source.errors ?? [new AppError { Field = "workflowInboxExport", Message = fallbackMessage, Type = "Functional" }]
+        };
+    }
+
+    internal static class WorkflowInboxCsvBuilder
+    {
+        public static byte[] Build(
+            IReadOnlyList<string> headerKeys,
+            IReadOnlyList<Dictionary<string, object?>> rows)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Join(",", headerKeys.Select(EscapeCsv)));
+
+            foreach (var row in rows)
+            {
+                var values = headerKeys
+                    .Select(header => row.TryGetValue(header, out var value) ? value : null)
+                    .Select(FormatCsvValue);
+
+                sb.AppendLine(string.Join(",", values));
+            }
+
+            return Encoding.UTF8.GetBytes(sb.ToString());
+        }
+
+        public static string SanitizeFileNameSegment(string value)
+        {
+            var sanitized = new string(value
+                .Trim()
+                .Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)
+                .ToArray());
+
+            sanitized = sanitized.Replace(' ', '_');
+            return string.IsNullOrWhiteSpace(sanitized) ? "workflow_inbox" : sanitized;
+        }
+
+        private static string FormatCsvValue(object? value)
+        {
+            if (value == null || value == DBNull.Value)
+            {
+                return string.Empty;
+            }
+
+            return value switch
+            {
+                DateTime dateTime => EscapeCsv(dateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
+                IFormattable formattable => EscapeCsv(formattable.ToString(null, CultureInfo.InvariantCulture)),
+                _ => EscapeCsv(value.ToString() ?? string.Empty)
+            };
+        }
+
+        private static string EscapeCsv(string value)
+        {
+            if (value.IndexOfAny([',', '"', '\r', '\n']) >= 0)
+            {
+                return $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+            }
+
+            return value;
+        }
     }
 }
