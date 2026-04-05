@@ -32,15 +32,6 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
-
-        /// <summary>
-        /// Construye la consulta de exportacion reutilizando filtros y orden sin paginacion.
-        /// </summary>
-        QueryOptions BuildExport(
-            WorkflowInboxDynamicTableRequestDto request,
-            WorkflowInboxResolvedContextDto context,
-            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
-            string defaultDbAliasWorkflow);
     }
 
     /// <summary>
@@ -98,28 +89,6 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             shape.Limit = null;
             shape.Offset = null;
             shape.OrderByFields = [];
-            return shape;
-        }
-
-        public QueryOptions BuildExport(
-            WorkflowInboxDynamicTableRequestDto request,
-            WorkflowInboxResolvedContextDto context,
-            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
-            string defaultDbAliasWorkflow)
-        {
-            var shape = BuildBaseShape(request, context, dynamicColumns, defaultDbAliasWorkflow);
-            shape.Columns = BuildColumns(shape.SafeColumns);
-            shape.Limit = null;
-            shape.Offset = null;
-            shape.OrderByFields =
-            [
-                new OrderByField
-                {
-                    Column = ResolveColumn(request.SortField, shape.SafeColumns) ?? "etw.Fecha_Inicio",
-                    Direction = NormalizeSortDirection(request.SortDir)
-                }
-            ];
-
             return shape;
         }
 

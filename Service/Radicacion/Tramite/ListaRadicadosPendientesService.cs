@@ -121,7 +121,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     Total = dto.Count,
                     Actions = [],
                     CellActions = BuildCellActions(),
-                    Columns = BuildColumns()
+                    Columns = BuildColumns(),
+                    MenuActions = []
                 });
 
                 return new AppResponses<DynamicUiTableDto>

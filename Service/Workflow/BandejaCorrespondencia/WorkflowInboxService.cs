@@ -11,8 +11,6 @@ using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
 using System.Collections;
-using System.Globalization;
-using System.Text;
 
 namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 {
@@ -47,6 +45,17 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
+    }
+
+    public sealed class WorkflowInboxRowsResultDto
+    {
+        public List<Dictionary<string, object?>> Rows { get; set; } = [];
+        public int TotalRecords { get; set; }
+    }
+
+    public sealed class WorkflowInboxCountRowDto
+    {
+        public int Total_Count { get; set; }
     }
 
     public sealed class WorkflowInboxRowsResultDto
@@ -816,37 +825,6 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
 
             return requestedPageSize <= 0 ? 1000 : requestedPageSize;
-        }
-
-        private static List<string> BuildExportHeaderKeys(IEnumerable<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
-        {
-            var headers = new List<string> { "id_tarea", "fecha_inicio", "ESTADO" };
-            var seen = new HashSet<string>(headers, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var column in dynamicColumns.Where(column => column.IsVisible))
-            {
-                var key = column.Key?.Trim();
-                if (string.IsNullOrWhiteSpace(key) || !seen.Add(key))
-                {
-                    continue;
-                }
-
-                headers.Add(key);
-            }
-
-            return headers;
-        }
-
-        private static string? NormalizeExportFormat(string? format)
-        {
-            var normalized = format?.Trim().ToLowerInvariant();
-            return normalized switch
-            {
-                WorkflowInboxExportFormats.Csv => WorkflowInboxExportFormats.Csv,
-                WorkflowInboxExportFormats.Xlsx => WorkflowInboxExportFormats.Xlsx,
-                WorkflowInboxExportFormats.Pdf => WorkflowInboxExportFormats.Pdf,
-                _ => null
-            };
         }
 
         private static List<UiCellActionDto> BuildCellActions() =>
