@@ -146,6 +146,8 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 Order = 9003,
                 Width = 180,
                 Align = "center",
+                Pinned = "right",
+                LockPinned = true,
                 IsActionColumn = true,
                 Filterable = false,
                 FilterType = "none",
