@@ -33,6 +33,7 @@ namespace MiApp.Services.Service.UI.MuiTable
         public required List<object> Rows { get; set; }
         public required int Total { get; set; }
         public required List<UiActionDto> Actions { get; set; }
+        public List<UiActionDto> MenuActions { get; set; } = [];
         public required List<UiCellActionDto> CellActions { get; set; }
         public required List<UiColumnDto> Columns { get; set; }
         public List<UiActionDto> MenuActions { get; set; } = [];
@@ -92,6 +93,7 @@ namespace MiApp.Services.Service.UI.MuiTable
                 ToolbarActions = input.Actions.Where(a => a.Placement == "toolbar").ToList(),
                 BulkActions = input.Actions.Where(a => a.Placement == "bulk").ToList(),
                 RowActions = input.Actions.Where(a => a.Placement == "row").ToList(),
+                MenuActions = input.MenuActions,
                 CellActions = input.CellActions,
                 MenuActions = input.MenuActions,
                 UserClaims = input.Request.UserClaims,
