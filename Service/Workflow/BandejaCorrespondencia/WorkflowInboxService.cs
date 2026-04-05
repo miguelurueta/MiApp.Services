@@ -1,3 +1,4 @@
+using ClosedXML.Excel;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.UI.MuiTable;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -6,6 +7,9 @@ using MiApp.Repository.DataAccess;
 using MiApp.Repository.Repositorio.Workflow.BandejaCorrespondencia;
 using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
 using MiApp.Services.Service.UI.MuiTable;
+using QuestPDF.Fluent;
+using QuestPDF.Helpers;
+using QuestPDF.Infrastructure;
 using System.Collections;
 using System.Globalization;
 using System.Text;
@@ -70,9 +74,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             string defaultDbAlias);
 
         /// <summary>
-        /// Exporta la bandeja workflow del usuario autenticado como CSV.
+        /// Exporta la bandeja workflow del usuario autenticado en el formato solicitado.
         /// </summary>
-        Task<AppResponses<WorkflowInboxExportFileDto>> ExportBandejaWorkflowCsvAsync(
+        Task<AppResponses<WorkflowInboxExportFileDto>> ExportBandejaWorkflowAsync(
             WorkflowInboxExportRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias);
@@ -596,7 +600,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
         }
 
-        public async Task<AppResponses<WorkflowInboxExportFileDto>> ExportBandejaWorkflowCsvAsync(
+        public async Task<AppResponses<WorkflowInboxExportFileDto>> ExportBandejaWorkflowAsync(
             WorkflowInboxExportRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias)
@@ -616,7 +620,8 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 return ValidationExportFile("defaultDbAlias", "DefaultDbAlias requerido");
             }
 
-            if (!string.Equals(request.Format?.Trim(), "csv", StringComparison.OrdinalIgnoreCase))
+            var normalizedFormat = NormalizeExportFormat(request.Format);
+            if (normalizedFormat == null)
             {
                 return ValidationExportFile("format", "Formato de exportacion no soportado");
             }
@@ -700,21 +705,25 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     return FromExportFailure(exportResult, "No fue posible exportar la bandeja workflow.");
                 }
 
-                var fileBytes = WorkflowInboxCsvBuilder.Build(
-                    BuildExportHeaderKeys(dynamicColumns),
-                    exportResult.data ?? []);
+                var headerKeys = BuildExportHeaderKeys(dynamicColumns);
+                var file = WorkflowInboxExportDocumentBuilder.Build(
+                    new WorkflowInboxExportDocumentContext
+                    {
+                        Format = normalizedFormat,
+                        ReportTitle = request.ReportTitle,
+                        HeaderKeys = headerKeys,
+                        Rows = exportResult.data ?? [],
+                        TotalRecords = totalResult.data,
+                        GeneratedAtUtc = DateTime.UtcNow,
+                        RequestedByUserId = idUsuarioGestion,
+                        Request = request
+                    });
 
                 return new AppResponses<WorkflowInboxExportFileDto>
                 {
                     success = true,
                     message = exportResult.data?.Count > 0 ? "OK" : "Sin resultados",
-                    data = new WorkflowInboxExportFileDto
-                    {
-                        ContentType = "text/csv",
-                        FileName = BuildExportFileName(request.ReportTitle),
-                        FileBytes = fileBytes,
-                        TotalRecords = totalResult.data
-                    },
+                    data = file,
                     errors = []
                 };
             }
@@ -729,7 +738,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     [
                         new AppError
                         {
-                            Field = "ExportBandejaWorkflowCsvAsync",
+                            Field = "ExportBandejaWorkflowAsync",
                             Message = ex.Message,
                             Type = "Exception"
                         }
@@ -828,13 +837,16 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             return headers;
         }
 
-        private static string BuildExportFileName(string? reportTitle)
+        private static string? NormalizeExportFormat(string? format)
         {
-            var baseName = string.IsNullOrWhiteSpace(reportTitle)
-                ? "workflow_inbox"
-                : WorkflowInboxCsvBuilder.SanitizeFileNameSegment(reportTitle);
-
-            return $"{baseName}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.csv";
+            var normalized = format?.Trim().ToLowerInvariant();
+            return normalized switch
+            {
+                WorkflowInboxExportFormats.Csv => WorkflowInboxExportFormats.Csv,
+                WorkflowInboxExportFormats.Xlsx => WorkflowInboxExportFormats.Xlsx,
+                WorkflowInboxExportFormats.Pdf => WorkflowInboxExportFormats.Pdf,
+                _ => null
+            };
         }
 
         private static List<UiCellActionDto> BuildCellActions() =>
@@ -1162,4 +1174,315 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             return value;
         }
     }
+
+    internal sealed class WorkflowInboxExportDocumentContext
+    {
+        public required string Format { get; init; }
+        public required string ReportTitle { get; init; }
+        public required IReadOnlyList<string> HeaderKeys { get; init; }
+        public required IReadOnlyList<Dictionary<string, object?>> Rows { get; init; }
+        public required int TotalRecords { get; init; }
+        public required DateTime GeneratedAtUtc { get; init; }
+        public required int RequestedByUserId { get; init; }
+        public required WorkflowInboxExportRequestDto Request { get; init; }
+    }
+
+    internal static class WorkflowInboxExportDocumentBuilder
+    {
+        private const string ModuleName = "workflow_inbox";
+        private const string SharedLogoRelativePath = "DocuArchiCore\\wwwroot\\stylesCSS\\Images\\contasoft.png";
+        private const string LocalLogoRelativePath = "wwwroot\\stylesCSS\\Images\\contasoft.png";
+        private static readonly byte[] FallbackLogoBytes = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9p2YSmkAAAAASUVORK5CYII=");
+
+        public static WorkflowInboxExportFileDto Build(WorkflowInboxExportDocumentContext context)
+        {
+            var metadata = BuildMetadata(context);
+            var fileNameBase = BuildFileNameBase(context.ReportTitle);
+            var fileName = BuildFileName(fileNameBase, context.Format, context.GeneratedAtUtc);
+
+            return context.Format switch
+            {
+                WorkflowInboxExportFormats.Csv => new WorkflowInboxExportFileDto
+                {
+                    Format = WorkflowInboxExportFormats.Csv,
+                    ContentType = "text/csv",
+                    FileName = fileName,
+                    FileBytes = WorkflowInboxCsvBuilder.Build(context.HeaderKeys, context.Rows),
+                    TotalRecords = context.TotalRecords
+                },
+                WorkflowInboxExportFormats.Xlsx => new WorkflowInboxExportFileDto
+                {
+                    Format = WorkflowInboxExportFormats.Xlsx,
+                    ContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    FileName = fileName,
+                    FileBytes = BuildXlsx(context, metadata),
+                    TotalRecords = context.TotalRecords
+                },
+                WorkflowInboxExportFormats.Pdf => new WorkflowInboxExportFileDto
+                {
+                    Format = WorkflowInboxExportFormats.Pdf,
+                    ContentType = "application/pdf",
+                    FileName = fileName,
+                    FileBytes = BuildPdf(context, metadata),
+                    TotalRecords = context.TotalRecords
+                },
+                _ => throw new InvalidOperationException($"Formato de exportacion no soportado: {context.Format}")
+            };
+        }
+
+        private static byte[] BuildXlsx(
+            WorkflowInboxExportDocumentContext context,
+            WorkflowInboxExportReportMetadata metadata)
+        {
+            using var workbook = new XLWorkbook();
+            var worksheet = workbook.Worksheets.Add("Reporte");
+
+            var currentRow = 1;
+            var logoBytes = ResolveLogoBytes();
+            if (logoBytes.Length > 0)
+            {
+                using var imageStream = new MemoryStream(logoBytes, writable: false);
+                worksheet.AddPicture(imageStream)
+                    .MoveTo(worksheet.Cell(currentRow, 1))
+                    .WithSize(180, 60);
+            }
+
+            worksheet.Cell(currentRow, 4).Value = metadata.Title;
+            worksheet.Cell(currentRow, 4).Style.Font.Bold = true;
+            worksheet.Cell(currentRow, 4).Style.Font.FontSize = 16;
+            currentRow += 2;
+
+            foreach (var line in metadata.Lines)
+            {
+                worksheet.Cell(currentRow, 1).Value = line.Label;
+                worksheet.Cell(currentRow, 1).Style.Font.Bold = true;
+                worksheet.Cell(currentRow, 2).Value = line.Value;
+                currentRow++;
+            }
+
+            currentRow++;
+            for (var index = 0; index < context.HeaderKeys.Count; index++)
+            {
+                worksheet.Cell(currentRow, index + 1).Value = context.HeaderKeys[index];
+                worksheet.Cell(currentRow, index + 1).Style.Font.Bold = true;
+                worksheet.Cell(currentRow, index + 1).Style.Fill.BackgroundColor = XLColor.FromHtml("#DDEBF7");
+            }
+
+            foreach (var row in context.Rows)
+            {
+                currentRow++;
+                for (var index = 0; index < context.HeaderKeys.Count; index++)
+                {
+                    var key = context.HeaderKeys[index];
+                    row.TryGetValue(key, out var value);
+                    worksheet.Cell(currentRow, index + 1).Value = FormatCellValue(value);
+                }
+            }
+
+            worksheet.Columns().AdjustToContents();
+            using var stream = new MemoryStream();
+            workbook.SaveAs(stream);
+            return stream.ToArray();
+        }
+
+        private static byte[] BuildPdf(
+            WorkflowInboxExportDocumentContext context,
+            WorkflowInboxExportReportMetadata metadata)
+        {
+            QuestPDF.Settings.License = LicenseType.Community;
+            using var stream = new MemoryStream();
+            var logoBytes = ResolveLogoBytes();
+
+            Document.Create(container =>
+            {
+                container.Page(page =>
+                {
+                    page.Margin(24);
+                    page.Size(PageSizes.A4.Landscape());
+                    page.DefaultTextStyle(x => x.FontSize(9));
+
+                    page.Header().Column(column =>
+                    {
+                        column.Item().Row(row =>
+                        {
+                            row.RelativeItem(2).Column(textColumn =>
+                            {
+                                textColumn.Item().Text(metadata.Title).Bold().FontSize(16);
+                                foreach (var line in metadata.Lines)
+                                {
+                                    textColumn.Item().Text($"{line.Label}: {line.Value}");
+                                }
+                            });
+
+                            row.ConstantItem(140).AlignRight().Height(50).Image(logoBytes);
+                        });
+                    });
+
+                    page.Content().PaddingTop(12).Table(table =>
+                    {
+                        table.ColumnsDefinition(columns =>
+                        {
+                            foreach (var _ in context.HeaderKeys)
+                            {
+                                columns.RelativeColumn();
+                            }
+                        });
+
+                        table.Header(header =>
+                        {
+                            foreach (var key in context.HeaderKeys)
+                            {
+                                header.Cell().Background(Colors.Blue.Lighten4).Padding(4).Text(key).Bold();
+                            }
+                        });
+
+                        if (context.Rows.Count == 0)
+                        {
+                            table.Cell().ColumnSpan((uint)context.HeaderKeys.Count).Padding(6).Text("Sin resultados");
+                        }
+                        else
+                        {
+                            foreach (var row in context.Rows)
+                            {
+                                foreach (var key in context.HeaderKeys)
+                                {
+                                    row.TryGetValue(key, out var value);
+                                    table.Cell().BorderBottom(1).BorderColor(Colors.Grey.Lighten2).Padding(4).Text(FormatCellValue(value));
+                                }
+                            }
+                        }
+                    });
+                });
+            }).GeneratePdf(stream);
+
+            return stream.ToArray();
+        }
+
+        private static WorkflowInboxExportReportMetadata BuildMetadata(WorkflowInboxExportDocumentContext context)
+        {
+            var title = string.IsNullOrWhiteSpace(context.ReportTitle)
+                ? "Workflow Inbox"
+                : context.ReportTitle.Trim();
+
+            return new WorkflowInboxExportReportMetadata
+            {
+                Title = title,
+                Lines =
+                [
+                    new WorkflowInboxExportMetadataLine("Modulo", ModuleName),
+                    new WorkflowInboxExportMetadataLine("Generado", context.GeneratedAtUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
+                    new WorkflowInboxExportMetadataLine("Usuario", context.RequestedByUserId.ToString(CultureInfo.InvariantCulture)),
+                    new WorkflowInboxExportMetadataLine("Filtros", BuildFiltersSummary(context.Request)),
+                    new WorkflowInboxExportMetadataLine("Orden", BuildSortSummary(context.Request)),
+                    new WorkflowInboxExportMetadataLine("Total", context.TotalRecords.ToString(CultureInfo.InvariantCulture))
+                ]
+            };
+        }
+
+        private static string BuildFiltersSummary(WorkflowInboxExportRequestDto request)
+        {
+            var filters = new List<string>();
+
+            if (!string.IsNullOrWhiteSpace(request.EstadoTramite) &&
+                !string.Equals(request.EstadoTramite, "Todos", StringComparison.OrdinalIgnoreCase))
+            {
+                filters.Add($"Estado={request.EstadoTramite.Trim()}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.Search))
+            {
+                filters.Add($"SearchType={request.SearchType}");
+                filters.Add($"Search={request.Search.Trim()}");
+            }
+
+            if (request.StructuredFilters?.Count > 0)
+            {
+                filters.Add($"StructuredFilters={request.StructuredFilters.Count}");
+            }
+
+            return filters.Count == 0 ? "Sin filtros adicionales" : string.Join(" | ", filters);
+        }
+
+        private static string BuildSortSummary(WorkflowInboxExportRequestDto request)
+        {
+            var sortField = string.IsNullOrWhiteSpace(request.SortField)
+                ? "fecha_inicio"
+                : request.SortField.Trim();
+            var sortDir = string.IsNullOrWhiteSpace(request.SortDir)
+                ? "ASC"
+                : request.SortDir.Trim().ToUpperInvariant();
+
+            return $"{sortField} {sortDir}";
+        }
+
+        private static string BuildFileNameBase(string? reportTitle)
+        {
+            return string.IsNullOrWhiteSpace(reportTitle)
+                ? ModuleName
+                : WorkflowInboxCsvBuilder.SanitizeFileNameSegment(reportTitle);
+        }
+
+        private static string BuildFileName(string fileNameBase, string format, DateTime generatedAtUtc)
+            => $"{fileNameBase}_{generatedAtUtc:yyyyMMdd_HHmmss}.{format}";
+
+        private static byte[] ResolveLogoBytes()
+        {
+            foreach (var candidate in EnumerateLogoCandidatePaths())
+            {
+                if (File.Exists(candidate))
+                {
+                    return File.ReadAllBytes(candidate);
+                }
+            }
+
+            return FallbackLogoBytes;
+        }
+
+        private static IEnumerable<string> EnumerateLogoCandidatePaths()
+        {
+            var currentDirectory = Directory.GetCurrentDirectory();
+            var baseDirectory = AppContext.BaseDirectory;
+
+            yield return Path.Combine(currentDirectory, LocalLogoRelativePath);
+            yield return Path.Combine(baseDirectory, LocalLogoRelativePath);
+
+            var currentInfo = new DirectoryInfo(currentDirectory);
+            while (currentInfo != null)
+            {
+                yield return Path.Combine(currentInfo.FullName, SharedLogoRelativePath);
+                currentInfo = currentInfo.Parent;
+            }
+
+            var baseInfo = new DirectoryInfo(baseDirectory);
+            while (baseInfo != null)
+            {
+                yield return Path.Combine(baseInfo.FullName, SharedLogoRelativePath);
+                baseInfo = baseInfo.Parent;
+            }
+        }
+
+        private static string FormatCellValue(object? value)
+        {
+            if (value == null || value == DBNull.Value)
+            {
+                return string.Empty;
+            }
+
+            return value switch
+            {
+                DateTime dateTime => dateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+                _ => value.ToString() ?? string.Empty
+            };
+        }
+    }
+
+    internal sealed class WorkflowInboxExportReportMetadata
+    {
+        public required string Title { get; init; }
+        public required IReadOnlyList<WorkflowInboxExportMetadataLine> Lines { get; init; }
+    }
+
+    internal sealed record WorkflowInboxExportMetadataLine(string Label, string Value);
 }
