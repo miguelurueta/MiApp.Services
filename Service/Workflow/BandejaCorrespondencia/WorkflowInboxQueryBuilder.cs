@@ -32,6 +32,15 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
+
+        /// <summary>
+        /// Construye la consulta de exportacion reutilizando filtros y columnas.
+        /// </summary>
+        QueryOptions BuildExport(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow);
     }
 
     /// <summary>
@@ -89,6 +98,39 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             shape.Limit = null;
             shape.Offset = null;
             shape.OrderByFields = [];
+            return shape;
+        }
+
+        public QueryOptions BuildExport(
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow)
+        {
+            var shape = BuildBaseShape(request, context, dynamicColumns, defaultDbAliasWorkflow);
+            var normalizedExportMode = NormalizeExportMode(request.ExportMode);
+            shape.Columns = BuildColumns(shape.SafeColumns);
+            if (string.Equals(normalizedExportMode, WorkflowInboxExportModes.CurrentPage, StringComparison.OrdinalIgnoreCase))
+            {
+                var limit = ResolveEffectiveLimit(request, context);
+                var page = request.Page <= 0 ? 1 : request.Page;
+                shape.Limit = limit;
+                shape.Offset = (page - 1) * limit;
+            }
+            else
+            {
+                shape.Limit = null;
+                shape.Offset = null;
+            }
+            shape.OrderByFields =
+            [
+                new OrderByField
+                {
+                    Column = ResolveColumn(request.SortField, shape.SafeColumns) ?? "etw.Fecha_Inicio",
+                    Direction = NormalizeSortDirection(request.SortDir)
+                }
+            ];
+
             return shape;
         }
 
@@ -198,6 +240,13 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
 
             return request.PageSize <= 0 ? 1000 : request.PageSize;
+        }
+
+        private static string NormalizeExportMode(string? exportMode)
+        {
+            return string.IsNullOrWhiteSpace(exportMode)
+                ? WorkflowInboxExportModes.AllMatching
+                : exportMode.Trim();
         }
 
         private List<string> BuildRawConditions(
