@@ -11,6 +11,9 @@ using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
 using System.Collections;
+using System.Globalization;
+using System.IO;
+using System.Text;
 
 namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 {
@@ -45,17 +48,6 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
-    }
-
-    public sealed class WorkflowInboxRowsResultDto
-    {
-        public List<Dictionary<string, object?>> Rows { get; set; } = [];
-        public int TotalRecords { get; set; }
-    }
-
-    public sealed class WorkflowInboxCountRowDto
-    {
-        public int Total_Count { get; set; }
     }
 
     public sealed class WorkflowInboxRowsResultDto
@@ -635,7 +627,8 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 return ValidationExportFile("format", "Formato de exportacion no soportado");
             }
 
-            if (!string.Equals(request.ExportMode?.Trim(), "allMatching", StringComparison.OrdinalIgnoreCase))
+            var normalizedExportMode = NormalizeExportMode(request.ExportMode);
+            if (normalizedExportMode == null)
             {
                 return ValidationExportFile("exportMode", "Modo de exportacion no soportado");
             }
@@ -673,34 +666,40 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 }
 
                 var dynamicColumns = metadataResult.data.Columns ?? [];
-                var totalResult = await _workflowInboxRepository.GetInboxCountAsync(
-                    internalRequest,
-                    context,
-                    dynamicColumns,
-                    defaultDbAliasWorkflow.Trim());
-
-                if (!totalResult.success)
+                var totalRecords = 0;
+                if (string.Equals(normalizedExportMode, WorkflowInboxExportModes.AllMatching, StringComparison.OrdinalIgnoreCase))
                 {
-                    return FromExportFailure(totalResult, "No fue posible calcular el total exportable.");
-                }
+                    var totalResult = await _workflowInboxRepository.GetInboxCountAsync(
+                        internalRequest,
+                        context,
+                        dynamicColumns,
+                        defaultDbAliasWorkflow.Trim());
 
-                if (totalResult.data > ExportMaxRows)
-                {
-                    return new AppResponses<WorkflowInboxExportFileDto>
+                    if (!totalResult.success)
                     {
-                        success = false,
-                        message = $"La exportacion supera el limite permitido de {ExportMaxRows} registros.",
-                        data = null!,
-                        errors =
-                        [
-                            new AppError
-                            {
-                                Field = "exportLimit",
-                                Message = $"Total filtrado {totalResult.data} excede el limite de {ExportMaxRows}.",
-                                Type = "Functional"
-                            }
-                        ]
-                    };
+                        return FromExportFailure(totalResult, "No fue posible calcular el total exportable.");
+                    }
+
+                    if (totalResult.data > ExportMaxRows)
+                    {
+                        return new AppResponses<WorkflowInboxExportFileDto>
+                        {
+                            success = false,
+                            message = $"La exportacion supera el limite permitido de {ExportMaxRows} registros.",
+                            data = null!,
+                            errors =
+                            [
+                                new AppError
+                                {
+                                    Field = "exportLimit",
+                                    Message = $"Total filtrado {totalResult.data} excede el limite de {ExportMaxRows}.",
+                                    Type = "Functional"
+                                }
+                            ]
+                        };
+                    }
+
+                    totalRecords = totalResult.data;
                 }
 
                 var exportResult = await _workflowInboxRepository.ExportInboxAsync(
@@ -714,6 +713,11 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                     return FromExportFailure(exportResult, "No fue posible exportar la bandeja workflow.");
                 }
 
+                if (string.Equals(normalizedExportMode, WorkflowInboxExportModes.CurrentPage, StringComparison.OrdinalIgnoreCase))
+                {
+                    totalRecords = exportResult.data?.Count ?? 0;
+                }
+
                 var headerKeys = BuildExportHeaderKeys(dynamicColumns);
                 var file = WorkflowInboxExportDocumentBuilder.Build(
                     new WorkflowInboxExportDocumentContext
@@ -722,7 +726,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                         ReportTitle = request.ReportTitle,
                         HeaderKeys = headerKeys,
                         Rows = exportResult.data ?? [],
-                        TotalRecords = totalResult.data,
+                        TotalRecords = totalRecords,
                         GeneratedAtUtc = DateTime.UtcNow,
                         RequestedByUserId = idUsuarioGestion,
                         Request = request
@@ -806,6 +810,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 SortDir = request.SortDir,
                 Page = request.Page,
                 PageSize = request.PageSize,
+                ExportMode = NormalizeExportMode(request.ExportMode) ?? WorkflowInboxExportModes.AllMatching,
                 StructuredFilters = request.StructuredFilters ?? []
             };
         }
@@ -1093,6 +1098,66 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             data = null!,
             errors = source.errors ?? [new AppError { Field = "workflowInboxExport", Message = fallbackMessage, Type = "Functional" }]
         };
+
+        private static string? NormalizeExportFormat(string? format)
+        {
+            if (string.IsNullOrWhiteSpace(format))
+            {
+                return WorkflowInboxExportFormats.Csv;
+            }
+
+            return format.Trim().ToLowerInvariant() switch
+            {
+                WorkflowInboxExportFormats.Csv => WorkflowInboxExportFormats.Csv,
+                WorkflowInboxExportFormats.Xlsx => WorkflowInboxExportFormats.Xlsx,
+                WorkflowInboxExportFormats.Pdf => WorkflowInboxExportFormats.Pdf,
+                _ => null
+            };
+        }
+
+        private static string? NormalizeExportMode(string? exportMode)
+        {
+            if (string.IsNullOrWhiteSpace(exportMode))
+            {
+                return WorkflowInboxExportModes.AllMatching;
+            }
+
+            return exportMode.Trim() switch
+            {
+                var mode when string.Equals(mode, WorkflowInboxExportModes.AllMatching, StringComparison.OrdinalIgnoreCase)
+                    => WorkflowInboxExportModes.AllMatching,
+                var mode when string.Equals(mode, WorkflowInboxExportModes.CurrentPage, StringComparison.OrdinalIgnoreCase)
+                    => WorkflowInboxExportModes.CurrentPage,
+                _ => null
+            };
+        }
+
+        private static IReadOnlyList<string> BuildExportHeaderKeys(IEnumerable<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
+        {
+            var keys = new List<string>();
+
+            foreach (var key in dynamicColumns
+                .Where(column => column.IsVisible)
+                .OrderBy(column => column.Order)
+                .Select(column => column.Key)
+                .Where(key => !string.IsNullOrWhiteSpace(key)))
+            {
+                if (!keys.Contains(key, StringComparer.OrdinalIgnoreCase))
+                {
+                    keys.Add(key);
+                }
+            }
+
+            foreach (var staticKey in new[] { "fecha_inicio", "ESTADO" })
+            {
+                if (!keys.Contains(staticKey, StringComparer.OrdinalIgnoreCase))
+                {
+                    keys.Add(staticKey);
+                }
+            }
+
+            return keys;
+        }
     }
 
     internal static class WorkflowInboxCsvBuilder
@@ -1403,6 +1468,49 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 
         private static string BuildFileName(string fileNameBase, string format, DateTime generatedAtUtc)
             => $"{fileNameBase}_{generatedAtUtc:yyyyMMdd_HHmmss}.{format}";
+
+        private static string? NormalizeExportFormat(string? format)
+        {
+            if (string.IsNullOrWhiteSpace(format))
+            {
+                return WorkflowInboxExportFormats.Csv;
+            }
+
+            return format.Trim().ToLowerInvariant() switch
+            {
+                WorkflowInboxExportFormats.Csv => WorkflowInboxExportFormats.Csv,
+                WorkflowInboxExportFormats.Xlsx => WorkflowInboxExportFormats.Xlsx,
+                WorkflowInboxExportFormats.Pdf => WorkflowInboxExportFormats.Pdf,
+                _ => null
+            };
+        }
+
+        private static IReadOnlyList<string> BuildExportHeaderKeys(IEnumerable<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
+        {
+            var keys = new List<string>();
+
+            foreach (var key in dynamicColumns
+                .Where(column => column.IsVisible)
+                .OrderBy(column => column.Order)
+                .Select(column => column.Key)
+                .Where(key => !string.IsNullOrWhiteSpace(key)))
+            {
+                if (!keys.Contains(key, StringComparer.OrdinalIgnoreCase))
+                {
+                    keys.Add(key);
+                }
+            }
+
+            foreach (var staticKey in new[] { "fecha_inicio", "ESTADO" })
+            {
+                if (!keys.Contains(staticKey, StringComparer.OrdinalIgnoreCase))
+                {
+                    keys.Add(staticKey);
+                }
+            }
+
+            return keys;
+        }
 
         private static byte[] ResolveLogoBytes()
         {
