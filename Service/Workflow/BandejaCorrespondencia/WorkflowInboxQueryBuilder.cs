@@ -41,6 +41,17 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
+
+        /// <summary>
+        /// Construye consultas por columna para sugerencias autocomplete sin materializar filas completas.
+        /// </summary>
+        IReadOnlyList<QueryOptions> BuildAutocomplete(
+            string search,
+            int limit,
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow);
     }
 
     /// <summary>
@@ -134,6 +145,31 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             return shape;
         }
 
+        public IReadOnlyList<QueryOptions> BuildAutocomplete(
+            string search,
+            int limit,
+            WorkflowInboxDynamicTableRequestDto request,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow)
+        {
+            var normalizedSearch = _policy.NormalizeAutocompleteSearchTerm(search);
+            if (normalizedSearch == null || limit <= 0)
+            {
+                return [];
+            }
+
+            var shape = BuildBaseShape(request, context, dynamicColumns, defaultDbAliasWorkflow);
+            var escapedSearch = _policy.EscapeLikeLiteral(normalizedSearch);
+
+            return shape.SafeColumns
+                .Where(column => column.IsVisible && column.IsFilterable && _policy.IsTextDataType(column.DataType))
+                .OrderBy(column => column.Order)
+                .ThenBy(column => column.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(column => BuildAutocompleteQuery(shape, column, escapedSearch, limit))
+                .ToList();
+        }
+
         private WorkflowInboxQueryShape BuildBaseShape(
             WorkflowInboxDynamicTableRequestDto request,
             WorkflowInboxResolvedContextDto context,
@@ -187,6 +223,42 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
 
             return columns;
+        }
+
+        private QueryOptions BuildAutocompleteQuery(
+            WorkflowInboxQueryShape shape,
+            WorkflowDynamicColumnDefinitionDto column,
+            string escapedSearch,
+            int limit)
+        {
+            var sqlColumn = _policy.ResolveDynamicSqlColumn(column);
+            var field = _policy.EscapeSqlLiteral(column.Key.Trim());
+
+            return new QueryOptions
+            {
+                TableName = shape.TableName,
+                DefaultAlias = shape.DefaultAlias,
+                Joins = [.. shape.Joins],
+                Filters = new Dictionary<string, object>(shape.Filters),
+                AdvancedFilters = [.. shape.AdvancedFilters],
+                RawConditions =
+                [
+                    .. shape.RawConditions,
+                    $"AND {sqlColumn} IS NOT NULL",
+                    $"AND {sqlColumn} <> ''",
+                    $"AND {sqlColumn} LIKE '{escapedSearch}%'{_policy.LikeEscapeClause}"
+                ],
+                RawSelect = $"DISTINCT {sqlColumn} AS Value, {sqlColumn} AS Label, '{field}' AS Field",
+                Limit = limit,
+                OrderByFields =
+                [
+                    new OrderByField
+                    {
+                        Column = sqlColumn,
+                        Direction = "ASC"
+                    }
+                ]
+            };
         }
 
         private static Dictionary<string, object> BuildFilters(
@@ -398,6 +470,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
     {
         public const int LikeSearchMinLength = 2;
         public const int LikeSearchMaxLength = 100;
+        public const int AutocompleteSearchMinLength = 3;
+        public const int AutocompleteDefaultLimit = 10;
+        public const int AutocompleteMaxLimit = 10;
 
         private static readonly Regex SafeRouteNameRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex IdentifierRegex = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -577,6 +652,19 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         {
             var normalized = value?.Trim();
             if (string.IsNullOrWhiteSpace(normalized) || normalized.Length < LikeSearchMinLength)
+            {
+                return null;
+            }
+
+            return normalized.Length > LikeSearchMaxLength
+                ? normalized[..LikeSearchMaxLength]
+                : normalized;
+        }
+
+        public string? NormalizeAutocompleteSearchTerm(string? value)
+        {
+            var normalized = value?.Trim();
+            if (string.IsNullOrWhiteSpace(normalized) || normalized.Length < AutocompleteSearchMinLength)
             {
                 return null;
             }
