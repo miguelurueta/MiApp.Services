@@ -151,9 +151,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 IsActionColumn = true,
                 Filterable = false,
                 FilterType = "none",
-                AgGridFilterType = "none",
-                Pinned = "right",
-                LockPinned = true
+                AgGridFilterType = "none"
             };
         }
 
