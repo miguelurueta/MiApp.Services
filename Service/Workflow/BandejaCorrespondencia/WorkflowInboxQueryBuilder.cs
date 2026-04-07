@@ -591,7 +591,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             var escapedWildcards = value
                 .Replace(@"\", @"\\", StringComparison.Ordinal)
                 .Replace("%", @"\%", StringComparison.Ordinal)
-                .Replace("_", @"\_", StringComparison.Ordinal);
+                .Replace("_", @"\_", StringComparison.Ordinal)
+                .Replace("[", @"\[", StringComparison.Ordinal)
+                .Replace("]", @"\]", StringComparison.Ordinal);
 
             return EscapeSqlLiteral(escapedWildcards);
         }
