@@ -48,6 +48,17 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             WorkflowInboxResolvedContextDto context,
             List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
             string defaultDbAliasWorkflow);
+
+        /// <summary>
+        /// Consulta sugerencias autocomplete del inbox workflow sin retornar filas completas.
+        /// </summary>
+        Task<AppResponses<WorkflowInboxAutocompleteResponseDto>> GetAutocompleteAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            string search,
+            int limit,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow);
     }
 
     public sealed class WorkflowInboxRowsResultDto
@@ -79,6 +90,14 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         /// </summary>
         Task<AppResponses<WorkflowInboxExportFileDto>> ExportBandejaWorkflowAsync(
             WorkflowInboxExportRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias);
+
+        /// <summary>
+        /// Resuelve sugerencias autocomplete para la bandeja workflow del usuario autenticado.
+        /// </summary>
+        Task<AppResponses<WorkflowInboxAutocompleteResponseDto>> AutocompleteBandejaWorkflowAsync(
+            WorkflowInboxAutocompleteRequestDto request,
             int idUsuarioGestion,
             string defaultDbAlias);
     }
@@ -377,6 +396,105 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
         }
 
+        public async Task<AppResponses<WorkflowInboxAutocompleteResponseDto>> GetAutocompleteAsync(
+            WorkflowInboxDynamicTableRequestDto request,
+            string search,
+            int limit,
+            WorkflowInboxResolvedContextDto context,
+            List<WorkflowDynamicColumnDefinitionDto> dynamicColumns,
+            string defaultDbAliasWorkflow)
+        {
+            if (request == null)
+            {
+                return ValidationAutocomplete("request", "Request requerido");
+            }
+
+            if (context == null)
+            {
+                return ValidationAutocomplete("context", "Context requerido");
+            }
+
+            if (dynamicColumns == null)
+            {
+                return ValidationAutocomplete("dynamicColumns", "DynamicColumns requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return ValidationAutocomplete("defaultDbAliasWorkflow", "DefaultDbAliasWorkflow requerido");
+            }
+
+            try
+            {
+                var queries = _queryBuilder.BuildAutocomplete(
+                    search,
+                    limit,
+                    request,
+                    context,
+                    dynamicColumns,
+                    defaultDbAliasWorkflow);
+
+                var items = new List<WorkflowInboxAutocompleteItemDto>();
+                foreach (var queryOptions in queries)
+                {
+                    if (items.Count >= limit)
+                    {
+                        break;
+                    }
+
+                    queryOptions.Limit = Math.Max(1, limit - items.Count);
+                    var result = await _dapperCrudEngine.GetAllAsync<WorkflowInboxAutocompleteItemDto>(queryOptions);
+                    if (result == null || !result.Success)
+                    {
+                        return new AppResponses<WorkflowInboxAutocompleteResponseDto>
+                        {
+                            success = false,
+                            message = "Error consultando autocomplete workflow",
+                            data = null!,
+                            errors =
+                            [
+                                new AppError
+                                {
+                                    Field = "GetAutocompleteAsync",
+                                    Message = result?.Message ?? "Sin respuesta del motor de datos",
+                                    Type = "Repository"
+                                }
+                            ]
+                        };
+                    }
+
+                    items.AddRange(result.Data);
+                    items = NormalizeAutocompleteItems(items, limit);
+                }
+
+                return new AppResponses<WorkflowInboxAutocompleteResponseDto>
+                {
+                    success = true,
+                    message = items.Count == 0 ? "Sin resultados" : "OK",
+                    data = new WorkflowInboxAutocompleteResponseDto { Items = items },
+                    errors = []
+                };
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<WorkflowInboxAutocompleteResponseDto>
+                {
+                    success = false,
+                    message = "Error consultando autocomplete workflow",
+                    data = null!,
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "GetAutocompleteAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ]
+                };
+            }
+        }
+
         private static List<Dictionary<string, object?>> NormalizeRows(IEnumerable<object>? rows)
         {
             return rows?
@@ -443,6 +561,36 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             success = false,
             message = message,
             data = [],
+            errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
+        };
+
+        private static List<WorkflowInboxAutocompleteItemDto> NormalizeAutocompleteItems(
+            IEnumerable<WorkflowInboxAutocompleteItemDto> items,
+            int limit)
+        {
+            return items
+                .Where(item => !string.IsNullOrWhiteSpace(item.Value) && !string.IsNullOrWhiteSpace(item.Field))
+                .GroupBy(item => new { Value = item.Value.Trim(), Field = item.Field!.Trim() })
+                .Select(group =>
+                {
+                    var item = group.First();
+                    var value = item.Value.Trim();
+                    return new WorkflowInboxAutocompleteItemDto
+                    {
+                        Value = value,
+                        Label = string.IsNullOrWhiteSpace(item.Label) ? value : item.Label.Trim(),
+                        Field = item.Field!.Trim()
+                    };
+                })
+                .Take(limit)
+                .ToList();
+        }
+
+        private static AppResponses<WorkflowInboxAutocompleteResponseDto> ValidationAutocomplete(string field, string message) => new()
+        {
+            success = false,
+            message = message,
+            data = null!,
             errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
         };
     }
@@ -760,6 +908,110 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
         }
 
+        public async Task<AppResponses<WorkflowInboxAutocompleteResponseDto>> AutocompleteBandejaWorkflowAsync(
+            WorkflowInboxAutocompleteRequestDto request,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            if (request == null)
+            {
+                return ValidationAutocompleteResponse("request", "Request requerido");
+            }
+
+            if (idUsuarioGestion <= 0)
+            {
+                return ValidationAutocompleteResponse("idUsuarioGestion", "IdUsuarioGestion requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return ValidationAutocompleteResponse("defaultDbAlias", "DefaultDbAlias requerido");
+            }
+
+            var policy = new WorkflowInboxQueryPolicy();
+            var normalizedSearch = policy.NormalizeAutocompleteSearchTerm(request.Search);
+            if (normalizedSearch == null)
+            {
+                return EmptyAutocomplete();
+            }
+
+            var limit = NormalizeAutocompleteLimit(request.Limit);
+            var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
+            if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
+            {
+                return ValidationAutocompleteResponse(
+                    "defaulaliaswf",
+                    "Claim defaulaliaswf requerido para autocomplete workflow");
+            }
+
+            try
+            {
+                var contextResult = await _contextResolverService.ResolveAsync(idUsuarioGestion);
+                if (!contextResult.success || contextResult.data == null)
+                {
+                    return FromAutocompleteFailure(contextResult, "No fue posible resolver el contexto workflow.");
+                }
+
+                var context = contextResult.data;
+                var internalRequest = BuildInternalAutocompleteRequest(context, idUsuarioGestion, defaultDbAlias);
+                var metadataResult = await _routeColumnConfigRepository.GetColumnsByRouteAsync(
+                    new WorkflowRouteColumnConfigRequestDto
+                    {
+                        IdRutaWorkflow = context.IdRutaWorkflow,
+                        DefaultDbAlias = defaultDbAliasWorkflow.Trim(),
+                        Mode = internalRequest.ColumnMode
+                    });
+
+                if (!metadataResult.success || metadataResult.data == null)
+                {
+                    return FromAutocompleteFailure(metadataResult, "No fue posible resolver la metadata workflow.");
+                }
+
+                var dynamicColumns = metadataResult.data.Columns ?? [];
+                var eligibleColumns = dynamicColumns
+                    .Where(column => column.IsVisible && column.IsFilterable && policy.IsTextDataType(column.DataType) && policy.IsSelectableColumn(column))
+                    .ToList();
+
+                if (eligibleColumns.Count == 0)
+                {
+                    return EmptyAutocomplete();
+                }
+
+                var autocompleteResult = await _workflowInboxRepository.GetAutocompleteAsync(
+                    internalRequest,
+                    normalizedSearch,
+                    limit,
+                    context,
+                    eligibleColumns,
+                    defaultDbAliasWorkflow.Trim());
+
+                if (!autocompleteResult.success)
+                {
+                    return FromAutocompleteFailure(autocompleteResult, "No fue posible consultar autocomplete workflow.");
+                }
+
+                return autocompleteResult;
+            }
+            catch (Exception ex)
+            {
+                return new AppResponses<WorkflowInboxAutocompleteResponseDto>
+                {
+                    success = false,
+                    message = "Error consultando autocomplete workflow",
+                    data = null!,
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "AutocompleteBandejaWorkflowAsync",
+                            Message = ex.Message,
+                            Type = "Exception"
+                        }
+                    ]
+                };
+            }
+        }
+
         private static WorkflowInboxDynamicTableRequestDto BuildInternalRequest(
             WorkflowInboxApiRequestDto request,
             WorkflowInboxResolvedContextDto context,
@@ -814,6 +1066,49 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 StructuredFilters = request.StructuredFilters ?? []
             };
         }
+
+        private static WorkflowInboxDynamicTableRequestDto BuildInternalAutocompleteRequest(
+            WorkflowInboxResolvedContextDto context,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            return new WorkflowInboxDynamicTableRequestDto
+            {
+                TableId = TableId,
+                IdUsuarioGestion = idUsuarioGestion,
+                IdRutaWorkflow = context.IdRutaWorkflow,
+                NombreRuta = context.NombreRuta,
+                DefaultDbAlias = defaultDbAlias.Trim(),
+                IdActividad = context.IdActividad,
+                IdUsuarioWorkflow = context.IdUsuarioWorkflow,
+                ColumnMode = WorkflowColumnListMode.ListaGestionTramite,
+                EstadoTramite = "Todos",
+                TipoConsulta = 1,
+                Search = string.Empty,
+                SortDir = "ASC",
+                Page = 1,
+                PageSize = WorkflowInboxQueryPolicy.AutocompleteDefaultLimit,
+                StructuredFilters = []
+            };
+        }
+
+        private static int NormalizeAutocompleteLimit(int? limit)
+        {
+            if (limit is null or <= 0)
+            {
+                return WorkflowInboxQueryPolicy.AutocompleteDefaultLimit;
+            }
+
+            return Math.Min(limit.Value, WorkflowInboxQueryPolicy.AutocompleteMaxLimit);
+        }
+
+        private static AppResponses<WorkflowInboxAutocompleteResponseDto> EmptyAutocomplete() => new()
+        {
+            success = true,
+            message = "Sin resultados",
+            data = new WorkflowInboxAutocompleteResponseDto { Items = [] },
+            errors = []
+        };
 
         private static int NormalizeSearchType(int searchType)
         {
@@ -1104,6 +1399,24 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             message = string.IsNullOrWhiteSpace(source.message) ? fallbackMessage : source.message,
             data = null!,
             errors = source.errors ?? [new AppError { Field = "workflowInboxExport", Message = fallbackMessage, Type = "Functional" }]
+        };
+
+        private static AppResponses<WorkflowInboxAutocompleteResponseDto> ValidationAutocompleteResponse(string field, string message) => new()
+        {
+            success = false,
+            message = message,
+            data = null!,
+            errors = [new AppError { Field = field, Message = message, Type = "Validation" }]
+        };
+
+        private static AppResponses<WorkflowInboxAutocompleteResponseDto> FromAutocompleteFailure<T>(
+            AppResponses<T> source,
+            string fallbackMessage) => new()
+        {
+            success = false,
+            message = string.IsNullOrWhiteSpace(source.message) ? fallbackMessage : source.message,
+            data = null!,
+            errors = source.errors ?? [new AppError { Field = "workflowInboxAutocomplete", Message = fallbackMessage, Type = "Functional" }]
         };
 
         private static string? NormalizeExportFormat(string? format)
