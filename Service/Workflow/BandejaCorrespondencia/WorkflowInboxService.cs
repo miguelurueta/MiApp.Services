@@ -777,7 +777,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 IdUsuarioWorkflow = context.IdUsuarioWorkflow,
                 ColumnMode = request.ColumnMode,
                 EstadoTramite = request.EstadoTramite,
-                TipoConsulta = request.SearchType,
+                TipoConsulta = NormalizeSearchType(request.SearchType),
                 Search = request.Search,
                 SortField = request.SortField,
                 SortDir = request.SortDir,
@@ -804,7 +804,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 IdUsuarioWorkflow = context.IdUsuarioWorkflow,
                 ColumnMode = request.ColumnMode,
                 EstadoTramite = request.EstadoTramite,
-                TipoConsulta = request.SearchType,
+                TipoConsulta = NormalizeSearchType(request.SearchType),
                 Search = request.Search,
                 SortField = request.SortField,
                 SortDir = request.SortDir,
@@ -813,6 +813,13 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 ExportMode = NormalizeExportMode(request.ExportMode) ?? WorkflowInboxExportModes.AllMatching,
                 StructuredFilters = request.StructuredFilters ?? []
             };
+        }
+
+        private static int NormalizeSearchType(int searchType)
+        {
+            return searchType is 1 or 2 or 3
+                ? searchType
+                : 1;
         }
 
         private static Dictionary<string, object?> ToUiRowPayload(Dictionary<string, object?> row)

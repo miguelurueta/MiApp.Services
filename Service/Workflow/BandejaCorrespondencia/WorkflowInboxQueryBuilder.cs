@@ -255,10 +255,11 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         {
             var rawConditions = new List<string>();
             var search = request.Search?.Trim();
+            var searchType = NormalizeSearchType(request.TipoConsulta);
 
             if (!string.IsNullOrWhiteSpace(search))
             {
-                switch (request.TipoConsulta)
+                switch (searchType)
                 {
                     case 2:
                         var likeCondition = ApplyLikeSearch(search, dynamicColumns);
@@ -279,6 +280,13 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 
             rawConditions.AddRange(BuildStructuredFilterConditions(request.StructuredFilters, dynamicColumns));
             return rawConditions;
+        }
+
+        private static int NormalizeSearchType(int searchType)
+        {
+            return searchType is 1 or 2 or 3
+                ? searchType
+                : 1;
         }
 
         private IEnumerable<string> BuildStructuredFilterConditions(
@@ -303,6 +311,12 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
 
         private string? ApplyLikeSearch(string search, IReadOnlyCollection<WorkflowDynamicColumnDefinitionDto> dynamicColumns)
         {
+            var normalizedSearch = _policy.NormalizeLikeSearchTerm(search);
+            if (normalizedSearch == null)
+            {
+                return null;
+            }
+
             var searchableColumns = dynamicColumns
                 .Where(column => column.IsVisible && column.IsFilterable && _policy.IsTextDataType(column.DataType))
                 .Select(column => _policy.ResolveDynamicSqlColumn(column))
@@ -314,9 +328,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                 return null;
             }
 
-            var escapedSearch = _policy.EscapeSqlLiteral(search);
+            var escapedSearch = _policy.EscapeLikeLiteral(normalizedSearch);
             var clauses = searchableColumns
-                .Select(column => $"{column} LIKE '%{escapedSearch}%'");
+                .Select(column => $"{column} LIKE '%{escapedSearch}%'{_policy.LikeEscapeClause}");
 
             return $"AND ({string.Join(" OR ", clauses)})";
         }
@@ -382,6 +396,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
     /// </summary>
     public sealed class WorkflowInboxQueryPolicy
     {
+        public const int LikeSearchMinLength = 2;
+        public const int LikeSearchMaxLength = 100;
+
         private static readonly Regex SafeRouteNameRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex IdentifierRegex = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex UnsafeTokenRegex = new(@"(--|/\*|\*/|;|\b(drop|delete|update|insert|alter|exec|execute|union|truncate|merge|create)\b)", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -416,6 +433,8 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             "isNull",
             "isNotNull"
         };
+
+        public string LikeEscapeClause => " ESCAPE '\\'";
 
         public bool IsSelectableColumn(WorkflowDynamicColumnDefinitionDto? column)
         {
@@ -552,6 +571,29 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
 
             return prefix + EscapeSqlLiteral(rawValue) + suffix;
+        }
+
+        public string? NormalizeLikeSearchTerm(string? value)
+        {
+            var normalized = value?.Trim();
+            if (string.IsNullOrWhiteSpace(normalized) || normalized.Length < LikeSearchMinLength)
+            {
+                return null;
+            }
+
+            return normalized.Length > LikeSearchMaxLength
+                ? normalized[..LikeSearchMaxLength]
+                : normalized;
+        }
+
+        public string EscapeLikeLiteral(string value)
+        {
+            var escapedWildcards = value
+                .Replace(@"\", @"\\", StringComparison.Ordinal)
+                .Replace("%", @"\%", StringComparison.Ordinal)
+                .Replace("_", @"\_", StringComparison.Ordinal);
+
+            return EscapeSqlLiteral(escapedWildcards);
         }
 
         public string SanitizeRouteName(string? routeName)
