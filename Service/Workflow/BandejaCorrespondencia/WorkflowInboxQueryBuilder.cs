@@ -509,7 +509,7 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             "isNotNull"
         };
 
-        public string LikeEscapeClause => " ESCAPE '\\'";
+        public string LikeEscapeClause => " ESCAPE '!'";
 
         public bool IsSelectableColumn(WorkflowDynamicColumnDefinitionDto? column)
         {
@@ -677,11 +677,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         public string EscapeLikeLiteral(string value)
         {
             var escapedWildcards = value
-                .Replace(@"\", @"\\", StringComparison.Ordinal)
-                .Replace("%", @"\%", StringComparison.Ordinal)
-                .Replace("_", @"\_", StringComparison.Ordinal)
-                .Replace("[", @"\[", StringComparison.Ordinal)
-                .Replace("]", @"\]", StringComparison.Ordinal);
+                .Replace("!", "!!", StringComparison.Ordinal)
+                .Replace("%", "!%", StringComparison.Ordinal)
+                .Replace("_", "!_", StringComparison.Ordinal);
 
             return EscapeSqlLiteral(escapedWildcards);
         }
