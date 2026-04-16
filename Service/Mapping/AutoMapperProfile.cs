@@ -2,6 +2,7 @@
 using MiApp.Services.Service.Mapping.Account;
 using MiApp.Services.Service.Mapping.GeneralControl;
 using MiApp.Services.Service.Mapping.GestorDocumental.Usuario;
+using MiApp.Services.Service.Mapping.GestorDocumental.Editor;
 using MiApp.Services.Service.Mapping.Radicacion.Configuracion;
 using MiApp.Services.Service.Mapping.Radicacion.Tramite;
 using MiApp.Services.Service.Mapping.Workflow;
@@ -25,9 +26,12 @@ namespace MiApp.Services.Service.Mapping
             RelacionCamposRutaWorklflowMapping.Register(this);
             SolicitaExistenciaRadicadoRutaWorkflowMapping.Register(this);
             SolicitaEstructuraRutaWorkflowMapping.Register(this);
+            SincronizaEditorDocumentImagesMapping.Register(this);
         }
     }
 }
+
+
 
 
 
