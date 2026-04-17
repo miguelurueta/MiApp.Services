@@ -21,8 +21,7 @@
     <Compile Remove="Service\Radicacion\Tramite\RegistroRadicacionPolicyService.cs" />
     <Compile Remove="Service\Radicacion\Tramite\RegistroSolicitudRespuestaBuilder.cs" />
   </ItemGroup>
-
-  <ItemGroup>
+<ItemGroup>
     <PackageReference Include="AutoMapper" Version="16.1.1" />
     <PackageReference Include="ClosedXML" Version="0.104.2" />
     <PackageReference Include="Microsoft.AspNetCore.Authorization" Version="10.0.2" />
@@ -38,3 +37,4 @@
   </ItemGroup>
 
 </Project>
+
