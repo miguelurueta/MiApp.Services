@@ -29,6 +29,9 @@ namespace MiApp.Services.Service.GestorDocumental
                 }
 
                 var result = await _repository.SolicitaEstructuraRespuestaIdTareaAsync(idTareaWf, defaultDbAlias.Trim());
+                var meta = result.meta ?? new AppMeta();
+                meta.Status ??= (result.data != null && result.data.Count > 0) ? "success" : "empty";
+
                 if (!result.success)
                 {
                     return new AppResponses<List<RaRespuestaRadicado>>
@@ -36,6 +39,7 @@ namespace MiApp.Services.Service.GestorDocumental
                         success = false,
                         message = result.message,
                         data = [],
+                        meta = result.meta,
                         errors = result.errors
                     };
                 }
@@ -45,6 +49,7 @@ namespace MiApp.Services.Service.GestorDocumental
                     success = true,
                     message = result.message,
                     data = result.data ?? [],
+                    meta = meta,
                     errors = []
                 };
             }
@@ -88,3 +93,4 @@ namespace MiApp.Services.Service.GestorDocumental
         }
     }
 }
+
