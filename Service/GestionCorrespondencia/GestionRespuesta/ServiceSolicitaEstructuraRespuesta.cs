@@ -1,9 +1,9 @@
 ﻿using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestionCorrespondencia;
-using MiApp.Repository.Repositorio.GestionCorrespondencia;
+using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta;
 
-namespace MiApp.Services.Service.GestorDocumental
+namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta
 {
     public interface IServiceSolicitaEstructuraRespuesta
     {
@@ -93,4 +93,5 @@ namespace MiApp.Services.Service.GestorDocumental
         }
     }
 }
+
 
