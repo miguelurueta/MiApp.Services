@@ -3,7 +3,7 @@ using MiApp.DTOs.DTOs.GestorDocumental.Editor;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestionCorrespondencia;
 using MiApp.Repository.Repositorio.GestorDocumental.Editor;
-using MiApp.Services.Service.GestorDocumental;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -315,3 +315,5 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
             => new AppResponses<EditorInitialContentResponseDto?> { success = false, message = message, data = null, errors = [new AppError { Type = "Validation", Field = field, Message = message }] };
     }
 }
+
+
