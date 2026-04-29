@@ -7,7 +7,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta
 {
     public interface IServiceSolicitaDocumentosAdjuntosRespuestaRadicado
     {
-        Task<AppResponses<List<DocumentoAdjuntoRespuestaRadicadoDto>>> SolicitaDocumentosAdjuntosRespuestaRadicadoAsync(long idTareaWf, string defaultDbAlias);
+        Task<AppResponses<List<DocumentoAdjuntoRespuestaRadicadoDto>>> SolicitaDocumentosAdjuntosRespuestaRadicadoAsync(long idRespuestaRadicado, string defaultDbAlias);
     }
 
     public sealed class ServiceSolicitaDocumentosAdjuntosRespuestaRadicado : IServiceSolicitaDocumentosAdjuntosRespuestaRadicado
@@ -19,7 +19,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta
             _repository = repository;
         }
 
-        public async Task<AppResponses<List<DocumentoAdjuntoRespuestaRadicadoDto>>> SolicitaDocumentosAdjuntosRespuestaRadicadoAsync(long idTareaWf, string defaultDbAlias)
+        public async Task<AppResponses<List<DocumentoAdjuntoRespuestaRadicadoDto>>> SolicitaDocumentosAdjuntosRespuestaRadicadoAsync(long idRespuestaRadicado, string defaultDbAlias)
         {
             try
             {
@@ -28,12 +28,12 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta
                     return Validation("defaultDbAlias", "DefaultDbAlias requerido");
                 }
 
-                if (idTareaWf <= 0)
+                if (idRespuestaRadicado <= 0)
                 {
-                    return Validation("idTareaWf", "IdTareaWf requerido");
+                    return Validation("idRespuestaRadicado", "IdRespuestaRadicado requerido");
                 }
 
-                var result = await _repository.SolicitaDocumentosAdjuntosRespuestaRadicadoAsync(idTareaWf, defaultDbAlias.Trim());
+                var result = await _repository.SolicitaDocumentosAdjuntosRespuestaRadicadoAsync(idRespuestaRadicado, defaultDbAlias.Trim());
                 if (!result.success)
                 {
                     return new AppResponses<List<DocumentoAdjuntoRespuestaRadicadoDto>>
@@ -47,7 +47,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta
                 }
 
                 var data = (result.data ?? [])
-                    .GroupBy(x => new { x.IdRespuestaRadicado, x.TipoAdjunto, x.IdImagen })
+                    .GroupBy(x => new { x.IdAnexoRespuesta, x.IdRespuestaRadicado, x.TipoAdjunto, x.IdImagen })
                     .Select(g => g.First())
                     .Take(100)
                     .ToList();
@@ -85,7 +85,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta
                         new AppError
                         {
                             Type = "Exception",
-                            Field = "idTareaWf",
+                            Field = "idRespuestaRadicado",
                             Message = ex.Message
                         }
                     ]
