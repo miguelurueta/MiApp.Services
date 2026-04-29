@@ -8,6 +8,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.Firmas
     {
         Task<AppResponses<List<ResponseDropdownDto>>> SolicitaFirmasDocumentoRespuestaOrquestadoAsync(
             int idUsuarioGestion,
+            long idSolicitudAprobacion,
             int usuarioId,
             string defaultDbAlias);
     }
@@ -16,17 +17,21 @@ namespace MiApp.Services.Service.GestionCorrespondencia.Firmas
     {
         private readonly IServiceSolicitaUsuarioPrincipalRespuesta _usuarioPrincipalService;
         private readonly IServiceSolicitaListaFirmasAutorizadasDocumento _firmasAutorizadasService;
+        private readonly IServiceSolicitaListaFirmasPermitidasSolicitudAprobacion _firmasPermitidasSolicitudService;
 
         public ServiceSolicitaFirmasDocumentoRespuestaOrquestado(
             IServiceSolicitaUsuarioPrincipalRespuesta usuarioPrincipalService,
-            IServiceSolicitaListaFirmasAutorizadasDocumento firmasAutorizadasService)
+            IServiceSolicitaListaFirmasAutorizadasDocumento firmasAutorizadasService,
+            IServiceSolicitaListaFirmasPermitidasSolicitudAprobacion firmasPermitidasSolicitudService)
         {
             _usuarioPrincipalService = usuarioPrincipalService;
             _firmasAutorizadasService = firmasAutorizadasService;
+            _firmasPermitidasSolicitudService = firmasPermitidasSolicitudService;
         }
 
         public async Task<AppResponses<List<ResponseDropdownDto>>> SolicitaFirmasDocumentoRespuestaOrquestadoAsync(
             int idUsuarioGestion,
+            long idSolicitudAprobacion,
             int usuarioId,
             string defaultDbAlias)
         {
@@ -42,15 +47,22 @@ namespace MiApp.Services.Service.GestionCorrespondencia.Firmas
                     return Validation("idUsuarioGestion", "IdUsuarioGestion requerido");
                 }
 
+                if (idSolicitudAprobacion <= 0)
+                {
+                    return Validation("idSolicitudAprobacion", "IdSolicitudAprobacion requerido");
+                }
+
                 if (usuarioId <= 0)
                 {
                     return Validation("usuarioId", "Claim invalido: usuarioid");
                 }
 
+                var alias = defaultDbAlias.Trim();
+
                 var principal = await _usuarioPrincipalService.SolicitaUsuarioPrincipalRespuestaAsync(
                     idUsuarioGestion,
                     usuarioId,
-                    defaultDbAlias.Trim());
+                    alias);
                 if (!principal.success)
                 {
                     return new AppResponses<List<ResponseDropdownDto>>
@@ -63,22 +75,40 @@ namespace MiApp.Services.Service.GestionCorrespondencia.Firmas
                     };
                 }
 
-                var firmas = await _firmasAutorizadasService.SolicitaListaFirmasAutorizadasDocumentoAsync(
+                var firmasAutorizadas = await _firmasAutorizadasService.SolicitaListaFirmasAutorizadasDocumentoAsync(
                     idUsuarioGestion,
                     usuarioId,
-                    defaultDbAlias.Trim());
-                if (!firmas.success)
+                    alias);
+                if (!firmasAutorizadas.success)
                 {
-                    return firmas;
+                    return firmasAutorizadas;
+                }
+
+                var firmasPermitidas = await _firmasPermitidasSolicitudService.SolicitaListaFirmasPermitidasPorSolicitudAsync(
+                    idSolicitudAprobacion,
+                    usuarioId,
+                    alias);
+                if (!firmasPermitidas.success)
+                {
+                    return firmasPermitidas;
                 }
 
                 var resultado = new List<ResponseDropdownDto>();
+
                 if (principal.data != null)
                 {
                     resultado.Add(principal.data);
                 }
 
-                foreach (var firma in firmas.data)
+                foreach (var firma in firmasAutorizadas.data)
+                {
+                    if (resultado.All(x => x.Id != firma.Id))
+                    {
+                        resultado.Add(firma);
+                    }
+                }
+
+                foreach (var firma in firmasPermitidas.data)
                 {
                     if (resultado.All(x => x.Id != firma.Id))
                     {
