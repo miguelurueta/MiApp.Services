@@ -1,13 +1,13 @@
 using MiApp.DTOs.DTOs.Errors;
-using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Models.Models.Radicacion.TipoTramite;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 
 namespace MiApp.Services.Service.Radicacion.Tramite
 {
     public interface ISolicitaEstructuraTipoDocEntranteService
     {
-        Task<AppResponses<TipoDocEntranteParametroDto>> SolicitaEstructuraTipoDocEntranteAsync(
+        Task<AppResponses<TipoDocEntrante>> SolicitaEstructuraTipoDocEntranteAsync(
             int idTipoDocEntrante,
             string defaultDbAlias);
     }
@@ -21,7 +21,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _tipoDocEntranteRepository = tipoDocEntranteRepository;
         }
 
-        public async Task<AppResponses<TipoDocEntranteParametroDto>> SolicitaEstructuraTipoDocEntranteAsync(
+        public async Task<AppResponses<TipoDocEntrante>> SolicitaEstructuraTipoDocEntranteAsync(
             int idTipoDocEntrante,
             string defaultDbAlias)
         {
@@ -42,7 +42,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
                 if (!tipoDocResult.success || tipoDocResult.data == null)
                 {
-                    return new AppResponses<TipoDocEntranteParametroDto>
+                    return new AppResponses<TipoDocEntrante>
                     {
                         success = false,
                         message = tipoDocResult.message,
@@ -51,34 +51,17 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                return new AppResponses<TipoDocEntranteParametroDto>
+                return new AppResponses<TipoDocEntrante>
                 {
                     success = true,
                     message = "YES",
-                    data = new TipoDocEntranteParametroDto
-                    {
-                        IdTipoDocEntrante = tipoDocResult.data.id_Tipo_Doc_Entrante,
-                        DescripcionDoc = tipoDocResult.data.Descripcion_Doc ?? string.Empty,
-                        SystemPlantillaRadicadoIdPlantilla = tipoDocResult.data.system_plantilla_radicado_id_plantilla,
-                        NumeroDiasVence = tipoDocResult.data.numero_dias_vence,
-                        EstadoTipoDocumento = tipoDocResult.data.estado_tipo_documento,
-                        FlowTipo = tipoDocResult.data.flow_tipo,
-                        RequiereRespuesta = tipoDocResult.data.requiere_respuesta,
-                        CodigoGabineteWorkflow = tipoDocResult.data.codigo_gabinete_workflow,
-                        NombreGabineteWorkflow = tipoDocResult.data.nombre_gabinete_workflow ?? string.Empty,
-                        TipoTramite = tipoDocResult.data.tipo_tramite,
-                        IdWfFlujoTrabajo = tipoDocResult.data.ID_WF_FLUJOS_TRABAJO,
-                        UtilRadicacionSimple = tipoDocResult.data.util_radicacion_simple,
-                        UtilEnvioCorreoCertificado = tipoDocResult.data.util_envio_correo_certificado,
-                        UtilFirmaDigitalProtocoloRespuesta = tipoDocResult.data.util_firma_digital_protocolo_respuesta,
-                        UtilAgregaDigitalProtocoloRespuesta = tipoDocResult.data.util_agrega_digital_protocolo_respuesta
-                    },
+                    data = tipoDocResult.data,
                     errors = []
                 };
             }
             catch (Exception ex)
             {
-                return new AppResponses<TipoDocEntranteParametroDto>
+                return new AppResponses<TipoDocEntrante>
                 {
                     success = false,
                     message = "Error consultando estructura de tipo documento entrante",
@@ -96,9 +79,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
-        private static AppResponses<TipoDocEntranteParametroDto> Validation(string field, string message)
+        private static AppResponses<TipoDocEntrante> Validation(string field, string message)
         {
-            return new AppResponses<TipoDocEntranteParametroDto>
+            return new AppResponses<TipoDocEntrante>
             {
                 success = false,
                 message = message,
