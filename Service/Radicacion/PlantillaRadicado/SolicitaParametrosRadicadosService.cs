@@ -140,7 +140,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                             NombreGabineteWorkflow = tipoDocResult.data.nombre_gabinete_workflow ?? string.Empty,
                             TipoTramite = tipoDocResult.data.tipo_tramite,
                             IdWfFlujoTrabajo = tipoDocResult.data.ID_WF_FLUJOS_TRABAJO,
-                            UtilRadicacionSimple = tipoDocResult.data.util_radicacion_simple
+                            UtilRadicacionSimple = tipoDocResult.data.util_radicacion_simple,
+                            UtilEnvioCorreoCertificado = tipoDocResult.data.util_envio_correo_certificado,
+                            UtilFirmaDigitalProtocoloRespuesta = tipoDocResult.data.util_firma_digital_protocolo_respuesta,
+                            UtilAgregaDigitalProtocoloRespuesta = tipoDocResult.data.util_agrega_digital_protocolo_respuesta
                         },
                         IdSedeNombre = sedeResult.data,
                        
