@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -7,6 +7,7 @@ using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
@@ -89,7 +90,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     Expediente = request.Expediente,
                     Workflow = request.Workflow,
                     FullText = request.FullText,
-                    NumeroPaginasDeclaradas = request.NumeroPaginasDeclaradas
+                    NumeroPaginasDeclaradas = request.NumeroPaginasDeclaradas,
+                    TipoAlmacenamiento = (TipoAlmacenamientoEnum)request.TipoAlmacenamiento,
+                    EvaluarCamposObligatorios = request.EvaluarCamposObligatorios
                 };
 
                 var context = new StorageContext
@@ -101,6 +104,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     NombreGabinete = command.NombreGabinete,
                     RutaTemporalId = command.RutaTemporalId,
                     NombreDocumento = command.NombreDocumento,
+                    Command = command,
                     ArchivosTemporales = command.Documentos
                         .Select(d => d.ArchivoTemporalId)
                         .Where(id => !string.IsNullOrWhiteSpace(id))
