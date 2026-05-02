@@ -6,10 +6,8 @@ using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Repository.DataAccess;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Disk;
-using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Gabinete;
-using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
-using MiApp.Repository.Repositorio.DataAccess;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
@@ -18,8 +16,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
     {
         private readonly IDbConnectionFactory _dbConnectionFactory;
         private readonly IStorageIdentityAllocator _identityAllocator;
-        private readonly IGabineteStorageRepository _gabineteStorageRepository;
-        private readonly IInventarioDocumentalRepository _inventarioDocumentalRepository;
         private readonly IStorageDiskQuotaRepository _storageDiskQuotaRepository;
         private readonly IWorkflowStorageLogRepository? _workflowStorageLogRepository;
         private readonly ILogger<StorageTransactionCoordinator> _logger;
@@ -27,16 +23,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         public StorageTransactionCoordinator(
             IDbConnectionFactory dbConnectionFactory,
             IStorageIdentityAllocator identityAllocator,
-            IGabineteStorageRepository gabineteStorageRepository,
-            IInventarioDocumentalRepository inventarioDocumentalRepository,
             IStorageDiskQuotaRepository storageDiskQuotaRepository,
             ILogger<StorageTransactionCoordinator> logger,
             IWorkflowStorageLogRepository? workflowStorageLogRepository = null)
         {
             _dbConnectionFactory = dbConnectionFactory;
             _identityAllocator = identityAllocator;
-            _gabineteStorageRepository = gabineteStorageRepository;
-            _inventarioDocumentalRepository = inventarioDocumentalRepository;
             _storageDiskQuotaRepository = storageDiskQuotaRepository;
             _logger = logger;
             _workflowStorageLogRepository = workflowStorageLogRepository;
@@ -59,7 +51,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IDbTransaction? transaction = null;
 
             StorageIdentityReservationResult? reservation = null;
-            long? inventarioId = null;
             var diskUsageUpdated = false;
             var workflowLogInserted = false;
 
@@ -81,12 +72,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.NombreGabinete);
 
                 reservation = await _identityAllocator.ReserveAsync(context, connection, transaction);
-
-                var gabineteModel = BuildGabineteInsertModel(context, reservation);
-                await _gabineteStorageRepository.InsertAsync(gabineteModel, connection, transaction);
-
-                var inventarioModel = BuildInventarioInsertModel(context, reservation);
-                inventarioId = await _inventarioDocumentalRepository.InsertAsync(inventarioModel, connection, transaction);
 
                 var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
                     context.NombreGabinete,
@@ -141,7 +126,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return new StorageTransactionResult
                 {
                     IdentityReservation = reservation,
-                    IdRegistroProduccionDocumental = inventarioId,
+                    IdRegistroProduccionDocumental = null,
                     Success = true,
                     Estado = StorageDocumentState.Reserved,
                     RequestId = context.RequestId,
@@ -256,71 +241,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
 
             return paginas;
-        }
-
-        private static GabineteInsertModel BuildGabineteInsertModel(
-            StorageContext context,
-            StorageIdentityReservationResult reservation)
-        {
-            var command = context.Command ?? throw new StorageTransactionException("No existe comando de almacenamiento en el contexto");
-            var paginasDocumento = ResolveNumeroPaginasDocumento(context);
-            var tipoDocumento = command.Trd?.IdTipoDocumento ?? 0;
-
-            if (tipoDocumento <= 0)
-            {
-                throw new StorageTransactionException("IdTipoDocumento requerido para inserción de gabinete");
-            }
-
-            var camposDinamicos = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var campo in command.CamposIndexacion)
-            {
-                if (camposDinamicos.ContainsKey(campo.NombreCampo))
-                {
-                    throw new StorageTransactionException($"Campo de indexación duplicado: {campo.NombreCampo}");
-                }
-
-                camposDinamicos[campo.NombreCampo] = campo.Valor;
-            }
-
-            return new GabineteInsertModel
-            {
-                NombreGabinete = context.NombreGabinete,
-                IdAlmacen = reservation.Identity.IdAlmacen,
-                Disco = reservation.Identity.Disco,
-                Paginas = paginasDocumento,
-                TipoDocumento = tipoDocumento,
-                Carpeta = reservation.Identity.Carpeta,
-                Usuario = context.Usuario,
-                Fecha = DateTime.UtcNow,
-                CamposDinamicos = camposDinamicos
-            };
-        }
-
-        private static InventarioInsertModel BuildInventarioInsertModel(
-            StorageContext context,
-            StorageIdentityReservationResult reservation)
-        {
-            var command = context.Command ?? throw new StorageTransactionException("No existe comando de almacenamiento en el contexto");
-            var inventario = command.Inventario ?? throw new StorageTransactionException("Inventario requerido para inserción documental");
-            var paginasDocumento = ResolveNumeroPaginasDocumento(context);
-
-            var formato = command.Documentos
-                .Select(d => d.Extension)
-                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?
-                .Trim() ?? string.Empty;
-
-            return new InventarioInsertModel
-            {
-                IdUsuarioGestion = inventario.IdUsuarioGestion > 0 ? inventario.IdUsuarioGestion : context.UsuarioId,
-                IdEmpresa = inventario.IdEmpresa,
-                Radicado = inventario.Radicado,
-                FullText = command.FullText,
-                NumeroFolios = paginasDocumento,
-                IdAlmacen = reservation.Identity.IdAlmacen,
-                NombreGabinete = context.NombreGabinete,
-                Formato = formato,
-                Tamano = string.Empty
-            };
         }
     }
 }
