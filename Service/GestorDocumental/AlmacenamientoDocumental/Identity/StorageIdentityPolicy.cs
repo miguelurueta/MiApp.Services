@@ -1,0 +1,69 @@
+﻿using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity
+{
+    public sealed class StorageIdentityPolicy : IStorageIdentityPolicy
+    {
+        private static readonly long[] AllowedTamDisc = [572523149, 4310948432];
+        private const int MaxPaginasPorCarpeta = 230;
+
+        public StorageIdentityReservationResult Calculate(SystemStorageRow current, int numeroPaginasDocumento)
+        {
+            if (current.Disco <= 0)
+            {
+                throw new StorageTransactionException("Valor de disco invalido en system1");
+            }
+
+            if (current.ProxId <= 0)
+            {
+                throw new StorageTransactionException("Valor de proxid invalido en system1");
+            }
+
+            if (current.NumCarp <= 0)
+            {
+                throw new StorageTransactionException("Valor de numcarp invalido en system1");
+            }
+
+            if (current.NumPagCarp < 0)
+            {
+                throw new StorageTransactionException("Valor de NUMPAG_CARP invalido en system1");
+            }
+
+            if (numeroPaginasDocumento <= 0)
+            {
+                throw new StorageTransactionException("numeroPaginasDocumento invalido");
+            }
+
+            if (!AllowedTamDisc.Contains(current.TamDisc))
+            {
+                throw new StorageTransactionException($"TamDisc no permitido por regla legacy: {current.TamDisc}");
+            }
+
+            var idAlmacen = current.ProxId + 1;
+            var rotarCarpeta = current.NumPagCarp + numeroPaginasDocumento > MaxPaginasPorCarpeta;
+            var newFolder = rotarCarpeta ? current.NumCarp + 1 : current.NumCarp;
+            var newFolderPages = rotarCarpeta
+                ? numeroPaginasDocumento
+                : current.NumPagCarp + numeroPaginasDocumento;
+
+            return new StorageIdentityReservationResult
+            {
+                Identity = new StorageIdentityModel
+                {
+                    IdAlmacen = idAlmacen,
+                    Disco = current.Disco,
+                    Carpeta = newFolder,
+                    NumeroPaginasCarpeta = newFolderPages
+                },
+                PreviousProxId = current.ProxId,
+                NewProxId = idAlmacen,
+                PreviousFolder = current.NumCarp,
+                NewFolder = newFolder,
+                PreviousFolderPages = current.NumPagCarp,
+                NewFolderPages = newFolderPages,
+                TamDisc = current.TamDisc
+            };
+        }
+    }
+}
