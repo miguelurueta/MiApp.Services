@@ -1,0 +1,127 @@
+﻿using System.Data;
+using Microsoft.Extensions.Logging;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Disk;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.SystemStorage;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity
+{
+    public sealed class StorageIdentityAllocator : IStorageIdentityAllocator
+    {
+        private readonly ISystemStorageRepository _systemStorageRepository;
+        private readonly IStorageIdentityPolicy _identityPolicy;
+        private readonly IStorageDiskQuotaRepository _storageDiskQuotaRepository;
+        private readonly IStorageDiskQuotaPolicy _storageDiskQuotaPolicy;
+        private readonly ILogger<StorageIdentityAllocator> _logger;
+
+        public StorageIdentityAllocator(
+            ISystemStorageRepository systemStorageRepository,
+            IStorageIdentityPolicy identityPolicy,
+            IStorageDiskQuotaRepository storageDiskQuotaRepository,
+            IStorageDiskQuotaPolicy storageDiskQuotaPolicy,
+            ILogger<StorageIdentityAllocator> logger)
+        {
+            _systemStorageRepository = systemStorageRepository;
+            _identityPolicy = identityPolicy;
+            _storageDiskQuotaRepository = storageDiskQuotaRepository;
+            _storageDiskQuotaPolicy = storageDiskQuotaPolicy;
+            _logger = logger;
+        }
+
+        public async Task<StorageIdentityReservationResult> ReserveAsync(
+            StorageContext context,
+            IDbConnection connection,
+            IDbTransaction transaction)
+        {
+            if (context == null)
+            {
+                throw new ArgumentNullException(nameof(context));
+            }
+
+            if (connection == null)
+            {
+                throw new ArgumentNullException(nameof(connection));
+            }
+
+            if (connection.State != ConnectionState.Open)
+            {
+                throw new StorageTransactionException("La conexion debe estar abierta para reservar identidad");
+            }
+
+            if (transaction == null)
+            {
+                throw new ArgumentNullException(nameof(transaction));
+            }
+
+            var paginasDocumento = context.Command?.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            if (paginasDocumento <= 0)
+            {
+                throw new StorageTransactionException("No se puede reservar identidad sin numero de paginas valido");
+            }
+
+            _logger.LogInformation(
+                "Inicio reserva identidad requestId={RequestId} alias={Alias} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
+                context.RequestId,
+                context.DefaultDbAlias,
+                context.UsuarioId,
+                context.NombreGabinete);
+
+            var systemRow = await _systemStorageRepository.LockByGabineteAsync(
+                context.NombreGabinete,
+                connection,
+                transaction);
+
+            if (systemRow == null)
+            {
+                throw new StorageTransactionException("No existe configuracion system1 para el gabinete");
+            }
+
+            _logger.LogInformation(
+                "system1 bloqueado requestId={RequestId} disco={Disco} proxId={ProxId} carpeta={Carpeta} numPagCarp={NumPagCarp}",
+                context.RequestId,
+                systemRow.Disco,
+                systemRow.ProxId,
+                systemRow.NumCarp,
+                systemRow.NumPagCarp);
+
+            var reservation = _identityPolicy.Calculate(systemRow, paginasDocumento);
+
+            var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
+                context.NombreGabinete,
+                reservation.Identity.Disco,
+                connection,
+                transaction);
+
+            _storageDiskQuotaPolicy.ValidateDiskAvailable(diskStatus);
+
+            _logger.LogInformation(
+                "disco_detalle bloqueado requestId={RequestId} disco={Disco} estadoDisco={EstadoDisco}",
+                context.RequestId,
+                diskStatus?.Disco,
+                diskStatus?.EstadoDisco);
+
+            var rows = await _systemStorageRepository.UpdateReservationAsync(
+                context.NombreGabinete,
+                reservation,
+                connection,
+                transaction);
+
+            if (rows != 1)
+            {
+                throw new StorageTransactionException("Conflicto de concurrencia al actualizar system1");
+            }
+
+            _logger.LogInformation(
+                "system1 actualizado requestId={RequestId} idAlmacen={IdAlmacen} proxIdAnterior={PreviousProxId} proxIdNuevo={NewProxId} carpetaAnterior={PreviousFolder} carpetaNueva={NewFolder}",
+                context.RequestId,
+                reservation.Identity.IdAlmacen,
+                reservation.PreviousProxId,
+                reservation.NewProxId,
+                reservation.PreviousFolder,
+                reservation.NewFolder);
+
+            return reservation;
+        }
+    }
+}
