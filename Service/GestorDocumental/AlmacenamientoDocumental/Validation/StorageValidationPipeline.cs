@@ -1,0 +1,63 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Validation
+{
+    public sealed class StorageValidationPipeline : IStorageValidationPipeline
+    {
+        private readonly IReadOnlyList<IStorageValidator> _validators;
+        private readonly ILogger<StorageValidationPipeline> _logger;
+
+        public StorageValidationPipeline(
+            IEnumerable<IStorageValidator> validators,
+            ILogger<StorageValidationPipeline> logger)
+        {
+            _validators = validators.OrderBy(v => v.Order).ToList();
+            _logger = logger;
+        }
+
+        public async Task<StorageValidationResult> ValidateAsync(StorageContext context)
+        {
+            var sw = Stopwatch.StartNew();
+            var errors = new List<StorageError>();
+
+            _logger.LogInformation(
+                "Inicio ValidationPipeline requestId={RequestId} usuarioId={UsuarioId} alias={Alias} nombreGabinete={NombreGabinete} tipoAlmacenamiento={TipoAlmacenamiento} cantidadDocumentos={CantidadDocumentos}",
+                context?.RequestId,
+                context?.UsuarioId,
+                context?.DefaultDbAlias,
+                context?.NombreGabinete,
+                context?.Command?.TipoAlmacenamiento,
+                context?.Command?.Documentos?.Count ?? 0);
+
+            if (context == null)
+            {
+                errors.Add(new StorageError { Code = "CTX_REQUIRED", Message = "StorageContext requerido" });
+                return new StorageValidationResult { IsValid = false, Errors = errors };
+            }
+
+            foreach (var validator in _validators)
+            {
+                await validator.ValidateAsync(context, errors);
+            }
+
+            sw.Stop();
+            _logger.LogInformation(
+                "Fin ValidationPipeline requestId={RequestId} cantidadErrores={CantidadErrores} fase=Validation duracionMs={DuracionMs}",
+                context.RequestId,
+                errors.Count,
+                sw.ElapsedMilliseconds);
+
+            return new StorageValidationResult
+            {
+                IsValid = errors.Count == 0,
+                Errors = errors
+            };
+        }
+    }
+}
