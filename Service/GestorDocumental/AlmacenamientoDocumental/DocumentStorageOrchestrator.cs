@@ -2,8 +2,8 @@
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
-using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Validation;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
@@ -11,13 +11,16 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
     public sealed class DocumentStorageOrchestrator : IDocumentStorageOrchestrator
     {
         private readonly IStorageValidationPipeline _validationPipeline;
+        private readonly IStorageTransactionCoordinator _transactionCoordinator;
         private readonly ILogger<DocumentStorageOrchestrator> _logger;
 
         public DocumentStorageOrchestrator(
             IStorageValidationPipeline validationPipeline,
+            IStorageTransactionCoordinator transactionCoordinator,
             ILogger<DocumentStorageOrchestrator> logger)
         {
             _validationPipeline = validationPipeline;
+            _transactionCoordinator = transactionCoordinator;
             _logger = logger;
         }
 
@@ -41,16 +44,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 throw new StorageValidationException(validation.Errors);
             }
 
-            // Pipeline futuro: transaccion, filesystem, xml y compensaciones.
-            await Task.CompletedTask;
+            var txResult = await _transactionCoordinator.ExecuteAsync(context);
 
             return new AlmacenarDocumentoResult
             {
-                IdAlmacen = 0,
-                IdRegistroProduccionDocumental = null,
+                IdAlmacen = txResult.IdentityReservation.Identity.IdAlmacen,
+                IdRegistroProduccionDocumental = txResult.IdRegistroProduccionDocumental,
                 NombreArchivoFinal = string.Empty,
                 RequestId = context.RequestId,
-                Estado = StorageDocumentState.Pending
+                Estado = txResult.Estado
             };
         }
     }

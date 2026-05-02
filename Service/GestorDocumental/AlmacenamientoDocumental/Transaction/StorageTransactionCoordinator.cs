@@ -1,0 +1,246 @@
+using System;
+using System.Data;
+using System.Diagnostics;
+using System.Linq;
+using Microsoft.Extensions.Logging;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Repository.DataAccess;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Disk;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
+{
+    public sealed class StorageTransactionCoordinator : IStorageTransactionCoordinator
+    {
+        private readonly IDbConnectionFactory _dbConnectionFactory;
+        private readonly IStorageIdentityAllocator _identityAllocator;
+        private readonly IStorageDiskQuotaRepository _storageDiskQuotaRepository;
+        private readonly IWorkflowStorageLogRepository? _workflowStorageLogRepository;
+        private readonly ILogger<StorageTransactionCoordinator> _logger;
+
+        public StorageTransactionCoordinator(
+            IDbConnectionFactory dbConnectionFactory,
+            IStorageIdentityAllocator identityAllocator,
+            IStorageDiskQuotaRepository storageDiskQuotaRepository,
+            ILogger<StorageTransactionCoordinator> logger,
+            IWorkflowStorageLogRepository? workflowStorageLogRepository = null)
+        {
+            _dbConnectionFactory = dbConnectionFactory;
+            _identityAllocator = identityAllocator;
+            _storageDiskQuotaRepository = storageDiskQuotaRepository;
+            _logger = logger;
+            _workflowStorageLogRepository = workflowStorageLogRepository;
+        }
+
+        public async Task<StorageTransactionResult> ExecuteAsync(StorageContext context)
+        {
+            if (context == null)
+            {
+                throw new ArgumentNullException(nameof(context));
+            }
+
+            if (context.Command == null)
+            {
+                throw new StorageTransactionException("No existe comando de almacenamiento en el contexto");
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            IDbConnection? connection = null;
+            IDbTransaction? transaction = null;
+
+            StorageIdentityReservationResult? reservation = null;
+            var diskUsageUpdated = false;
+            var workflowLogInserted = false;
+
+            try
+            {
+                connection = await _dbConnectionFactory.GetOpenConnectionAsync(context.DefaultDbAlias);
+                if (connection.State != ConnectionState.Open)
+                {
+                    throw new StorageTransactionException("No se pudo abrir la conexion para StorageTransactionCoordinator");
+                }
+
+                transaction = connection.BeginTransaction(IsolationLevel.Serializable);
+
+                _logger.LogInformation(
+                    "Inicio fase transaccional requestId={RequestId} alias={Alias} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
+                    context.RequestId,
+                    context.DefaultDbAlias,
+                    context.UsuarioId,
+                    context.NombreGabinete);
+
+                reservation = await _identityAllocator.ReserveAsync(context, connection, transaction);
+
+                var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
+                    context.NombreGabinete,
+                    reservation.Identity.Disco,
+                    connection,
+                    transaction);
+
+                if (diskStatus == null)
+                {
+                    throw new StorageTransactionException("No existe configuracion de disco_detalle para la reserva actual");
+                }
+
+                var numeroPaginasDocumento = ResolveNumeroPaginasDocumento(context);
+                var nuevoNumeroImagenes = checked(diskStatus.NumeroImagenes + numeroPaginasDocumento);
+
+                _logger.LogInformation(
+                    "disk quota update iniciado requestId={RequestId} disco={Disco} numeroImagenesActual={NumeroImagenesActual} numeroImagenesNuevo={NumeroImagenesNuevo} numPagCarpNuevo={NumPagCarpNuevo}",
+                    context.RequestId,
+                    reservation.Identity.Disco,
+                    diskStatus.NumeroImagenes,
+                    nuevoNumeroImagenes,
+                    reservation.NewFolderPages);
+
+                var rows = await _storageDiskQuotaRepository.UpdateDiskUsageAsync(
+                    new DiskQuotaUpdateModel
+                    {
+                        Disco = reservation.Identity.Disco,
+                        NombreGabinete = context.NombreGabinete,
+                        NuevoNumeroImagenes = nuevoNumeroImagenes,
+                        NuevoNumPagCarp = reservation.NewFolderPages
+                    },
+                    connection,
+                    transaction);
+
+                if (rows != 1)
+                {
+                    throw new StorageTransactionException("Conflicto de concurrencia al actualizar disco_detalle");
+                }
+
+                diskUsageUpdated = true;
+
+                _logger.LogInformation(
+                    "disk quota update OK requestId={RequestId} disco={Disco}",
+                    context.RequestId,
+                    reservation.Identity.Disco);
+
+                workflowLogInserted = await TryInsertWorkflowLogAsync(context, reservation, connection, transaction);
+
+                transaction.Commit();
+                stopwatch.Stop();
+
+                return new StorageTransactionResult
+                {
+                    IdentityReservation = reservation,
+                    IdRegistroProduccionDocumental = null,
+                    Success = true,
+                    Estado = StorageDocumentState.Reserved,
+                    RequestId = context.RequestId,
+                    FechaEjecucion = DateTime.UtcNow,
+                    DuracionMs = stopwatch.ElapsedMilliseconds,
+                    DiskUsageUpdated = diskUsageUpdated,
+                    WorkflowLogInserted = workflowLogInserted
+                };
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    transaction?.Rollback();
+                }
+                catch (Exception rollbackEx)
+                {
+                    _logger.LogWarning(
+                        rollbackEx,
+                        "Rollback fallo requestId={RequestId}",
+                        context.RequestId);
+                }
+
+                _logger.LogError(
+                    ex,
+                    "Error transaccional requestId={RequestId} diskUsageUpdated={DiskUsageUpdated} workflowLogInserted={WorkflowLogInserted}",
+                    context.RequestId,
+                    diskUsageUpdated,
+                    workflowLogInserted);
+
+                if (ex is StorageTransactionException)
+                {
+                    throw;
+                }
+
+                throw new StorageTransactionException("Error ejecutando StorageTransactionCoordinator", ex);
+            }
+            finally
+            {
+                transaction?.Dispose();
+                connection?.Dispose();
+            }
+        }
+
+        private async Task<bool> TryInsertWorkflowLogAsync(
+            StorageContext context,
+            StorageIdentityReservationResult reservation,
+            IDbConnection connection,
+            IDbTransaction transaction)
+        {
+            var workflow = context.Command?.Workflow;
+            if (workflow == null)
+            {
+                _logger.LogInformation("workflow log omitido/no aplica requestId={RequestId}", context.RequestId);
+                return false;
+            }
+
+            if (!workflow.IdTareaWorkflow.HasValue)
+            {
+                _logger.LogWarning(
+                    "workflow informado incompleto requestId={RequestId} motivo=IdTareaWorkflowNull",
+                    context.RequestId);
+                return false;
+            }
+
+            if (workflow.IdTareaWorkflow.Value <= 0)
+            {
+                _logger.LogInformation(
+                    "workflow log omitido/no aplica requestId={RequestId} idTareaWorkflow={IdTareaWorkflow}",
+                    context.RequestId,
+                    workflow.IdTareaWorkflow.Value);
+                return false;
+            }
+
+            if (_workflowStorageLogRepository == null)
+            {
+                _logger.LogWarning(
+                    "workflow informado pero repository no configurado requestId={RequestId} idTareaWorkflow={IdTareaWorkflow}",
+                    context.RequestId,
+                    workflow.IdTareaWorkflow.Value);
+                return false;
+            }
+
+            await _workflowStorageLogRepository.InsertAsync(context, reservation, connection, transaction);
+
+            _logger.LogInformation(
+                "workflow log insertado requestId={RequestId} idTareaWorkflow={IdTareaWorkflow} idAlmacen={IdAlmacen}",
+                context.RequestId,
+                workflow.IdTareaWorkflow.Value,
+                reservation.Identity.IdAlmacen);
+
+            return true;
+        }
+
+        private static int ResolveNumeroPaginasDocumento(StorageContext context)
+        {
+            var command = context.Command;
+            if (command == null)
+            {
+                throw new StorageTransactionException("No existe comando para calcular numero de paginas");
+            }
+
+            if (command.NumeroPaginasDeclaradas > 0)
+            {
+                return command.NumeroPaginasDeclaradas;
+            }
+
+            var paginas = command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            if (paginas <= 0)
+            {
+                throw new StorageTransactionException("No se puede actualizar disco_detalle sin numero de paginas valido");
+            }
+
+            return paginas;
+        }
+    }
+}
