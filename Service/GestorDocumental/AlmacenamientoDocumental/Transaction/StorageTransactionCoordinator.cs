@@ -12,9 +12,11 @@ using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Exp
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.UnidadConservacion;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Workflow;
 using MiApp.Repository.Repositorio.DataAccess;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workflow;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
 {
@@ -30,7 +32,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         private readonly IIndiceElectronicoCalculator _indiceElectronicoCalculator;
         private readonly IIndiceElectronicoBuilder _indiceElectronicoBuilder;
         private readonly IStorageDiskQuotaRepository _storageDiskQuotaRepository;
-        private readonly IWorkflowStorageLogRepository? _workflowStorageLogRepository;
+        private readonly IWorkflowStorageLogRepository _workflowStorageLogRepository;
+        private readonly IWorkflowStorageLogBuilder _workflowStorageLogBuilder;
         private readonly ILogger<StorageTransactionCoordinator> _logger;
 
         public StorageTransactionCoordinator(
@@ -43,9 +46,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IIndiceElectronicoRepository indiceElectronicoRepository,
             IIndiceElectronicoCalculator indiceElectronicoCalculator,
             IIndiceElectronicoBuilder indiceElectronicoBuilder,
+            IWorkflowStorageLogRepository workflowStorageLogRepository,
+            IWorkflowStorageLogBuilder workflowStorageLogBuilder,
             IStorageDiskQuotaRepository storageDiskQuotaRepository,
-            ILogger<StorageTransactionCoordinator> logger,
-            IWorkflowStorageLogRepository? workflowStorageLogRepository = null)
+            ILogger<StorageTransactionCoordinator> logger)
         {
             _dbConnectionFactory = dbConnectionFactory;
             _identityAllocator = identityAllocator;
@@ -56,9 +60,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _indiceElectronicoRepository = indiceElectronicoRepository;
             _indiceElectronicoCalculator = indiceElectronicoCalculator;
             _indiceElectronicoBuilder = indiceElectronicoBuilder;
+            _workflowStorageLogRepository = workflowStorageLogRepository;
+            _workflowStorageLogBuilder = workflowStorageLogBuilder;
             _storageDiskQuotaRepository = storageDiskQuotaRepository;
             _logger = logger;
-            _workflowStorageLogRepository = workflowStorageLogRepository;
         }
 
         public async Task<StorageTransactionResult> ExecuteAsync(StorageContext context)
@@ -154,7 +159,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.RequestId,
                     reservation.Identity.Disco);
 
-                workflowLogInserted = await TryInsertWorkflowLogAsync(context, reservation, connection, transaction);
+                workflowLogInserted = await TryInsertWorkflowLogAsync(context, reservation, inventarioId, connection, transaction);
 
                 transaction.Commit();
                 stopwatch.Stop();
@@ -210,6 +215,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         private async Task<bool> TryInsertWorkflowLogAsync(
             StorageContext context,
             StorageIdentityReservationResult reservation,
+            long? inventarioId,
             IDbConnection connection,
             IDbTransaction transaction)
         {
@@ -237,16 +243,22 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return false;
             }
 
-            if (_workflowStorageLogRepository == null)
+            var transactionResult = new StorageTransactionResult
             {
-                _logger.LogWarning(
-                    "workflow informado pero repository no configurado requestId={RequestId} idTareaWorkflow={IdTareaWorkflow}",
-                    context.RequestId,
-                    workflow.IdTareaWorkflow.Value);
-                return false;
-            }
+                IdAlmacen = reservation.Identity.IdAlmacen,
+                IdentityReservation = reservation,
+                IdRegistroProduccionDocumental = inventarioId,
+                Success = true,
+                Estado = StorageDocumentState.Reserved,
+                RequestId = context.RequestId,
+                FechaEjecucion = DateTime.UtcNow,
+                DuracionMs = 0,
+                DiskUsageUpdated = false,
+                WorkflowLogInserted = false
+            };
 
-            await _workflowStorageLogRepository.InsertAsync(context, reservation, connection, transaction);
+            var model = _workflowStorageLogBuilder.Build(context, transactionResult);
+            await _workflowStorageLogRepository.InsertAsync(model, connection, transaction);
 
             _logger.LogInformation(
                 "workflow log insertado requestId={RequestId} idTareaWorkflow={IdTareaWorkflow} idAlmacen={IdAlmacen}",
