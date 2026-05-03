@@ -1,0 +1,108 @@
+using System.IO;
+using System.Xml;
+using Microsoft.Extensions.Logging;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical
+{
+    public sealed class StorageXmlWriter : IStorageXmlWriter
+    {
+        private readonly ILogger<StorageXmlWriter> _logger;
+
+        public StorageXmlWriter(ILogger<StorageXmlWriter> logger)
+        {
+            _logger = logger;
+        }
+
+        public async Task<string> WriteAsync(
+            StorageFilePlanModel plan,
+            StorageXmlModel xmlModel,
+            StorageCompensationPlan compensationPlan,
+            string requestId)
+        {
+            if (plan == null)
+            {
+                throw new StoragePhysicalException("StorageFilePlanModel requerido");
+            }
+
+            if (xmlModel == null)
+            {
+                throw new StoragePhysicalException("StorageXmlModel requerido");
+            }
+
+            var xmlName = $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}.xml";
+            var xmlPath = Path.Combine(plan.RutaFinal, xmlName);
+            var tempXmlPath = xmlPath + ".tmp";
+
+            if (File.Exists(xmlPath))
+            {
+                throw new StoragePhysicalException($"XML destino ya existe: {xmlName}");
+            }
+
+            var settings = new XmlWriterSettings
+            {
+                Async = true,
+                Indent = true,
+                OmitXmlDeclaration = false,
+                NewLineHandling = NewLineHandling.Entitize
+            };
+
+            await using (var stream = new FileStream(tempXmlPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var xmlWriter = XmlWriter.Create(stream, settings))
+            {
+                await xmlWriter.WriteStartDocumentAsync();
+                await xmlWriter.WriteStartElementAsync(null, "StorageDocumento", null);
+                await xmlWriter.WriteElementStringAsync(null, "IdAlmacen", null, xmlModel.IdAlmacen.ToString());
+                await xmlWriter.WriteElementStringAsync(null, "Disco", null, xmlModel.Disco.ToString());
+                await xmlWriter.WriteElementStringAsync(null, "Carpeta", null, xmlModel.Carpeta.ToString());
+                await xmlWriter.WriteElementStringAsync(null, "Paginas", null, xmlModel.Paginas.ToString());
+                await xmlWriter.WriteElementStringAsync(null, "Usuario", null, xmlModel.Usuario);
+
+                await xmlWriter.WriteStartElementAsync(null, "Metadata", null);
+                foreach (var pair in xmlModel.Metadata)
+                {
+                    var key = SanitizeXmlName(pair.Key);
+                    await xmlWriter.WriteElementStringAsync(null, key, null, pair.Value ?? string.Empty);
+                }
+                await xmlWriter.WriteEndElementAsync();
+
+                await xmlWriter.WriteEndElementAsync();
+                await xmlWriter.WriteEndDocumentAsync();
+                await xmlWriter.FlushAsync();
+            }
+
+            File.Move(tempXmlPath, xmlPath, overwrite: false);
+            compensationPlan.XmlTemporales.Add(tempXmlPath);
+            compensationPlan.XmlFinales.Add(xmlPath);
+
+            _logger.LogInformation(
+                "xml generado requestId={RequestId} xml={XmlFile}",
+                requestId,
+                Path.GetFileName(xmlPath));
+
+            return xmlPath;
+        }
+
+        private static string SanitizeXmlName(string? key)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return "Campo";
+            }
+
+            var cleaned = new string(key.Trim().Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray());
+            if (string.IsNullOrWhiteSpace(cleaned))
+            {
+                return "Campo";
+            }
+
+            if (!char.IsLetter(cleaned[0]) && cleaned[0] != '_')
+            {
+                return $"F_{cleaned}";
+            }
+
+            return cleaned;
+        }
+    }
+}

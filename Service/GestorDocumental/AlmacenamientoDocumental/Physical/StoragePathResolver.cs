@@ -1,0 +1,90 @@
+using System.IO;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical
+{
+    public sealed class StoragePathResolver : IStoragePathResolver
+    {
+        private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
+
+        public string GetStorageRoot(string nombreGabinete)
+        {
+            ValidateSafeSegment(nombreGabinete, "nombreGabinete");
+            return Path.Combine(Path.GetTempPath(), "docuarchi", "storage-engine", nombreGabinete.Trim());
+        }
+
+        public string GetFinalFolder(string nombreGabinete, int disco, int carpeta)
+        {
+            if (disco <= 0 || carpeta <= 0)
+            {
+                throw new StoragePhysicalException("Disco/Carpeta inválidos para ruta final");
+            }
+
+            var storageRoot = GetStorageRoot(nombreGabinete);
+            var fullPath = Path.GetFullPath(Path.Combine(storageRoot, $"d{disco}", $"c{carpeta}"));
+            EnsureUnderRoot(fullPath, storageRoot);
+            return fullPath;
+        }
+
+        public string GetTemporaryFilePath(string rutaTemporalId, string archivoTemporalId)
+        {
+            ValidateSafeSegment(rutaTemporalId, "rutaTemporalId");
+            ValidateSafeFileId(archivoTemporalId, "archivoTemporalId");
+
+            var tempRoot = Path.Combine(Path.GetTempPath(), "docuarchi", "storage-temp");
+            var path = Path.GetFullPath(Path.Combine(tempRoot, rutaTemporalId.Trim(), archivoTemporalId.Trim()));
+            EnsureUnderRoot(path, tempRoot);
+            return path;
+        }
+
+        private static void ValidateSafeSegment(string value, string fieldName)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                throw new StoragePhysicalException($"{fieldName} requerido");
+            }
+
+            foreach (var c in value.Trim())
+            {
+                if (!(char.IsLetterOrDigit(c) || c == '-' || c == '_'))
+                {
+                    throw new StoragePhysicalException($"{fieldName} inválido");
+                }
+            }
+        }
+
+        private static void ValidateSafeFileId(string value, string fieldName)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                throw new StoragePhysicalException($"{fieldName} requerido");
+            }
+
+            var trimmed = value.Trim();
+            if (trimmed.Contains("..", StringComparison.Ordinal)
+                || trimmed.Contains('\\')
+                || trimmed.Contains('/'))
+            {
+                throw new StoragePhysicalException($"{fieldName} inválido");
+            }
+
+            foreach (var c in trimmed)
+            {
+                if (InvalidNameChars.Contains(c))
+                {
+                    throw new StoragePhysicalException($"{fieldName} inválido");
+                }
+            }
+        }
+
+        private static void EnsureUnderRoot(string fullPath, string rootPath)
+        {
+            var normalizedRoot = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            if (!fullPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new StoragePhysicalException("Path traversal detectado");
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Validation;
 
@@ -12,15 +13,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
     {
         private readonly IStorageValidationPipeline _validationPipeline;
         private readonly IStorageTransactionCoordinator _transactionCoordinator;
+        private readonly IStoragePhysicalPhaseExecutor _physicalPhaseExecutor;
         private readonly ILogger<DocumentStorageOrchestrator> _logger;
 
         public DocumentStorageOrchestrator(
             IStorageValidationPipeline validationPipeline,
             IStorageTransactionCoordinator transactionCoordinator,
+            IStoragePhysicalPhaseExecutor physicalPhaseExecutor,
             ILogger<DocumentStorageOrchestrator> logger)
         {
             _validationPipeline = validationPipeline;
             _transactionCoordinator = transactionCoordinator;
+            _physicalPhaseExecutor = physicalPhaseExecutor;
             _logger = logger;
         }
 
@@ -45,14 +49,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
 
             var txResult = await _transactionCoordinator.ExecuteAsync(context);
+            var physicalResult = await _physicalPhaseExecutor.ExecuteAsync(context, txResult);
 
             return new AlmacenarDocumentoResult
             {
                 IdAlmacen = txResult.IdentityReservation.Identity.IdAlmacen,
                 IdRegistroProduccionDocumental = txResult.IdRegistroProduccionDocumental,
-                NombreArchivoFinal = string.Empty,
+                NombreArchivoFinal = physicalResult.NombreArchivoFinal,
                 RequestId = context.RequestId,
-                Estado = txResult.Estado
+                Estado = physicalResult.Estado
             };
         }
     }
