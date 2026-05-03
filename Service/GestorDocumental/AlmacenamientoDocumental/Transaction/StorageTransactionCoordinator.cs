@@ -8,8 +8,12 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Disk;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Gabinete;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Expediente;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.UnidadConservacion;
 using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
@@ -20,6 +24,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         private readonly IStorageIdentityAllocator _identityAllocator;
         private readonly IGabineteStorageRepository _gabineteStorageRepository;
         private readonly IInventarioDocumentalRepository _inventarioDocumentalRepository;
+        private readonly IExpedienteRepository _expedienteRepository;
+        private readonly IUnidadConservacionRepository _unidadConservacionRepository;
+        private readonly IIndiceElectronicoRepository _indiceElectronicoRepository;
+        private readonly IIndiceElectronicoCalculator _indiceElectronicoCalculator;
+        private readonly IIndiceElectronicoBuilder _indiceElectronicoBuilder;
         private readonly IStorageDiskQuotaRepository _storageDiskQuotaRepository;
         private readonly IWorkflowStorageLogRepository? _workflowStorageLogRepository;
         private readonly ILogger<StorageTransactionCoordinator> _logger;
@@ -29,6 +38,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IStorageIdentityAllocator identityAllocator,
             IGabineteStorageRepository gabineteStorageRepository,
             IInventarioDocumentalRepository inventarioDocumentalRepository,
+            IExpedienteRepository expedienteRepository,
+            IUnidadConservacionRepository unidadConservacionRepository,
+            IIndiceElectronicoRepository indiceElectronicoRepository,
+            IIndiceElectronicoCalculator indiceElectronicoCalculator,
+            IIndiceElectronicoBuilder indiceElectronicoBuilder,
             IStorageDiskQuotaRepository storageDiskQuotaRepository,
             ILogger<StorageTransactionCoordinator> logger,
             IWorkflowStorageLogRepository? workflowStorageLogRepository = null)
@@ -37,6 +51,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _identityAllocator = identityAllocator;
             _gabineteStorageRepository = gabineteStorageRepository;
             _inventarioDocumentalRepository = inventarioDocumentalRepository;
+            _expedienteRepository = expedienteRepository;
+            _unidadConservacionRepository = unidadConservacionRepository;
+            _indiceElectronicoRepository = indiceElectronicoRepository;
+            _indiceElectronicoCalculator = indiceElectronicoCalculator;
+            _indiceElectronicoBuilder = indiceElectronicoBuilder;
             _storageDiskQuotaRepository = storageDiskQuotaRepository;
             _logger = logger;
             _workflowStorageLogRepository = workflowStorageLogRepository;
@@ -87,6 +106,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
                 var inventarioModel = BuildInventarioInsertModel(context, reservation);
                 inventarioId = await _inventarioDocumentalRepository.InsertAsync(inventarioModel, connection, transaction);
+
+                await ExecuteExpedienteIndicePhaseAsync(context, inventarioId.Value, connection, transaction);
 
                 var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
                     context.NombreGabinete,
@@ -321,6 +342,90 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 Formato = formato,
                 Tamano = string.Empty
             };
+        }
+
+        private async Task ExecuteExpedienteIndicePhaseAsync(
+            StorageContext context,
+            long idRegistroProduccionDocumental,
+            IDbConnection connection,
+            IDbTransaction transaction)
+        {
+            var expedienteRequest = context.Command?.Expediente;
+            if (expedienteRequest?.IdExpediente == null || expedienteRequest?.IdUnidadConservacion == null)
+            {
+                _logger.LogInformation(
+                    "fase expediente/indice omitida requestId={RequestId} motivo=ids_no_informados",
+                    context.RequestId);
+                return;
+            }
+
+            var idExpediente = expedienteRequest.IdExpediente.Value;
+            var idUnidad = expedienteRequest.IdUnidadConservacion.Value;
+
+            var expediente = await _expedienteRepository.LockExpedienteAsync(idExpediente, connection, transaction);
+            if (expediente == null)
+            {
+                throw new StorageTransactionException($"Expediente no encontrado: {idExpediente}");
+            }
+
+            if (expediente.EstadoExpediente != 1)
+            {
+                throw new StorageTransactionException($"Expediente inactivo/cerrado: {idExpediente}");
+            }
+
+            if (expediente.EstadoExpedienteElectronico != 1)
+            {
+                throw new StorageTransactionException($"Expediente electrónico inactivo: {idExpediente}");
+            }
+
+            if (expediente.IdUnidadConservacion.HasValue && expediente.IdUnidadConservacion.Value != idUnidad)
+            {
+                throw new StorageTransactionException(
+                    $"Unidad de conservación no corresponde al expediente. expediente={idExpediente} unidadEsperada={expediente.IdUnidadConservacion.Value} unidadRecibida={idUnidad}");
+            }
+
+            var unidad = await _unidadConservacionRepository.LockAsync(idUnidad, connection, transaction);
+            if (unidad == null)
+            {
+                throw new StorageTransactionException($"Unidad de conservación no encontrada: {idUnidad}");
+            }
+
+            if (unidad.EstadoUnidadConservacion != 1)
+            {
+                throw new StorageTransactionException($"Unidad de conservación inactiva/cerrada: {idUnidad}");
+            }
+
+            var numeroFolios = ResolveNumeroPaginasDocumento(context);
+            var calculation = _indiceElectronicoCalculator.Calculate(expediente, numeroFolios);
+
+            _logger.LogInformation(
+                "indice calculado requestId={RequestId} idExpediente={IdExpediente} idUnidad={IdUnidad} nuevoOrden={NuevoOrden} paginaInicial={PaginaInicial} paginaFinal={PaginaFinal}",
+                context.RequestId,
+                expediente.IdExpediente,
+                unidad.IdUnidadConservacion,
+                calculation.NuevoOrden,
+                calculation.PaginaInicial,
+                calculation.PaginaFinal);
+
+            var rowsExpediente = await _expedienteRepository.UpdateIndiceAsync(expediente, calculation, connection, transaction);
+            if (rowsExpediente != 1)
+            {
+                throw new StorageTransactionException("Conflicto de concurrencia al actualizar expediente_archivo");
+            }
+
+            var rowsUnidad = await _unidadConservacionRepository.UpdateFoliosAsync(unidad, calculation, connection, transaction);
+            if (rowsUnidad != 1)
+            {
+                throw new StorageTransactionException("Conflicto de concurrencia al actualizar unidad_conservacion");
+            }
+
+            var indiceInsertModel = _indiceElectronicoBuilder.Build(
+                context,
+                idRegistroProduccionDocumental,
+                expediente,
+                calculation);
+
+            await _indiceElectronicoRepository.InsertAsync(indiceInsertModel, connection, transaction);
         }
     }
 }
