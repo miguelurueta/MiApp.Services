@@ -40,7 +40,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             {
                 _logger.LogInformation("inicio fase fisica requestId={RequestId}", context.RequestId);
 
-                var filePlan = _storagePlanBuilder.BuildFilePlan(context, transactionResult);
+                var filePlan = await _storagePlanBuilder.BuildFilePlanAsync(context, transactionResult);
                 var primaryFile = await _storageFileWriter.CopyAsync(filePlan, compensationPlan, context.RequestId);
 
                 var xmlModel = _storageXmlBuilder.BuildXmlModel(context, transactionResult);
