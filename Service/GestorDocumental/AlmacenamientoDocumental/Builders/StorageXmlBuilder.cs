@@ -33,9 +33,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
                 ["Radicado"] = context.Command?.Inventario?.Radicado
             };
 
-            if (context.Command?.CamposIndexacion != null)
+            var camposIndexacion = context.EffectiveCamposIndexacion.Count > 0
+                ? context.EffectiveCamposIndexacion
+                : context.Command?.CamposIndexacion;
+
+            if (camposIndexacion != null)
             {
-                foreach (var campo in context.Command.CamposIndexacion)
+                foreach (var campo in camposIndexacion)
                 {
                     var key = $"Campo_{campo.NombreCampo?.Trim()}";
                     if (string.IsNullOrWhiteSpace(key) || metadata.ContainsKey(key))

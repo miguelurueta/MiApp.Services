@@ -41,7 +41,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 
                 context.GabineteFieldsMetadata = metadataResult.Campos;
 
-                var camposEntrada = (context.Command.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>())
+                var camposEntrada = (context.EffectiveCamposIndexacion.Count > 0
+                        ? context.EffectiveCamposIndexacion
+                        : context.Command.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>())
                     .ToList();
 
                 _requiredFieldsValidator.Validate(

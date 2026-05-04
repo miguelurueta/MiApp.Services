@@ -305,7 +305,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
 
             var camposDinamicos = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var campo in command.CamposIndexacion)
+            var camposIndexacion = context.EffectiveCamposIndexacion.Count > 0
+                ? context.EffectiveCamposIndexacion
+                : command.CamposIndexacion;
+
+            foreach (var campo in camposIndexacion)
             {
                 if (camposDinamicos.ContainsKey(campo.NombreCampo))
                 {
