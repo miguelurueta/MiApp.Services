@@ -11,14 +11,20 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 {
     public sealed class PreindexValidator : BaseStorageValidator
     {
+        private readonly IStoragePreindexResolver _preindexResolver;
         private readonly IStoragePreindexReader _preindexReader;
+        private readonly IStoragePreindexIntegrator _preindexIntegrator;
         private readonly ILogger<PreindexValidator> _logger;
 
         public PreindexValidator(
+            IStoragePreindexResolver preindexResolver,
             IStoragePreindexReader preindexReader,
+            IStoragePreindexIntegrator preindexIntegrator,
             ILogger<PreindexValidator> logger)
         {
+            _preindexResolver = preindexResolver;
             _preindexReader = preindexReader;
+            _preindexIntegrator = preindexIntegrator;
             _logger = logger;
         }
 
@@ -38,7 +44,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 
             try
             {
-                var result = await _preindexReader.ReadAsync(context);
+                var resolved = _preindexResolver.Resolve(context);
+                if (!resolved.Found)
+                {
+                    _logger.LogWarning("Preindex no encontrado requestId={RequestId}", context.RequestId);
+                    AddError(errors, "PREINDEX_NOT_FOUND", "Documento sin preindexacion");
+                    return;
+                }
+
+                var result = await _preindexReader.ReadAsync(resolved);
                 if (!result.Found)
                 {
                     _logger.LogWarning("Preindex no encontrado requestId={RequestId}", context.RequestId);
@@ -47,10 +61,19 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 }
 
                 context.PreindexValues = result.Values;
+                _preindexIntegrator.Integrate(context, result);
             }
             catch (InvalidOperationException ex) when (ex.Message == "PREINDEX_PATH_INVALID")
             {
                 AddError(errors, "PREINDEX_PATH_INVALID", "Ruta temporal invalida");
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "PREINDEX_FIELDS_EMPTY")
+            {
+                AddError(errors, "PREINDEX_FIELDS_EMPTY", "No hay campos de indexacion para integrar preindex");
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "PREINDEX_FIELDS_MISMATCH")
+            {
+                AddError(errors, "PREINDEX_FIELDS_MISMATCH", "Cantidad de valores preindex no coincide con campos de indexacion");
             }
             catch (FormatException)
             {

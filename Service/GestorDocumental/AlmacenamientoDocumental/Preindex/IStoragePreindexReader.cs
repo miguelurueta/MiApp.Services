@@ -5,6 +5,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
 {
     public interface IStoragePreindexReader
     {
-        Task<StoragePreindexResult> ReadAsync(StorageContext context);
+        Task<StoragePreindexResult> ReadAsync(StoragePreindexFile file);
     }
 }
