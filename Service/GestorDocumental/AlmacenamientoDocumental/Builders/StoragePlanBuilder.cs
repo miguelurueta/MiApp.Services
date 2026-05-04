@@ -1,6 +1,7 @@
 using System.IO;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Builders
@@ -8,13 +9,20 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
     public sealed class StoragePlanBuilder : IStoragePlanBuilder
     {
         private readonly IStoragePathResolver _pathResolver;
+        private readonly IStorageExtensionResolver _extensionResolver;
+        private readonly IStorageNamingService _namingService;
 
-        public StoragePlanBuilder(IStoragePathResolver pathResolver)
+        public StoragePlanBuilder(
+            IStoragePathResolver pathResolver,
+            IStorageExtensionResolver extensionResolver,
+            IStorageNamingService namingService)
         {
             _pathResolver = pathResolver;
+            _extensionResolver = extensionResolver;
+            _namingService = namingService;
         }
 
-        public StorageFilePlanModel BuildFilePlan(StorageContext context, StorageTransactionResult transactionResult)
+        public async Task<StorageFilePlanModel> BuildFilePlanAsync(StorageContext context, StorageTransactionResult transactionResult)
         {
             if (context == null)
             {
@@ -38,6 +46,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
                 throw new StoragePhysicalException("No hay documentos para plan físico");
             }
 
+            var tipoDocumento = command.Trd?.IdTipoDocumento ?? 0;
+            if (tipoDocumento <= 0)
+            {
+                throw new StoragePhysicalException("IdTipoDocumento requerido para naming legacy");
+            }
+
+            var extension = await _extensionResolver.ResolveAsync(tipoDocumento, context.DefaultDbAlias);
+            var naming = _namingService.Generate(identity.IdAlmacen, extension);
+
             var storageRoot = _pathResolver.GetStorageRoot(context.NombreGabinete);
             var rutaFinal = _pathResolver.GetFinalFolder(
                 context.NombreGabinete,
@@ -52,20 +69,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
             {
                 StorageRoot = storageRoot,
                 RutaFinal = rutaFinal,
-                NombreArchivoPrincipal = BuildMainFileName(command.NombreDocumento, identity.IdAlmacen),
+                NombreArchivoPrincipal = naming.NombreArchivoPrincipal,
+                NombreXml = naming.NombreXml,
+                SegundoNombreDocumental = naming.SegundoNombre,
                 ArchivosOrigen = archivosOrigen
             };
-        }
-
-        private static string BuildMainFileName(string nombreDocumento, long idAlmacen)
-        {
-            var extension = Path.GetExtension(nombreDocumento);
-            if (string.IsNullOrWhiteSpace(extension))
-            {
-                extension = ".bin";
-            }
-
-            return $"alm_{idAlmacen}{extension.ToLowerInvariant()}";
         }
     }
 }
