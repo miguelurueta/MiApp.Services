@@ -4,6 +4,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
 {
     public interface IStoragePlanBuilder
     {
-        StorageFilePlanModel BuildFilePlan(StorageContext context, StorageTransactionResult transactionResult);
+        Task<StorageFilePlanModel> BuildFilePlanAsync(StorageContext context, StorageTransactionResult transactionResult);
     }
 }

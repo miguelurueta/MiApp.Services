@@ -31,7 +31,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                 throw new StoragePhysicalException("StorageXmlModel requerido");
             }
 
-            var xmlName = $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}.xml";
+            var xmlName = string.IsNullOrWhiteSpace(plan.NombreXml)
+                ? $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}.xml"
+                : plan.NombreXml;
             var xmlPath = Path.Combine(plan.RutaFinal, xmlName);
             var tempXmlPath = xmlPath + ".tmp";
 
