@@ -6,6 +6,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
 {
     public interface IStorageGabineteMetadataProvider
     {
-        Task<IReadOnlyList<GabineteFieldMetadata>> GetFieldsAsync(string nombreGabinete, string defaultDbAlias);
+        Task<GabineteMetadataResult> GetMetadataAsync(string nombreGabinete, string defaultDbAlias);
     }
 }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -11,13 +11,16 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
     public sealed class GabineteRequiredFieldsValidator : BaseStorageValidator
     {
         private readonly IStorageGabineteMetadataProvider _metadataProvider;
+        private readonly IStorageRequiredFieldsValidator _requiredFieldsValidator;
         private readonly ILogger<GabineteRequiredFieldsValidator> _logger;
 
         public GabineteRequiredFieldsValidator(
             IStorageGabineteMetadataProvider metadataProvider,
+            IStorageRequiredFieldsValidator requiredFieldsValidator,
             ILogger<GabineteRequiredFieldsValidator> logger)
         {
             _metadataProvider = metadataProvider;
+            _requiredFieldsValidator = requiredFieldsValidator;
             _logger = logger;
         }
 
@@ -32,65 +35,56 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 
             try
             {
-                var metadata = await _metadataProvider.GetFieldsAsync(context.NombreGabinete, context.DefaultDbAlias);
-                context.GabineteFieldsMetadata = metadata;
+                var metadataResult = await _metadataProvider.GetMetadataAsync(
+                    context.Command.NombreGabinete,
+                    context.DefaultDbAlias);
 
-                if (metadata == null || metadata.Count == 0)
-                {
-                    AddError(errors, "GAB_FIELDS_NOT_FOUND", "No se encontro metadata de campos para el gabinete");
-                    return;
-                }
+                context.GabineteFieldsMetadata = metadataResult.Campos;
 
-                var requestFields = context.Command.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>();
+                var camposEntrada = (context.Command.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>())
+                    .ToList();
 
-                if (metadata.Count != requestFields.Count)
-                {
-                    _logger.LogWarning(
-                        "Mismatch metadata/datos requestId={RequestId} cantidadCamposRequest={CamposRequest} cantidadCamposMetadata={CamposMetadata}",
-                        context.RequestId,
-                        requestFields.Count,
-                        metadata.Count);
-                    AddError(errors, "GAB_FIELDS_MISMATCH", "Cantidad de campos no coincide con metadata del gabinete");
-                }
-
-                var metadataNames = metadata
-                    .Select(m => m.FieldName)
-                    .Where(n => !string.IsNullOrWhiteSpace(n))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-                foreach (var requestField in requestFields)
-                {
-                    if (!metadataNames.Contains(requestField.NombreCampo))
-                    {
-                        AddError(errors, "GAB_FIELD_UNKNOWN", $"Campo no reconocido: {requestField.NombreCampo}");
-                    }
-                }
-
-                if (!context.Command.EvaluarCamposObligatorios)
-                {
-                    return;
-                }
-
-                foreach (var requiredField in metadata.Where(m => m.IsRequired))
-                {
-                    var requestField = requestFields.FirstOrDefault(f =>
-                        string.Equals(f.NombreCampo, requiredField.FieldName, StringComparison.OrdinalIgnoreCase));
-
-                    if (requestField == null || string.IsNullOrWhiteSpace(requestField.Valor))
-                    {
-                        _logger.LogWarning(
-                            "Campo obligatorio faltante requestId={RequestId} campo={Campo}",
-                            context.RequestId,
-                            requiredField.FieldName);
-                        AddError(errors, "GAB_REQUIRED_EMPTY", $"Campo obligatorio vacio: {requiredField.FieldName}");
-                    }
-                }
+                _requiredFieldsValidator.Validate(
+                    metadataResult.Campos,
+                    camposEntrada,
+                    context.Command.EvaluarCamposObligatorios);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error consultando metadata gabinete requestId={RequestId}", context.RequestId);
-                AddError(errors, "GAB_FIELDS_NOT_FOUND", "Error consultando metadata de gabinete");
+                _logger.LogWarning(
+                    ex,
+                    "Validacion de metadata/campos fallida requestId={RequestId} nombreGabinete={NombreGabinete}",
+                    context.RequestId,
+                    context.Command.NombreGabinete);
+
+                AddError(errors, ResolveCode(ex.Message), ex.Message);
             }
+        }
+
+        private static string ResolveCode(string message)
+        {
+            if (message.Contains("No existe metadata", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("Metadata nula", StringComparison.OrdinalIgnoreCase))
+            {
+                return "GAB_FIELDS_NOT_FOUND";
+            }
+
+            if (message.Contains("Cantidad de campos", StringComparison.OrdinalIgnoreCase))
+            {
+                return "GAB_FIELDS_MISMATCH";
+            }
+
+            if (message.Contains("Desalineación campo", StringComparison.OrdinalIgnoreCase))
+            {
+                return "GAB_FIELD_UNKNOWN";
+            }
+
+            if (message.Contains("Campo obligatorio vacío", StringComparison.OrdinalIgnoreCase))
+            {
+                return "GAB_REQUIRED_EMPTY";
+            }
+
+            return "GABINETE_METADATA";
         }
     }
 }
