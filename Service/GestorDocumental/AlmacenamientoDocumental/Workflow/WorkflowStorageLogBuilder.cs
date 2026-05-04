@@ -79,13 +79,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workf
 
         private static string BuildCampos(StorageContext context)
         {
-            if (context.Command?.CamposIndexacion == null || context.Command.CamposIndexacion.Count == 0)
+            var camposIndexacion = context.EffectiveCamposIndexacion.Count > 0
+                ? context.EffectiveCamposIndexacion
+                : context.Command?.CamposIndexacion;
+
+            if (camposIndexacion == null || camposIndexacion.Count == 0)
             {
                 return string.Empty;
             }
 
             var builder = new StringBuilder();
-            foreach (var campo in context.Command.CamposIndexacion)
+            foreach (var campo in camposIndexacion)
             {
                 if (builder.Length > 0)
                 {

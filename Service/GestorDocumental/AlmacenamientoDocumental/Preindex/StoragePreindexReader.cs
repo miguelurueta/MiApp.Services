@@ -1,5 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -17,32 +16,21 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
             _logger = logger;
         }
 
-        public async Task<StoragePreindexResult> ReadAsync(StorageContext context)
+        public async Task<StoragePreindexResult> ReadAsync(StoragePreindexFile file)
         {
-            var fileId = context.ArchivosTemporales.FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(fileId))
+            if (file == null || !file.Found || string.IsNullOrWhiteSpace(file.SourceFile))
             {
                 return new StoragePreindexResult { Found = false };
             }
 
-            if (!IsSafeSegment(context.RutaTemporalId) || !IsSafeSegment(fileId))
-            {
-                throw new InvalidOperationException("PREINDEX_PATH_INVALID");
-            }
-
-            var basePath = Path.Combine(Path.GetTempPath(), "docuarchi", "storage-preindex", context.RutaTemporalId);
-            var txtPath = Path.Combine(basePath, fileId + ".txt");
-            var xmlsPath = Path.Combine(basePath, fileId + ".xmls");
-
-            var sourceFile = File.Exists(txtPath) ? txtPath : (File.Exists(xmlsPath) ? xmlsPath : null);
-            if (sourceFile == null)
+            if (!File.Exists(file.SourceFile))
             {
                 return new StoragePreindexResult { Found = false };
             }
 
             try
             {
-                var values = await File.ReadAllLinesAsync(sourceFile);
+                var values = await File.ReadAllLinesAsync(file.SourceFile);
                 var parsed = values
                     .Select(v => v?.Trim())
                     .Where(v => !string.IsNullOrWhiteSpace(v))
@@ -55,15 +43,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
                 }
 
                 _logger.LogInformation(
-                    "Preindex encontrado requestId={RequestId} sourceFile={SourceFile} valores={Valores}",
-                    context.RequestId,
-                    Path.GetFileName(sourceFile),
+                    "Preindex encontrado sourceFile={SourceFile} valores={Valores}",
+                    Path.GetFileName(file.SourceFile),
                     parsed.Count);
 
                 return new StoragePreindexResult
                 {
                     Found = true,
-                    SourceFile = sourceFile,
+                    SourceFile = file.SourceFile,
                     Values = parsed
                 };
             }
@@ -73,27 +60,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error leyendo preindex requestId={RequestId}", context.RequestId);
+                _logger.LogError(ex, "Error leyendo preindex sourceFile={SourceFile}", file.SourceFile);
                 throw new IOException("PREINDEX_READ_ERROR", ex);
             }
-        }
-
-        private static bool IsSafeSegment(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                return false;
-            }
-
-            foreach (var c in value)
-            {
-                if (!(char.IsLetterOrDigit(c) || c == '-' || c == '_'))
-                {
-                    return false;
-                }
-            }
-
-            return true;
         }
     }
 }
