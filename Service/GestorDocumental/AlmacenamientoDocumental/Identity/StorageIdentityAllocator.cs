@@ -54,11 +54,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 throw new ArgumentNullException(nameof(transaction));
             }
 
-            var paginasDocumento = context.Command?.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
-            if (paginasDocumento <= 0)
-            {
-                throw new StorageTransactionException("No se puede reservar identidad sin numero de paginas valido");
-            }
+            var paginasDocumento = ResolveNumeroPaginasDocumento(context);
 
             _logger.LogInformation(
                 "Inicio reserva identidad requestId={RequestId} alias={Alias} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
@@ -123,5 +119,23 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
 
             return reservation;
         }
+
+        private static int ResolveNumeroPaginasDocumento(StorageContext context)
+        {
+            if (context.PhysicalMetadata?.NumeroPaginas > 0)
+            {
+                return context.PhysicalMetadata.NumeroPaginas;
+            }
+
+            var paginasDocumento = context.Command?.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            if (paginasDocumento <= 0)
+            {
+                throw new StorageTransactionException("No se puede reservar identidad sin numero de paginas valido");
+            }
+
+            return paginasDocumento;
+        }
     }
 }
+
+

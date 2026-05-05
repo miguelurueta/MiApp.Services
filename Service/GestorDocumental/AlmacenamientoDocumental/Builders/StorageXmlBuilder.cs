@@ -1,4 +1,4 @@
-using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+﻿using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Builders
@@ -30,7 +30,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
                 ["RutaTemporalId"] = context.RutaTemporalId,
                 ["NombreDocumento"] = context.NombreDocumento,
                 ["IdRegistroProduccionDocumental"] = transactionResult.IdRegistroProduccionDocumental?.ToString(),
-                ["Radicado"] = context.Command?.Inventario?.Radicado
+                ["Radicado"] = context.Command?.Inventario?.Radicado,
+                ["Formato"] = context.PhysicalMetadata?.Formato,
+                ["Tamano"] = context.PhysicalMetadata?.TamanoLegacy,
+                ["NumeroPaginasDocumento"] = context.PhysicalMetadata?.NumeroPaginas.ToString()
             };
 
             var camposIndexacion = context.EffectiveCamposIndexacion.Count > 0

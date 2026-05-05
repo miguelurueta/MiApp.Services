@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
@@ -42,7 +42,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var nombreDocumento = string.IsNullOrWhiteSpace(context.NombreDocumento)
                 ? context.Command.NombreDocumento
                 : context.NombreDocumento;
-            var formato = context.Command.Documentos.FirstOrDefault()?.Extension?.Trim() ?? string.Empty;
+            var formato = context.PhysicalMetadata?.Formato ?? context.Command.Documentos.FirstOrDefault()?.Extension?.Trim() ?? string.Empty;
             var rutaDocumento = BuildRutaDocumento(context);
             var fechaUtc = DateTime.UtcNow;
             var hash = ComputeSha256(
@@ -69,7 +69,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 PaginaInicial = calculation.PaginaInicial,
                 PaginaFinal = calculation.PaginaFinal,
                 Formato = formato,
-                DimensionKb = string.Empty,
+                DimensionKb = context.PhysicalMetadata?.TamanoLegacy ?? string.Empty,
                 Origen = "STORAGE_ENGINE",
                 RutaDocumento = rutaDocumento,
                 NumeroFolios = calculation.NumeroFolios,
@@ -112,3 +112,4 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
         }
     }
 }
+
