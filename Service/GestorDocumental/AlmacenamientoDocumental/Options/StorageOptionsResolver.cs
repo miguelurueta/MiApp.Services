@@ -1,27 +1,57 @@
-﻿using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.SystemOptions;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Options
 {
     public sealed class StorageOptionsResolver : IStorageOptionsResolver
     {
+        private readonly IStorageSystemOptionsRepository _repository;
         private readonly ILogger<StorageOptionsResolver> _logger;
 
-        public StorageOptionsResolver(ILogger<StorageOptionsResolver> logger)
+        public StorageOptionsResolver(
+            IStorageSystemOptionsRepository repository,
+            ILogger<StorageOptionsResolver> logger)
         {
+            _repository = repository;
             _logger = logger;
         }
 
-        public Task<StorageOptionsModel> ResolveAsync(string nombreGabinete, string defaultDbAlias)
+        public async Task<StorageResolvedOptionsModel> ResolveAsync(string nombreGabinete, string defaultDbAlias)
         {
-            _logger.LogInformation(
-                "Opciones gabinete resueltas alias={Alias} nombreGabinete={NombreGabinete}",
-                defaultDbAlias,
-                nombreGabinete);
+            if (string.IsNullOrWhiteSpace(nombreGabinete))
+            {
+                throw new ArgumentException("NombreGabinete requerido", nameof(nombreGabinete));
+            }
 
-            // Default seguro: sin exigir reglas legacy adicionales hasta conectar resolver real.
-            return Task.FromResult(new StorageOptionsModel());
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                throw new ArgumentException("DefaultDbAlias requerido", nameof(defaultDbAlias));
+            }
+
+            var options = await _repository.GetOptionsAsync(nombreGabinete, defaultDbAlias);
+            if (options == null)
+            {
+                throw new InvalidOperationException($"No se encontraron opciones system1 para gabinete '{nombreGabinete}'");
+            }
+
+            var resolved = new StorageResolvedOptionsModel
+            {
+                NombreGabinete = options.NombreGabinete,
+                AplicaInventarioDocumental = options.AplicaInventarioDocumental == 1,
+                AplicaTrd = options.AplicaTablaRetencion == 1,
+                AplicaUnidadConservacion = options.AplicaUnidadConservacion == 1
+            };
+
+            _logger.LogInformation(
+                "Opciones legacy resueltas alias={Alias} nombreGabinete={NombreGabinete} inventario={Inventario} trd={Trd} unidad={Unidad}",
+                defaultDbAlias,
+                nombreGabinete,
+                resolved.AplicaInventarioDocumental,
+                resolved.AplicaTrd,
+                resolved.AplicaUnidadConservacion);
+
+            return resolved;
         }
     }
 }
