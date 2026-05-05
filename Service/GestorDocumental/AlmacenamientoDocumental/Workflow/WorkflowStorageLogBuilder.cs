@@ -1,107 +1,102 @@
-using System.Text;
+using System.IO;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
-using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workflow
 {
     public sealed class WorkflowStorageLogBuilder : IWorkflowStorageLogBuilder
     {
-        public WorkflowStorageLogModel Build(
+        public WorkflowStorageLogBuildResult Build(
             StorageContext context,
-            StorageTransactionResult transactionResult)
+            StorageIdentityModel identity,
+            StorageNamingResult naming,
+            StoragePhysicalPathModel physicalPath)
         {
-            if (context == null)
+            ArgumentNullException.ThrowIfNull(context);
+            ArgumentNullException.ThrowIfNull(context.Command);
+            ArgumentNullException.ThrowIfNull(identity);
+            ArgumentNullException.ThrowIfNull(naming);
+            ArgumentNullException.ThrowIfNull(physicalPath);
+
+            if (identity.IdAlmacen <= 0)
             {
-                throw new StorageTransactionException("StorageContext requerido");
+                throw new InvalidOperationException("IdAlmacen inválido");
             }
 
-            if (context.Command == null)
+            if (string.IsNullOrWhiteSpace(physicalPath.RutaFinal))
             {
-                throw new StorageTransactionException("Command requerido");
+                throw new InvalidOperationException("RutaFinal inválida para workflow log");
             }
 
-            if (transactionResult == null)
+            if (string.IsNullOrWhiteSpace(naming.NombreArchivoPrincipal))
             {
-                throw new StorageTransactionException("StorageTransactionResult requerido");
+                throw new InvalidOperationException("NombreArchivoPrincipal inválido");
             }
 
             var workflow = context.Command.Workflow;
-            if (workflow?.IdTareaWorkflow == null || workflow.IdTareaWorkflow.Value <= 0)
+            if (workflow?.IdTareaWorkflow is null or <= 0)
             {
-                throw new StorageTransactionException("IdTareaWorkflow inválido para construir workflow log");
+                return new WorkflowStorageLogBuildResult
+                {
+                    ShouldInsert = false,
+                    Estado = "NO_WORKFLOW"
+                };
             }
 
-            var idAlmacen = transactionResult.IdentityReservation?.Identity.IdAlmacen ?? 0;
-            if (idAlmacen <= 0)
-            {
-                throw new StorageTransactionException("IdAlmacen inválido para workflow log");
-            }
+            var now = DateTime.UtcNow;
+            var rutaDocumento = Path.Combine(physicalPath.RutaFinal, naming.NombreArchivoPrincipal);
+            var campos = BuildCamposLegacy(context);
+            var tipologia = context.Command.Trd?.NombreTipoDocumento;
 
-            var rutaDocumento = BuildLogicalRoute(context);
-            var tipologia = (context.Command.Trd?.IdTipoDocumento ?? 0) > 0
-                ? context.Command.Trd!.IdTipoDocumento.ToString()
-                : null;
-
-            return new WorkflowStorageLogModel
+            var model = new WorkflowStorageLogModel
             {
-                IdAlmacen = idAlmacen,
-                DescripcionOperacion = "Registra",
-                UsuarioOperacion = context.Usuario,
-                FechaTransaccion = DateTime.UtcNow.Date,
-                RutaDocumento = rutaDocumento,
+                IdTran = identity.IdAlmacen,
+                DescOp = "Registra",
+                UserOper = context.Usuario,
+                DateTrans = now.Date,
+                RutDocu = rutaDocumento,
                 ModuloRegistro = "WORKFLOW",
-                NombreGabinete = context.NombreGabinete,
-                Campos = BuildCampos(context),
-                IpTransaccion = string.Empty,
-                HoraRegistro = DateTime.UtcNow.TimeOfDay,
+                Gabinete = context.Command.NombreGabinete,
+                Campos = campos,
+                IpTrans = context.IpTrans ?? string.Empty,
+                HoraRegistro = now.ToString("HH:mm:ss"),
                 Radicado = context.Command.Inventario?.Radicado,
                 IdTareaWorkflow = workflow.IdTareaWorkflow.Value,
                 IdRutaWorkflow = workflow.IdRutaWorkflow ?? 0,
-                UsuarioPropietario = context.Usuario,
+                UserPropietario = context.Usuario,
                 TipologiaDocumental = tipologia
+            };
+
+            return new WorkflowStorageLogBuildResult
+            {
+                ShouldInsert = true,
+                Model = model,
+                Estado = "READY"
             };
         }
 
-        private static string BuildLogicalRoute(StorageContext context)
+        private static string BuildCamposLegacy(StorageContext context)
         {
-            var doc = context.Command?.Documentos.FirstOrDefault();
-            var archivoTemporalId = doc?.ArchivoTemporalId ?? string.Empty;
-
-            if (string.IsNullOrWhiteSpace(context.RutaTemporalId))
-            {
-                return string.IsNullOrWhiteSpace(archivoTemporalId) ? string.Empty : archivoTemporalId.Trim();
-            }
-
-            return string.IsNullOrWhiteSpace(archivoTemporalId)
-                ? context.RutaTemporalId.Trim()
-                : $"{context.RutaTemporalId.Trim()}/{archivoTemporalId.Trim()}";
-        }
-
-        private static string BuildCampos(StorageContext context)
-        {
-            var camposIndexacion = context.EffectiveCamposIndexacion.Count > 0
+            var campos = context.EffectiveCamposIndexacion.Count > 0
                 ? context.EffectiveCamposIndexacion
                 : context.Command?.CamposIndexacion;
 
-            if (camposIndexacion == null || camposIndexacion.Count == 0)
+            if (campos == null || campos.Count == 0)
             {
                 return string.Empty;
             }
 
-            var builder = new StringBuilder();
-            foreach (var campo in camposIndexacion)
-            {
-                if (builder.Length > 0)
-                {
-                    builder.Append('|');
-                }
+            var values = campos
+                .Where(c => !string.IsNullOrWhiteSpace(c.Valor))
+                .Select(c => c.Valor!.Trim())
+                .ToList();
 
-                builder.Append(campo.NombreCampo?.Trim() ?? string.Empty);
-                builder.Append(':');
-                builder.Append(campo.Valor?.Trim() ?? string.Empty);
+            if (values.Count == 0)
+            {
+                return string.Empty;
             }
 
-            return builder.ToString();
+            return "|" + string.Join("|", values);
         }
     }
 }

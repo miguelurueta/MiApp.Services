@@ -28,7 +28,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             AlmacenarDocumentoRequest request,
             string defaultDbAlias,
             string usuario,
-            int usuarioId)
+            int usuarioId,
+            string? ipTrans = null)
         {
             var requestId = string.IsNullOrWhiteSpace(request?.RequestId)
                 ? Guid.NewGuid().ToString("N")
@@ -101,6 +102,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     NombreGabinete = command.NombreGabinete,
                     RutaTemporalId = command.RutaTemporalId,
                     NombreDocumento = command.NombreDocumento,
+                    IpTrans = ipTrans,
                     ArchivosTemporales = command.Documentos
                         .Select(d => d.ArchivoTemporalId)
                         .Where(id => !string.IsNullOrWhiteSpace(id))

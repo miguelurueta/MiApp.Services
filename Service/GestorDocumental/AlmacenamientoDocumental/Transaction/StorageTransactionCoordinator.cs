@@ -14,6 +14,8 @@ using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expedient
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Naming;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workflow;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
 {
@@ -26,7 +28,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         private readonly IInventarioDocumentalRepository? _inventarioRepository;
         private readonly IStorageNamingService? _namingService;
         private readonly IExpedienteUnidadLegacyService? _expedienteUnidadLegacyService;
-        private readonly IWorkflowStorageLogRepository? _workflowStorageLogRepository;
+        private readonly IWorkflowStorageLogService? _workflowStorageLogService;
+        private readonly IStoragePhysicalPathService? _storagePhysicalPathService;
         private readonly ILogger<StorageTransactionCoordinator> _logger;
 
         public StorageTransactionCoordinator(
@@ -34,11 +37,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IStorageIdentityAllocator identityAllocator,
             IStorageDiskQuotaRepository storageDiskQuotaRepository,
             ILogger<StorageTransactionCoordinator> logger,
-            IWorkflowStorageLogRepository? workflowStorageLogRepository = null,
+            IWorkflowStorageLogService? workflowStorageLogService = null,
             IInventarioDocumentalBuilder? inventarioBuilder = null,
             IInventarioDocumentalRepository? inventarioRepository = null,
             IStorageNamingService? namingService = null,
-            IExpedienteUnidadLegacyService? expedienteUnidadLegacyService = null)
+            IExpedienteUnidadLegacyService? expedienteUnidadLegacyService = null,
+            IStoragePhysicalPathService? storagePhysicalPathService = null)
         {
             _dbConnectionFactory = dbConnectionFactory;
             _identityAllocator = identityAllocator;
@@ -48,7 +52,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _inventarioRepository = inventarioRepository;
             _namingService = namingService;
             _expedienteUnidadLegacyService = expedienteUnidadLegacyService;
-            _workflowStorageLogRepository = workflowStorageLogRepository;
+            _workflowStorageLogService = workflowStorageLogService;
+            _storagePhysicalPathService = storagePhysicalPathService;
         }
 
         public async Task<StorageTransactionResult> ExecuteAsync(StorageContext context)
@@ -223,16 +228,45 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return false;
             }
 
-            if (_workflowStorageLogRepository == null)
+            if (_workflowStorageLogService == null)
             {
                 _logger.LogWarning(
-                    "workflow informado pero repository no configurado requestId={RequestId} idTareaWorkflow={IdTareaWorkflow}",
+                    "workflow informado pero servicio de log no configurado requestId={RequestId} idTareaWorkflow={IdTareaWorkflow}",
                     context.RequestId,
                     workflow.IdTareaWorkflow.Value);
                 return false;
             }
 
-            await _workflowStorageLogRepository.InsertAsync(context, reservation, connection, transaction);
+            if (_namingService == null || _storagePhysicalPathService == null)
+            {
+                throw new StorageTransactionException("Dependencias de workflow log no configuradas");
+            }
+
+            var extension = context.PhysicalMetadata?.Formato;
+            if (string.IsNullOrWhiteSpace(extension))
+            {
+                extension = context.Command?.Documentos?.FirstOrDefault()?.Extension;
+            }
+
+            if (string.IsNullOrWhiteSpace(extension))
+            {
+                extension = ".dat";
+            }
+
+            var naming = _namingService.Generate(
+                reservation.Identity.IdAlmacen,
+                extension,
+                context.Command?.Inventario?.SegundoNombreDocumento);
+
+            var physicalPath = await _storagePhysicalPathService.ResolveAsync(context, reservation.Identity);
+
+            await _workflowStorageLogService.ExecuteAsync(
+                context,
+                reservation.Identity,
+                naming,
+                physicalPath,
+                connection,
+                transaction);
 
             _logger.LogInformation(
                 "workflow log insertado requestId={RequestId} idTareaWorkflow={IdTareaWorkflow} idAlmacen={IdAlmacen}",

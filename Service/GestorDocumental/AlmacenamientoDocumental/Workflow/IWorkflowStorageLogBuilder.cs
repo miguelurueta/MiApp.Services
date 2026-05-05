@@ -1,11 +1,14 @@
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workflow
 {
     public interface IWorkflowStorageLogBuilder
     {
-        WorkflowStorageLogModel Build(
+        WorkflowStorageLogBuildResult Build(
             StorageContext context,
-            StorageTransactionResult transactionResult);
+            StorageIdentityModel identity,
+            StorageNamingResult naming,
+            StoragePhysicalPathModel physicalPath);
     }
 }
