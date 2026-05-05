@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 
@@ -21,7 +21,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             }
 
             DeleteFiles(compensationPlan.XmlFinales, requestId, "xml_final");
+            DeleteFiles(compensationPlan.XmlIndiceExpedienteFinales, requestId, "xml_indice_final");
             DeleteFiles(compensationPlan.XmlTemporales, requestId, "xml_tmp");
+            DeleteFiles(compensationPlan.XmlIndiceExpedienteTemporales, requestId, "xml_indice_tmp");
             DeleteFiles(compensationPlan.ArchivosFinales, requestId, "file_final");
             DeleteFiles(compensationPlan.ArchivosTemporales, requestId, "file_tmp");
             DeleteDirectories(compensationPlan.DirectoriosCreados, requestId);
@@ -87,3 +89,4 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
         }
     }
 }
+
