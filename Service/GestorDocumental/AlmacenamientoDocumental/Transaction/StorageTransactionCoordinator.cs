@@ -8,7 +8,10 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Repository.Repositorio.DataAccess;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Disk;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Naming;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
 {
@@ -17,6 +20,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         private readonly IDbConnectionFactory _dbConnectionFactory;
         private readonly IStorageIdentityAllocator _identityAllocator;
         private readonly IStorageDiskQuotaRepository _storageDiskQuotaRepository;
+        private readonly IInventarioDocumentalBuilder? _inventarioBuilder;
+        private readonly IInventarioDocumentalRepository? _inventarioRepository;
+        private readonly IStorageNamingService? _namingService;
         private readonly IWorkflowStorageLogRepository? _workflowStorageLogRepository;
         private readonly ILogger<StorageTransactionCoordinator> _logger;
 
@@ -25,12 +31,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IStorageIdentityAllocator identityAllocator,
             IStorageDiskQuotaRepository storageDiskQuotaRepository,
             ILogger<StorageTransactionCoordinator> logger,
-            IWorkflowStorageLogRepository? workflowStorageLogRepository = null)
+            IWorkflowStorageLogRepository? workflowStorageLogRepository = null,
+            IInventarioDocumentalBuilder? inventarioBuilder = null,
+            IInventarioDocumentalRepository? inventarioRepository = null,
+            IStorageNamingService? namingService = null)
         {
             _dbConnectionFactory = dbConnectionFactory;
             _identityAllocator = identityAllocator;
             _storageDiskQuotaRepository = storageDiskQuotaRepository;
             _logger = logger;
+            _inventarioBuilder = inventarioBuilder;
+            _inventarioRepository = inventarioRepository;
+            _namingService = namingService;
             _workflowStorageLogRepository = workflowStorageLogRepository;
         }
 
@@ -53,6 +65,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             StorageIdentityReservationResult? reservation = null;
             var diskUsageUpdated = false;
             var workflowLogInserted = false;
+            long? idRegistroProduccion = null;
 
             try
             {
@@ -118,6 +131,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.RequestId,
                     reservation.Identity.Disco);
 
+                idRegistroProduccion = await TryInsertInventarioAsync(context, reservation, connection, transaction);
+
                 workflowLogInserted = await TryInsertWorkflowLogAsync(context, reservation, connection, transaction);
 
                 transaction.Commit();
@@ -126,7 +141,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return new StorageTransactionResult
                 {
                     IdentityReservation = reservation,
-                    IdRegistroProduccionDocumental = null,
+                    IdRegistroProduccionDocumental = idRegistroProduccion,
                     Success = true,
                     Estado = StorageDocumentState.Reserved,
                     RequestId = context.RequestId,
@@ -219,6 +234,58 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 reservation.Identity.IdAlmacen);
 
             return true;
+        }
+
+        private async Task<long?> TryInsertInventarioAsync(
+            StorageContext context,
+            StorageIdentityReservationResult reservation,
+            IDbConnection connection,
+            IDbTransaction transaction)
+        {
+            var aplicaInventario = context.ResolvedOptions?.AplicaInventarioDocumental == true;
+            if (!aplicaInventario)
+            {
+                _logger.LogInformation("inventario documental omitido/no aplica requestId={RequestId}", context.RequestId);
+                return null;
+            }
+
+            if (_inventarioBuilder == null || _inventarioRepository == null || _namingService == null)
+            {
+                throw new StorageTransactionException("Dependencias de inventario no configuradas");
+            }
+
+            var extension = context.PhysicalMetadata?.Formato;
+            if (string.IsNullOrWhiteSpace(extension))
+            {
+                extension = context.Command?.Documentos?.FirstOrDefault()?.Extension;
+            }
+
+            if (string.IsNullOrWhiteSpace(extension))
+            {
+                extension = ".dat";
+            }
+
+            var naming = _namingService.Generate(
+                reservation.Identity.IdAlmacen,
+                extension,
+                context.Command?.Inventario?.SegundoNombreDocumento);
+
+            var buildResult = _inventarioBuilder.Build(context, reservation.Identity, naming);
+            if (!buildResult.ShouldInsert || buildResult.Model == null)
+            {
+                _logger.LogInformation("inventario documental build sin insercion requestId={RequestId}", context.RequestId);
+                return null;
+            }
+
+            var id = await _inventarioRepository.InsertAsync(buildResult.Model, connection, transaction);
+
+            _logger.LogInformation(
+                "inventario documental insertado requestId={RequestId} idRegistroProduccion={IdRegistroProduccion} idAlmacen={IdAlmacen}",
+                context.RequestId,
+                id,
+                reservation.Identity.IdAlmacen);
+
+            return id;
         }
 
         private static int ResolveNumeroPaginasDocumento(StorageContext context)
