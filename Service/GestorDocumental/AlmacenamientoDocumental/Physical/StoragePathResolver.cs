@@ -7,6 +7,25 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
     {
         private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
 
+        public string GetStorageRoot(string nombreGabinete)
+        {
+            ValidateSafeSegment(nombreGabinete, "nombreGabinete");
+            return Path.Combine(Path.GetTempPath(), "docuarchi", "storage-engine", nombreGabinete.Trim());
+        }
+
+        public string GetFinalFolder(string nombreGabinete, int disco, int carpeta)
+        {
+            if (disco <= 0 || carpeta <= 0)
+            {
+                throw new StoragePhysicalException("Disco/Carpeta inválidos para ruta final");
+            }
+
+            var storageRoot = GetStorageRoot(nombreGabinete);
+            var fullPath = Path.GetFullPath(Path.Combine(storageRoot, $"d{disco}", $"c{carpeta}"));
+            EnsureUnderRoot(fullPath, storageRoot);
+            return fullPath;
+        }
+
         public string ResolveSafePath(string storageRoot, string relativePath)
         {
             if (string.IsNullOrWhiteSpace(storageRoot))
