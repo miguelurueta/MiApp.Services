@@ -36,8 +36,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             var xmlName = string.IsNullOrWhiteSpace(plan.NombreXml)
                 ? $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}.xml"
                 : plan.NombreXml;
-            var rutaFinal = _pathResolver.ResolveSafePath(plan.StorageRoot, plan.RutaFinal);
-            var xmlPath = Path.Combine(rutaFinal, xmlName);
+            var xmlPath = Path.Combine(plan.RutaFinal, xmlName);
             var tempXmlPath = xmlPath + ".tmp";
 
             if (File.Exists(xmlPath))
