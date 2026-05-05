@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Data;
 using System.Diagnostics;
 using System.Linq;
@@ -6,11 +6,13 @@ using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using MiApp.Repository.Repositorio.DataAccess;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Disk;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
-using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inventario;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Naming;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
@@ -23,6 +25,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         private readonly IInventarioDocumentalBuilder? _inventarioBuilder;
         private readonly IInventarioDocumentalRepository? _inventarioRepository;
         private readonly IStorageNamingService? _namingService;
+        private readonly IExpedienteUnidadLegacyService? _expedienteUnidadLegacyService;
         private readonly IWorkflowStorageLogRepository? _workflowStorageLogRepository;
         private readonly ILogger<StorageTransactionCoordinator> _logger;
 
@@ -34,7 +37,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IWorkflowStorageLogRepository? workflowStorageLogRepository = null,
             IInventarioDocumentalBuilder? inventarioBuilder = null,
             IInventarioDocumentalRepository? inventarioRepository = null,
-            IStorageNamingService? namingService = null)
+            IStorageNamingService? namingService = null,
+            IExpedienteUnidadLegacyService? expedienteUnidadLegacyService = null)
         {
             _dbConnectionFactory = dbConnectionFactory;
             _identityAllocator = identityAllocator;
@@ -43,6 +47,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _inventarioBuilder = inventarioBuilder;
             _inventarioRepository = inventarioRepository;
             _namingService = namingService;
+            _expedienteUnidadLegacyService = expedienteUnidadLegacyService;
             _workflowStorageLogRepository = workflowStorageLogRepository;
         }
 
@@ -66,6 +71,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var diskUsageUpdated = false;
             var workflowLogInserted = false;
             long? idRegistroProduccion = null;
+            ExpedienteUnidadLegacyResult? expedienteUnidadResult = null;
 
             try
             {
@@ -132,7 +138,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     reservation.Identity.Disco);
 
                 idRegistroProduccion = await TryInsertInventarioAsync(context, reservation, connection, transaction);
-
+                expedienteUnidadResult = await TryExecuteExpedienteUnidadLegacyAsync(context, connection, transaction);
                 workflowLogInserted = await TryInsertWorkflowLogAsync(context, reservation, connection, transaction);
 
                 transaction.Commit();
@@ -148,7 +154,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     FechaEjecucion = DateTime.UtcNow,
                     DuracionMs = stopwatch.ElapsedMilliseconds,
                     DiskUsageUpdated = diskUsageUpdated,
-                    WorkflowLogInserted = workflowLogInserted
+                    WorkflowLogInserted = workflowLogInserted,
+                    ExpedienteUnidadResult = expedienteUnidadResult
                 };
             }
             catch (Exception ex)
@@ -288,6 +295,36 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             return id;
         }
 
+        private async Task<ExpedienteUnidadLegacyResult?> TryExecuteExpedienteUnidadLegacyAsync(
+            StorageContext context,
+            IDbConnection connection,
+            IDbTransaction transaction)
+        {
+            var aplicaUnidad = context.ResolvedOptions?.AplicaUnidadConservacion == true;
+            if (!aplicaUnidad)
+            {
+                _logger.LogInformation("expediente/unidad legacy omitido/no aplica requestId={RequestId}", context.RequestId);
+                return null;
+            }
+
+            if (_expedienteUnidadLegacyService == null)
+            {
+                throw new StorageTransactionException("Dependencias de expediente/unidad legacy no configuradas");
+            }
+
+            var result = await _expedienteUnidadLegacyService.ExecuteAsync(context, connection, transaction);
+            context.ExpedienteUnidadResult = result;
+
+            _logger.LogInformation(
+                "expediente/unidad legacy ejecutado requestId={RequestId} ejecutado={Ejecutado} tipoUnidad={TipoUnidad} folios={Folios}",
+                context.RequestId,
+                result.Ejecutado,
+                result.IdTipoUnidadDocumental,
+                result.NumeroFolios);
+
+            return result;
+        }
+
         private static int ResolveNumeroPaginasDocumento(StorageContext context)
         {
             if (context.PhysicalMetadata?.NumeroPaginas > 0)
@@ -316,5 +353,3 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         }
     }
 }
-
-
