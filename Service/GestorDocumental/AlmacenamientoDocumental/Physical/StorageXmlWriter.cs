@@ -8,10 +8,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
 {
     public sealed class StorageXmlWriter : IStorageXmlWriter
     {
+        private readonly IStoragePathResolver _pathResolver;
         private readonly ILogger<StorageXmlWriter> _logger;
 
-        public StorageXmlWriter(ILogger<StorageXmlWriter> logger)
+        public StorageXmlWriter(IStoragePathResolver pathResolver, ILogger<StorageXmlWriter> logger)
         {
+            _pathResolver = pathResolver;
             _logger = logger;
         }
 

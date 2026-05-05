@@ -7,10 +7,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
 {
     public sealed class StorageFileWriter : IStorageFileWriter
     {
+        private readonly IStoragePathResolver _pathResolver;
         private readonly ILogger<StorageFileWriter> _logger;
 
-        public StorageFileWriter(ILogger<StorageFileWriter> logger)
+        public StorageFileWriter(IStoragePathResolver pathResolver, ILogger<StorageFileWriter> logger)
         {
+            _pathResolver = pathResolver;
             _logger = logger;
         }
 
@@ -26,8 +28,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                 throw new StoragePhysicalException("StorageCompensationPlan requerido");
             }
 
-            Directory.CreateDirectory(plan.RutaFinal);
-            compensationPlan.DirectoriosCreados.Add(plan.RutaFinal);
+            var rutaFinal = _pathResolver.ResolveSafePath(plan.StorageRoot, plan.RutaFinal);
+            Directory.CreateDirectory(rutaFinal);
+            compensationPlan.DirectoriosCreados.Add(rutaFinal);
 
             var firstDestination = string.Empty;
             for (var i = 0; i < plan.ArchivosOrigen.Count; i++)
@@ -41,7 +44,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                 var destinationName = i == 0
                     ? plan.NombreArchivoPrincipal
                     : $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}_{i}{Path.GetExtension(plan.NombreArchivoPrincipal)}";
-                var destination = Path.Combine(plan.RutaFinal, destinationName);
+                var destination = Path.Combine(rutaFinal, destinationName);
                 var tempDestination = destination + ".tmp";
 
                 if (File.Exists(destination))
