@@ -7,22 +7,26 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
     {
         private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
 
-        public string GetStorageRoot(string nombreGabinete)
+        public string ResolveSafePath(string storageRoot, string relativePath)
         {
-            ValidateSafeSegment(nombreGabinete, "nombreGabinete");
-            return Path.Combine(Path.GetTempPath(), "docuarchi", "storage-engine", nombreGabinete.Trim());
-        }
-
-        public string GetFinalFolder(string nombreGabinete, int disco, int carpeta)
-        {
-            if (disco <= 0 || carpeta <= 0)
+            if (string.IsNullOrWhiteSpace(storageRoot))
             {
-                throw new StoragePhysicalException("Disco/Carpeta inválidos para ruta final");
+                throw new StoragePhysicalException("storageRoot requerido");
             }
 
-            var storageRoot = GetStorageRoot(nombreGabinete);
-            var fullPath = Path.GetFullPath(Path.Combine(storageRoot, $"d{disco}", $"c{carpeta}"));
-            EnsureUnderRoot(fullPath, storageRoot);
+            if (string.IsNullOrWhiteSpace(relativePath))
+            {
+                throw new StoragePhysicalException("relativePath requerido");
+            }
+
+            if (Path.IsPathRooted(relativePath))
+            {
+                throw new StoragePhysicalException("relativePath inválido");
+            }
+
+            var rootFullPath = Path.GetFullPath(storageRoot.Trim().Replace('/', Path.DirectorySeparatorChar));
+            var fullPath = Path.GetFullPath(Path.Combine(rootFullPath, relativePath.Trim()));
+            EnsureUnderRoot(fullPath, rootFullPath);
             return fullPath;
         }
 

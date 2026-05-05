@@ -8,10 +8,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
 {
     public sealed class StorageXmlWriter : IStorageXmlWriter
     {
+        private readonly IStoragePathResolver _pathResolver;
         private readonly ILogger<StorageXmlWriter> _logger;
 
-        public StorageXmlWriter(ILogger<StorageXmlWriter> logger)
+        public StorageXmlWriter(IStoragePathResolver pathResolver, ILogger<StorageXmlWriter> logger)
         {
+            _pathResolver = pathResolver;
             _logger = logger;
         }
 
@@ -34,7 +36,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             var xmlName = string.IsNullOrWhiteSpace(plan.NombreXml)
                 ? $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}.xml"
                 : plan.NombreXml;
-            var xmlPath = Path.Combine(plan.RutaFinal, xmlName);
+            var rutaFinal = _pathResolver.ResolveSafePath(plan.StorageRoot, plan.RutaFinal);
+            var xmlPath = Path.Combine(rutaFinal, xmlName);
             var tempXmlPath = xmlPath + ".tmp";
 
             if (File.Exists(xmlPath))
