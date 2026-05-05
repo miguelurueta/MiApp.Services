@@ -57,15 +57,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
 
             var estadoArchivo = (tieneExpediente || tieneUnidad) ? 0 : 1;
 
-            int? idTipoUnidadDocumental = null;
-            if (tieneExpediente)
+            int? idTipoUnidadDocumental = context.ExpedienteUnidadResult?.IdTipoUnidadDocumental;
+            if (!idTipoUnidadDocumental.HasValue)
             {
-                idTipoUnidadDocumental = 2;
-            }
+                if (tieneExpediente)
+                {
+                    idTipoUnidadDocumental = 2;
+                }
 
-            if (tieneUnidad)
-            {
-                idTipoUnidadDocumental = 1;
+                if (tieneUnidad)
+                {
+                    idTipoUnidadDocumental = 1;
+                }
             }
 
             var model = new InventarioDocumentalInsertModel
@@ -141,4 +144,5 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
         }
     }
 }
+
 

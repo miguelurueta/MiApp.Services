@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Options;
@@ -44,6 +44,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             if (!tieneExpediente && !tieneUnidad)
             {
                 AddError(errors, "EXP_UNI_REQUIRED", "Debe informar expediente o unidad de conservacion");
+            }
+
+            if (tieneExpediente && tieneUnidad)
+            {
+                AddError(errors, "EXP_UNI_AMBIGUO", "No se permite expediente y unidad de conservación simultáneamente");
             }
 
             if (expediente.IdExpediente.HasValue && expediente.IdExpediente.Value <= 0)

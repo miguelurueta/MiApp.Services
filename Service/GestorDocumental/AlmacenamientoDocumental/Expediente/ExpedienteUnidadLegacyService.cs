@@ -1,0 +1,181 @@
+using System.Data;
+using Microsoft.Extensions.Logging;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Expediente;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Expediente;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente
+{
+    public sealed class ExpedienteUnidadLegacyService : IExpedienteUnidadLegacyService
+    {
+        private readonly IExpedienteUnidadLegacyBuilder _builder;
+        private readonly IExpedienteLegacyRepository _expedienteRepository;
+        private readonly IUnidadConservacionLegacyRepository _unidadRepository;
+        private readonly IClaseDocumentoLegacyRepository _claseRepository;
+        private readonly ILogger<ExpedienteUnidadLegacyService> _logger;
+
+        public ExpedienteUnidadLegacyService(
+            IExpedienteUnidadLegacyBuilder builder,
+            IExpedienteLegacyRepository expedienteRepository,
+            IUnidadConservacionLegacyRepository unidadRepository,
+            IClaseDocumentoLegacyRepository claseRepository,
+            ILogger<ExpedienteUnidadLegacyService> logger)
+        {
+            _builder = builder;
+            _expedienteRepository = expedienteRepository;
+            _unidadRepository = unidadRepository;
+            _claseRepository = claseRepository;
+            _logger = logger;
+        }
+
+        public async Task<ExpedienteUnidadLegacyResult> ExecuteAsync(
+            StorageContext context,
+            IDbConnection connection,
+            IDbTransaction transaction)
+        {
+            if (context == null)
+            {
+                throw new ArgumentNullException(nameof(context));
+            }
+
+            if (connection == null)
+            {
+                throw new ArgumentNullException(nameof(connection));
+            }
+
+            if (transaction == null)
+            {
+                throw new ArgumentNullException(nameof(transaction));
+            }
+
+            var plan = _builder.Build(context);
+            if (!plan.TieneExpediente && !plan.TieneUnidadConservacion)
+            {
+                return new ExpedienteUnidadLegacyResult
+                {
+                    Ejecutado = false,
+                    NumeroFolios = 0,
+                    UnidadConservaTipo = UnidadConservaTipoEnum.Ninguna
+                };
+            }
+
+            var tipo = await _claseRepository.GetUnidadConservaTipoAsync(
+                plan.IdClaseDocumento!.Value,
+                context.DefaultDbAlias);
+
+            if (tipo == UnidadConservaTipoEnum.Ninguna)
+            {
+                throw new InvalidOperationException("Tipo de unidad de conservación no determinado");
+            }
+
+            if (plan.TieneExpediente)
+            {
+                var expediente = await _expedienteRepository.LockByIdAsync(
+                    plan.IdExpediente!.Value,
+                    connection,
+                    transaction);
+
+                if (expediente == null)
+                {
+                    throw new InvalidOperationException("Expediente no existe");
+                }
+
+                if (expediente.EstadoExpediente != 1)
+                {
+                    throw new InvalidOperationException("Expediente cerrado o inactivo");
+                }
+
+                var nuevoTotal = checked(expediente.NumeroElectronicoContenido + plan.NumeroFolios);
+
+                var rows = await _expedienteRepository.UpdateFoliosElectronicosAsync(
+                    expediente.IdExpediente,
+                    expediente.NumeroElectronicoContenido,
+                    nuevoTotal,
+                    connection,
+                    transaction);
+
+                if (rows != 1)
+                {
+                    throw new InvalidOperationException("No se pudo actualizar folios del expediente");
+                }
+
+                _logger.LogInformation(
+                    "Expediente actualizado requestId={RequestId} idExpediente={IdExpediente} folios={Folios}",
+                    context.RequestId,
+                    expediente.IdExpediente,
+                    plan.NumeroFolios);
+
+                return new ExpedienteUnidadLegacyResult
+                {
+                    Ejecutado = true,
+                    TieneExpediente = true,
+                    TieneUnidadConservacion = false,
+                    IdTipoUnidadDocumental = 2,
+                    EstadoExpedienteElectronico = expediente.EstadoExpedienteElectronico,
+                    NumeroFolios = plan.NumeroFolios,
+                    UnidadConservaTipo = tipo
+                };
+            }
+
+            var unidad = await _unidadRepository.LockByIdAsync(
+                plan.IdUnidadConservacion!.Value,
+                connection,
+                transaction);
+
+            if (unidad == null)
+            {
+                throw new InvalidOperationException("Unidad de conservación no existe");
+            }
+
+            if (tipo == UnidadConservaTipoEnum.Digitalizado)
+            {
+                var nuevoTotal = checked(unidad.NumeroDigitalizadoContenido + plan.NumeroFolios);
+                var rows = await _unidadRepository.UpdateFoliosDigitalizadosAsync(
+                    unidad.IdUnidadConservacion,
+                    unidad.NumeroDigitalizadoContenido,
+                    nuevoTotal,
+                    connection,
+                    transaction);
+
+                if (rows != 1)
+                {
+                    throw new InvalidOperationException("No se pudo actualizar folios digitalizados de unidad");
+                }
+            }
+
+            if (tipo == UnidadConservaTipoEnum.Electronico)
+            {
+                var nuevoTotal = checked(unidad.NumeroElectronicoContenido + plan.NumeroFolios);
+                var rows = await _unidadRepository.UpdateFoliosElectronicosAsync(
+                    unidad.IdUnidadConservacion,
+                    unidad.NumeroElectronicoContenido,
+                    nuevoTotal,
+                    connection,
+                    transaction);
+
+                if (rows != 1)
+                {
+                    throw new InvalidOperationException("No se pudo actualizar folios electrónicos de unidad");
+                }
+            }
+
+            _logger.LogInformation(
+                "Unidad conservación actualizada requestId={RequestId} idUnidad={IdUnidad} tipo={Tipo} folios={Folios}",
+                context.RequestId,
+                unidad.IdUnidadConservacion,
+                tipo,
+                plan.NumeroFolios);
+
+            return new ExpedienteUnidadLegacyResult
+            {
+                Ejecutado = true,
+                TieneExpediente = false,
+                TieneUnidadConservacion = true,
+                IdTipoUnidadDocumental = 1,
+                EstadoExpedienteElectronico = null,
+                NumeroFolios = plan.NumeroFolios,
+                UnidadConservaTipo = tipo
+            };
+        }
+    }
+}
