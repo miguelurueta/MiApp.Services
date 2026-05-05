@@ -59,7 +59,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error resolviendo opciones de almacenamiento requestId={RequestId}", context.RequestId);
-                AddError(errors, "INV_REQUIRED", "Error resolviendo opciones legacy del gabinete");
+                AddError(errors, "STORAGE_OPTIONS", "Error resolviendo opciones legacy del gabinete");
             }
         }
     }

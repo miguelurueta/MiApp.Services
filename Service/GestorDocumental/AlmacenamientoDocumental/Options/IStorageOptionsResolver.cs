@@ -5,6 +5,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Optio
 {
     public interface IStorageOptionsResolver
     {
-        Task<StorageOptionsModel> ResolveAsync(string nombreGabinete, string defaultDbAlias);
+        Task<StorageResolvedOptionsModel> ResolveAsync(string nombreGabinete, string defaultDbAlias);
     }
 }

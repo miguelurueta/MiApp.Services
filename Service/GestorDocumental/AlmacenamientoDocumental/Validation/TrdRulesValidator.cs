@@ -32,6 +32,27 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             }
 
             var trd = context.Command.Trd;
+            if (trd == null)
+            {
+                AddError(errors, "TRD_REQUIRED", "TRD requerida por configuracion del gabinete");
+                return;
+            }
+
+            if (!trd.IdArea.HasValue || trd.IdArea.Value <= 0)
+            {
+                AddError(errors, "TRD_AREA_REQUIRED", "IdArea TRD requerido");
+            }
+
+            if (!trd.IdSerie.HasValue || trd.IdSerie.Value <= 0)
+            {
+                AddError(errors, "TRD_SERIE_REQUIRED", "IdSerie TRD requerido");
+            }
+
+            if (!trd.IdTipoDocumento.HasValue || trd.IdTipoDocumento.Value <= 0)
+            {
+                AddError(errors, "TRD_TIPO_DOCUMENTO_REQUIRED", "IdTipoDocumento TRD requerido");
+            }
+
             if (trd?.IdArea < 0)
             {
                 AddError(errors, "TRD_INVALID_AREA", "IdArea TRD invalido");
