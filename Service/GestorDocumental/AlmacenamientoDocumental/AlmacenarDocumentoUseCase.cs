@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -104,7 +104,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     ArchivosTemporales = command.Documentos
                         .Select(d => d.ArchivoTemporalId)
                         .Where(id => !string.IsNullOrWhiteSpace(id))
-                        .ToList()
+                        .ToList(),
+                    Command = command
                 };
 
                 _logger.LogInformation(

@@ -1,0 +1,111 @@
+﻿using Microsoft.Extensions.Logging;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Metadata;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata
+{
+    public interface IStorageDocumentMetadataAnalyzer
+    {
+        Task<StorageDocumentPhysicalMetadata> AnalyzeAsync(
+            StorageContext context,
+            IReadOnlyList<string> archivosOrigen);
+    }
+
+    public sealed class StorageDocumentMetadataAnalyzer : IStorageDocumentMetadataAnalyzer
+    {
+        private readonly IStoragePageCountReader _pageCountReader;
+        private readonly IStorageSizeFormatter _sizeFormatter;
+        private readonly ILogger<StorageDocumentMetadataAnalyzer> _logger;
+
+        public StorageDocumentMetadataAnalyzer(
+            IStoragePageCountReader pageCountReader,
+            IStorageSizeFormatter sizeFormatter,
+            ILogger<StorageDocumentMetadataAnalyzer> logger)
+        {
+            _pageCountReader = pageCountReader;
+            _sizeFormatter = sizeFormatter;
+            _logger = logger;
+        }
+
+        public async Task<StorageDocumentPhysicalMetadata> AnalyzeAsync(
+            StorageContext context,
+            IReadOnlyList<string> archivosOrigen)
+        {
+            if (context == null)
+            {
+                throw new ArgumentNullException(nameof(context));
+            }
+
+            if (context.Command == null)
+            {
+                throw new InvalidOperationException("StorageContext no contiene command");
+            }
+
+            if (archivosOrigen == null || archivosOrigen.Count == 0)
+            {
+                throw new InvalidOperationException("No existen archivos para analizar");
+            }
+
+            long totalBytes = 1024;
+            foreach (var file in archivosOrigen)
+            {
+                if (!File.Exists(file))
+                {
+                    throw new FileNotFoundException("Archivo no encontrado", file);
+                }
+
+                var info = new FileInfo(file);
+                totalBytes += info.Length;
+            }
+
+            var principal = archivosOrigen[0];
+            var formato = Path.GetExtension(principal).ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(formato))
+            {
+                formato = context.Command.Documentos.FirstOrDefault()?.Extension?.Trim().ToUpperInvariant() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(formato) && !formato.StartsWith('.'))
+                {
+                    formato = "." + formato;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(formato))
+            {
+                throw new InvalidOperationException("No fue posible determinar formato del archivo principal");
+            }
+
+            var pagesFromFile = await _pageCountReader.TryReadPageCountAsync(principal);
+            var paginasFallback = context.Command.NumeroPaginasDeclaradas;
+            if (paginasFallback <= 0)
+            {
+                paginasFallback = context.Command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            }
+
+            var paginas = pagesFromFile ?? paginasFallback;
+            if (paginas <= 0)
+            {
+                throw new InvalidOperationException("No fue posible determinar número de páginas");
+            }
+
+            var tamanoLegacy = _sizeFormatter.FormatLegacy(totalBytes);
+
+            _logger.LogInformation(
+                "Metadata física calculada requestId={requestId} formato={formato} paginas={paginas} paginasArchivo={paginasArchivo} totalBytes={totalBytes} tamanoLegacy={tamanoLegacy}",
+                context.RequestId,
+                formato,
+                paginas,
+                pagesFromFile.HasValue,
+                totalBytes,
+                tamanoLegacy);
+
+            return new StorageDocumentPhysicalMetadata
+            {
+                TotalBytes = totalBytes,
+                TamanoLegacy = tamanoLegacy,
+                Formato = formato,
+                NumeroPaginas = paginas,
+                PaginasCalculadasDesdeArchivo = pagesFromFile.HasValue
+            };
+        }
+    }
+}

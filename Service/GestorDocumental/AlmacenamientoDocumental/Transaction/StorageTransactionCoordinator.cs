@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Data;
 using System.Diagnostics;
 using System.Linq;
@@ -223,6 +223,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
         private static int ResolveNumeroPaginasDocumento(StorageContext context)
         {
+            if (context.PhysicalMetadata?.NumeroPaginas > 0)
+            {
+                return context.PhysicalMetadata.NumeroPaginas;
+            }
+
             var command = context.Command;
             if (command == null)
             {
@@ -244,3 +249,5 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         }
     }
 }
+
+
