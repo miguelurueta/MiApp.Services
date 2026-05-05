@@ -10,6 +10,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             AlmacenarDocumentoRequest request,
             string defaultDbAlias,
             string usuario,
-            int usuarioId);
+            int usuarioId,
+            string? ipTrans = null);
     }
 }
