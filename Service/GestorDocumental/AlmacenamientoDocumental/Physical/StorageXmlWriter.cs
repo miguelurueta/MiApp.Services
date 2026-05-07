@@ -1,5 +1,6 @@
 using System.IO;
 using System.Xml;
+using System;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
@@ -56,21 +57,23 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             await using (var xmlWriter = XmlWriter.Create(stream, settings))
             {
                 await xmlWriter.WriteStartDocumentAsync();
-                await xmlWriter.WriteStartElementAsync(null, "StorageDocumento", null);
-                await xmlWriter.WriteElementStringAsync(null, "IdAlmacen", null, xmlModel.IdAlmacen.ToString());
-                await xmlWriter.WriteElementStringAsync(null, "Disco", null, xmlModel.Disco.ToString());
-                await xmlWriter.WriteElementStringAsync(null, "Carpeta", null, xmlModel.Carpeta.ToString());
-                await xmlWriter.WriteElementStringAsync(null, "Paginas", null, xmlModel.Paginas.ToString());
-                await xmlWriter.WriteElementStringAsync(null, "Usuario", null, xmlModel.Usuario);
+                await xmlWriter.WriteStartElementAsync(null, "Gabinetes", null);
+                await xmlWriter.WriteStartElementAsync(null, "Gabinete", null);
 
-                await xmlWriter.WriteStartElementAsync(null, "Metadata", null);
+                await xmlWriter.WriteAttributeStringAsync(null, "ID", null, xmlModel.IdAlmacen.ToString());
+                await xmlWriter.WriteAttributeStringAsync(null, "DISC", null, xmlModel.Disco.ToString());
+                await xmlWriter.WriteAttributeStringAsync(null, "PAG", null, xmlModel.Paginas.ToString());
+                await xmlWriter.WriteAttributeStringAsync(null, "IDEX", null, xmlModel.Carpeta.ToString());
+                await xmlWriter.WriteAttributeStringAsync(null, "USER", null, xmlModel.Usuario);
+                await xmlWriter.WriteAttributeStringAsync(null, "DATE1", null, DateTime.Now.ToString("yyyy/MM/dd"));
+                await xmlWriter.WriteAttributeStringAsync(null, "TIME1", null, DateTime.Now.ToString("HH:mm:ss"));
+
                 foreach (var pair in xmlModel.Metadata)
                 {
                     var key = SanitizeXmlName(pair.Key);
-                    await xmlWriter.WriteElementStringAsync(null, key, null, pair.Value ?? string.Empty);
+                    await xmlWriter.WriteAttributeStringAsync(null, key, null, pair.Value ?? string.Empty);
                 }
                 await xmlWriter.WriteEndElementAsync();
-
                 await xmlWriter.WriteEndElementAsync();
                 await xmlWriter.WriteEndDocumentAsync();
                 await xmlWriter.FlushAsync();
