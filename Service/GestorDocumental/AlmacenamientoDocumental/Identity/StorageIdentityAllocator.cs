@@ -62,7 +62,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 context.DefaultDbAlias,
                 context.UsuarioId,
                 context.NombreGabinete);
-
+            ///// Se bloquea el registro de system1 para el gabinete, obteniendo la informacion necesaria para calcular la reserva
             var systemRow = await _systemStorageRepository.LockByGabineteAsync(
                 context.NombreGabinete,
                 connection,
