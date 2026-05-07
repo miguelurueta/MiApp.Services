@@ -94,7 +94,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.DefaultDbAlias,
                     context.UsuarioId,
                     context.NombreGabinete);
-
+                ///// Fase 1: Reservar identidad y actualizar cuota de disco
                 reservation = await _identityAllocator.ReserveAsync(context, connection, transaction);
 
                 var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
