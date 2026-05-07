@@ -32,6 +32,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             }
 
             var tempPath = fullPath + ".tmp";
+            var backupPath = fullPath + ".bak";
             var xml = new XmlDocument
             {
                 PreserveWhitespace = true
@@ -75,8 +76,22 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             parent.AppendChild(nodoDocumento);
             xml.Save(tempPath);
 
-            File.Copy(tempPath, fullPath, overwrite: true);
-            File.Delete(tempPath);
+            if (File.Exists(backupPath))
+            {
+                File.Delete(backupPath);
+            }
+
+            File.Replace(tempPath, fullPath, backupPath, ignoreMetadataErrors: true);
+
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+
+            if (File.Exists(backupPath))
+            {
+                File.Delete(backupPath);
+            }
 
             _logger.LogInformation(
                 "XML índice expediente actualizado idExpediente={IdExpediente} idRegistro={IdRegistro}",

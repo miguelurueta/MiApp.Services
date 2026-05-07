@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
@@ -43,7 +44,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
 
                 var destinationName = i == 0
                     ? plan.NombreArchivoPrincipal
-                    : $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}_{i}{Path.GetExtension(plan.NombreArchivoPrincipal)}";
+                    : $"{Path.GetFileNameWithoutExtension(plan.NombreArchivoPrincipal)}.{(i - 1).ToString("D4", CultureInfo.InvariantCulture)}";
                 var destination = Path.Combine(rutaFinal, destinationName);
                 var tempDestination = destination + ".tmp";
 

@@ -9,15 +9,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
     public sealed class StoragePlanBuilder : IStoragePlanBuilder
     {
         private readonly IStoragePathResolver _pathResolver;
+        private readonly IStoragePhysicalPathService _physicalPathService;
         private readonly IStorageExtensionResolver _extensionResolver;
         private readonly IStorageNamingService _namingService;
 
         public StoragePlanBuilder(
             IStoragePathResolver pathResolver,
+            IStoragePhysicalPathService physicalPathService,
             IStorageExtensionResolver extensionResolver,
             IStorageNamingService namingService)
         {
             _pathResolver = pathResolver;
+            _physicalPathService = physicalPathService;
             _extensionResolver = extensionResolver;
             _namingService = namingService;
         }
@@ -55,11 +58,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
             var extension = await _extensionResolver.ResolveAsync(tipoDocumento, context.DefaultDbAlias);
             var naming = _namingService.Generate(identity.IdAlmacen, extension);
 
-            var storageRoot = _pathResolver.GetStorageRoot(context.NombreGabinete);
-            var rutaFinal = _pathResolver.GetFinalFolder(
-                context.NombreGabinete,
-                identity.Disco,
-                identity.Carpeta);
+            var physicalPath = await _physicalPathService.ResolveAsync(context, identity);
 
             var archivosOrigen = command.Documentos
                 .Select(d => _pathResolver.GetTemporaryFilePath(context.RutaTemporalId, d.ArchivoTemporalId))
@@ -67,8 +66,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
 
             return new StorageFilePlanModel
             {
-                StorageRoot = storageRoot,
-                RutaFinal = rutaFinal,
+                StorageRoot = physicalPath.StorageRoot,
+                RutaFinal = physicalPath.RutaFinal,
                 NombreArchivoPrincipal = naming.NombreArchivoPrincipal,
                 NombreXml = naming.NombreXml,
                 SegundoNombreDocumental = naming.SegundoNombre,
