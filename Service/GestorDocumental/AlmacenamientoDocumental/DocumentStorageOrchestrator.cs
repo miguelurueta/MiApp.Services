@@ -1,30 +1,37 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Validation;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
 {
     public sealed class DocumentStorageOrchestrator : IDocumentStorageOrchestrator
     {
         private readonly ILogger<DocumentStorageOrchestrator> _logger;
-        private readonly IStorageDocumentMetadataAnalyzer? _metadataAnalyzer;
-        private readonly IStoragePathResolver? _pathResolver;
-
-        public DocumentStorageOrchestrator(ILogger<DocumentStorageOrchestrator> logger)
-            : this(logger, null, null)
-        {
-        }
+        private readonly IStorageValidationPipeline _validationPipeline;
+        private readonly IStorageDocumentMetadataAnalyzer _metadataAnalyzer;
+        private readonly IStoragePathResolver _pathResolver;
+        private readonly IStorageTransactionCoordinator _transactionCoordinator;
+        private readonly IStoragePhysicalPhaseExecutor _physicalPhaseExecutor;
 
         public DocumentStorageOrchestrator(
             ILogger<DocumentStorageOrchestrator> logger,
-            IStorageDocumentMetadataAnalyzer? metadataAnalyzer,
-            IStoragePathResolver? pathResolver)
+            IStorageValidationPipeline validationPipeline,
+            IStorageDocumentMetadataAnalyzer metadataAnalyzer,
+            IStoragePathResolver pathResolver,
+            IStorageTransactionCoordinator transactionCoordinator,
+            IStoragePhysicalPhaseExecutor physicalPhaseExecutor)
         {
             _logger = logger;
+            _validationPipeline = validationPipeline;
             _metadataAnalyzer = metadataAnalyzer;
             _pathResolver = pathResolver;
+            _transactionCoordinator = transactionCoordinator;
+            _physicalPhaseExecutor = physicalPhaseExecutor;
         }
 
         public async Task<AlmacenarDocumentoResult> ExecuteAsync(StorageContext context)
@@ -39,27 +46,69 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 throw new ArgumentException("RequestId requerido", nameof(context));
             }
 
-            _logger.LogInformation("Orchestrator iniciado requestId={RequestId}", context.RequestId);
+            _logger.LogInformation(
+                "Orchestrator iniciado requestId={RequestId} nombreGabinete={NombreGabinete} usuarioId={UsuarioId}",
+                context.RequestId,
+                context.NombreGabinete,
+                context.UsuarioId);
 
-            if (_metadataAnalyzer != null && _pathResolver != null && context.Command?.Documentos?.Count > 0)
+            var validationResult = await _validationPipeline.ValidateAsync(context);
+            if (!validationResult.IsValid)
             {
-                var archivosOrigen = context.Command.Documentos
-                    .Select(d => _pathResolver.GetTemporaryFilePath(context.RutaTemporalId, d.ArchivoTemporalId))
-                    .ToList();
-
-                context.PhysicalMetadata = await _metadataAnalyzer.AnalyzeAsync(context, archivosOrigen);
+                _logger.LogWarning(
+                    "Orchestrator detenido por validaciones requestId={RequestId} cantidadErrores={CantidadErrores}",
+                    context.RequestId,
+                    validationResult.Errors.Count);
+                throw new StorageValidationException(validationResult.Errors);
             }
 
-            // Pipeline futuro: validacion, transaccion, filesystem, xml y compensaciones.
-            await Task.CompletedTask;
+            if (context.Command == null || context.Command.Documentos == null || context.Command.Documentos.Count == 0)
+            {
+                throw new StorageValidationException(
+                [
+                    new StorageError
+                    {
+                        Code = "DOC_REQUIRED",
+                        Message = "Debe existir al menos un documento"
+                    }
+                ]);
+            }
+
+            var archivosOrigen = context.Command.Documentos
+                .Select(d => _pathResolver.GetTemporaryFilePath(context.RutaTemporalId, d.ArchivoTemporalId))
+                .ToList();
+
+            context.PhysicalMetadata = await _metadataAnalyzer.AnalyzeAsync(context, archivosOrigen);
+            if (context.PhysicalMetadata == null || context.PhysicalMetadata.NumeroPaginas <= 0)
+            {
+                throw new StoragePhysicalException("No fue posible determinar metadata física del documento");
+            }
+
+            var transactionResult = await _transactionCoordinator.ExecuteAsync(context);
+            if (!transactionResult.Success || transactionResult.IdentityReservation.Identity.IdAlmacen <= 0)
+            {
+                throw new StorageTransactionException("No fue posible reservar identidad de almacenamiento");
+            }
+
+            var physicalStatus = await _physicalPhaseExecutor.ExecuteAsync(context, transactionResult);
+            if (physicalStatus.Estado != StorageDocumentState.Completed || physicalStatus.IdAlmacen <= 0)
+            {
+                throw new StoragePhysicalException("La fase física no finalizó correctamente");
+            }
+
+            _logger.LogInformation(
+                "Orchestrator completado requestId={RequestId} idAlmacen={IdAlmacen} estado={Estado}",
+                context.RequestId,
+                physicalStatus.IdAlmacen,
+                physicalStatus.Estado);
 
             return new AlmacenarDocumentoResult
             {
-                IdAlmacen = 0,
-                IdRegistroProduccionDocumental = null,
-                NombreArchivoFinal = string.Empty,
+                IdAlmacen = physicalStatus.IdAlmacen,
+                IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
+                NombreArchivoFinal = physicalStatus.NombreArchivoFinal,
                 RequestId = context.RequestId,
-                Estado = StorageDocumentState.Pending
+                Estado = physicalStatus.Estado
             };
         }
     }
