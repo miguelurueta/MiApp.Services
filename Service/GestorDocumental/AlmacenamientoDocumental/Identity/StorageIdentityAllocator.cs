@@ -69,7 +69,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
             {
                 throw new ArgumentNullException(nameof(transaction));
             }
-
+            //// Se resuelve el numero de paginas del documento a partir del contexto, validando que sea un valor positivo
             var paginasDocumento = ResolveNumeroPaginasDocumento(context);
 
             _logger.LogInformation(
@@ -96,7 +96,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 systemRow.ProxId,
                 systemRow.NumCarp,
                 systemRow.NumPagCarp);
-
+            
             var reservation = _identityPolicy.Calculate(systemRow, paginasDocumento);
 
             var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
@@ -104,7 +104,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 reservation.Identity.Disco,
                 connection,
                 transaction);
-
+            ///// Se valida que el disco tenga capacidad disponible para la reserva, lanzando una excepcion si no es asi
             _storageDiskQuotaPolicy.ValidateDiskAvailable(diskStatus);
 
             _logger.LogInformation(

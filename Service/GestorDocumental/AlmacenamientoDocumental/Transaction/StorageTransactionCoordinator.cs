@@ -55,7 +55,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _workflowStorageLogService = workflowStorageLogService;
             _storagePhysicalPathService = storagePhysicalPathService;
         }
-
+        /// <summary>
+        ///ResolveNumeroPaginas:Implementa la validación del numero de páginas del documento a almacenar, si el contexto no tiene el numero de paginas se intenta resolver a partir del comando, si el comando no tiene el numero de paginas se intenta resolver a partir de la suma de las paginas de los documentos, 
+        ///si no se puede resolver el numero de paginas se lanza una excepcion y se revierte la transaccion, si el numero de paginas no viene en en el contexto en la variale PhysicalMetadata.NumeroPaginas se asume que el numero de paginas del numero de matriz de documentos a almacenar
+        ///LockByGabinenteAsync: Implementa el bloqueo de la tabla SYSTEM1 para bloquear los valores ProxId, Disco, Numcarpetas, NumeroPaginas
+        ///Calculate : Implementa el calculo del nuevo numero de imagenes y paginas de carpeta a partir de la reserva realizada y el numero de paginas del documento a almacenar, si el nuevo numero de imagenes supera el limite de 300 incrementa el valor de 
+        ///la variable NumPagCarp en 1 por cada 300 imagenes, por ejemplo si el nuevo numero de imagenes es 350 se incrementa NumPagCarp en 1, si el nuevo numero de imagenes es 650 se incrementa NumPagCarp en 2, si el nuevo numero de imagenes es 250 se incrementa NumPagCarp en 0
+        ///Incremetna en 1 numero de proxid
+        /// </summary>
+        /// <param name="context"></param>
+        /// <returns></returns>
+        /// <exception cref="ArgumentNullException"></exception>
+        /// <exception cref="StorageTransactionException"></exception>
         public async Task<StorageTransactionResult> ExecuteAsync(StorageContext context)
         {
             if (context == null)
@@ -94,7 +105,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.DefaultDbAlias,
                     context.UsuarioId,
                     context.NombreGabinete);
-                ///// Fase 1: Reservar identidad y actualizar cuota de disco
+                ///// Fase 1: Reservar identidad y actualizar cuota de disco y paginas 
+              
                 reservation = await _identityAllocator.ReserveAsync(context, connection, transaction);
 
                 var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
@@ -107,7 +119,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 {
                     throw new StorageTransactionException("No existe configuracion de disco_detalle para la reserva actual");
                 }
-
+                //// Fase 2: Calcular nuevo numero de imagenes y paginas de carpeta y actualizar disco_detalle
                 var numeroPaginasDocumento = ResolveNumeroPaginasDocumento(context);
                 var nuevoNumeroImagenes = checked(diskStatus.NumeroImagenes + numeroPaginasDocumento);
 
@@ -118,7 +130,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     diskStatus.NumeroImagenes,
                     nuevoNumeroImagenes,
                     reservation.NewFolderPages);
-
+                ///// Si el nuevo numero de imagenes supera el limite de 300 incrementa el valor de la variable NumPagCarp en 1 por cada 300 imagenes, por ejemplo si el nuevo numero de imagenes es 350 se incrementa NumPagCarp en 1, si el nuevo numero de imagenes es 650 se incrementa NumPagCarp en 2,
+                ///si el nuevo numero de imagenes es 250 se incrementa NumPagCarp en 0
                 var rows = await _storageDiskQuotaRepository.UpdateDiskUsageAsync(
                     new DiskQuotaUpdateModel
                     {
