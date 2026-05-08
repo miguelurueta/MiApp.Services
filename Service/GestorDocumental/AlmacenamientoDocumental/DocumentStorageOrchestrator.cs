@@ -1,7 +1,9 @@
+using System.Linq;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compensation;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction;
@@ -17,6 +19,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
         private readonly IStoragePathResolver _pathResolver;
         private readonly IStorageTransactionCoordinator _transactionCoordinator;
         private readonly IStoragePhysicalPhaseExecutor _physicalPhaseExecutor;
+        private readonly IStorageDbCompensationService _storageDbCompensationService;
 
         public DocumentStorageOrchestrator(
             ILogger<DocumentStorageOrchestrator> logger,
@@ -24,7 +27,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             IStorageDocumentMetadataAnalyzer metadataAnalyzer,
             IStoragePathResolver pathResolver,
             IStorageTransactionCoordinator transactionCoordinator,
-            IStoragePhysicalPhaseExecutor physicalPhaseExecutor)
+            IStoragePhysicalPhaseExecutor physicalPhaseExecutor,
+            IStorageDbCompensationService storageDbCompensationService)
         {
             _logger = logger;
             _validationPipeline = validationPipeline;
@@ -32,6 +36,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             _pathResolver = pathResolver;
             _transactionCoordinator = transactionCoordinator;
             _physicalPhaseExecutor = physicalPhaseExecutor;
+            _storageDbCompensationService = storageDbCompensationService;
         }
 
         public async Task<AlmacenarDocumentoResult> ExecuteAsync(StorageContext context)
@@ -46,6 +51,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 throw new ArgumentException("RequestId requerido", nameof(context));
             }
 
+            StorageTransactionResult? transactionResult = null;
             try
             {
                 _logger.LogInformation(
@@ -86,7 +92,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     throw new StoragePhysicalException("No fue posible determinar metadata física del documento");
                 }
 
-                var transactionResult = await _transactionCoordinator.ExecuteAsync(context);
+                transactionResult = await _transactionCoordinator.ExecuteAsync(context);
                 if (!transactionResult.Success || transactionResult.IdentityReservation.Identity.IdAlmacen <= 0)
                 {
                     throw new StorageTransactionException("No fue posible reservar identidad de almacenamiento");
@@ -113,6 +119,21 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     Estado = physicalStatus.Estado
                 };
             }
+            catch (StoragePhysicalException ex) when (transactionResult != null && transactionResult.Success)
+            {
+                var compensationPlan = BuildDbCompensationPlan(context, transactionResult);
+                var compensationResult = await _storageDbCompensationService.ExecuteAsync(compensationPlan);
+
+                _logger.LogWarning(
+                    ex,
+                    "Fallo físico post-commit requestId={RequestId} idAlmacen={IdAlmacen} compensationEstado={CompensationEstado} compensationDuracionMs={CompensationDuracionMs}",
+                    context.RequestId,
+                    transactionResult.IdentityReservation.Identity.IdAlmacen,
+                    compensationResult.Estado.ToString().ToUpperInvariant(),
+                    compensationResult.DuracionMs);
+
+                throw;
+            }
             catch (StorageException ex)
             {
                 _logger.LogError(
@@ -131,6 +152,54 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     context.NombreGabinete);
                 throw new StorageTransactionException("Error general en la orquestación de almacenamiento", ex);
             }
+        }
+
+        private static StorageCompensationDbPlan BuildDbCompensationPlan(
+            StorageContext context,
+            StorageTransactionResult transactionResult)
+        {
+            var command = context.Command;
+            var identity = transactionResult.IdentityReservation.Identity;
+            var paginas = ResolveNumeroPaginasCompensacion(context);
+
+            return new StorageCompensationDbPlan
+            {
+                RequestId = context.RequestId,
+                DefaultDbAlias = context.DefaultDbAlias,
+                NombreGabinete = context.NombreGabinete,
+                IdAlmacen = identity.IdAlmacen,
+                Disco = identity.Disco,
+                NumeroPaginasDocumento = paginas,
+                PreviousFolderPages = transactionResult.IdentityReservation.PreviousFolderPages,
+                NewFolderPages = transactionResult.IdentityReservation.NewFolderPages,
+                IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
+                WorkflowLogInserted = transactionResult.WorkflowLogInserted,
+                IdExpediente = command?.Expediente?.IdExpediente,
+                IdUnidadConservacion = command?.Expediente?.IdUnidadConservacion,
+                ExpedienteUnidadResult = transactionResult.ExpedienteUnidadResult
+            };
+        }
+
+        private static int ResolveNumeroPaginasCompensacion(StorageContext context)
+        {
+            if (context.PhysicalMetadata?.NumeroPaginas > 0)
+            {
+                return context.PhysicalMetadata.NumeroPaginas;
+            }
+
+            var command = context.Command;
+            if (command == null)
+            {
+                return 1;
+            }
+
+            if (command.NumeroPaginasDeclaradas > 0)
+            {
+                return command.NumeroPaginasDeclaradas;
+            }
+
+            var sumPaginas = command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            return sumPaginas > 0 ? sumPaginas : 1;
         }
     }
 }
