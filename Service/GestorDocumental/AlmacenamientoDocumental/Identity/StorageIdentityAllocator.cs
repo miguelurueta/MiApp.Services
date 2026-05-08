@@ -28,7 +28,23 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
             _storageDiskQuotaPolicy = storageDiskQuotaPolicy;
             _logger = logger;
         }
-
+       /// <summary>
+       /// Reserves a new storage identity for a document within the specified storage context, ensuring all necessary
+       /// resources are available and concurrency is managed.
+       /// </summary>
+       /// <remarks>This method performs the reservation within the provided transaction and ensures that
+       /// all necessary records are locked to prevent concurrent modifications. The caller is responsible for managing
+       /// the transaction's lifetime and committing or rolling back as appropriate.</remarks>
+       /// <param name="context">The storage context containing information about the current request, including the target cabinet and user
+       /// details. Cannot be null.</param>
+       /// <param name="connection">An open database connection to be used for the reservation operation. The connection must be open and cannot
+       /// be null.</param>
+       /// <param name="transaction">The database transaction within which the reservation will be performed. Cannot be null.</param>
+       /// <returns>A task that represents the asynchronous operation. The task result contains a
+       /// StorageIdentityReservationResult with details of the reserved storage identity.</returns>
+       /// <exception cref="ArgumentNullException">Thrown if context, connection, or transaction is null.</exception>
+       /// <exception cref="StorageTransactionException">Thrown if the database connection is not open, if the required system configuration does not exist for the
+       /// specified cabinet, or if a concurrency conflict occurs during the reservation update.</exception>
         public async Task<StorageIdentityReservationResult> ReserveAsync(
             StorageContext context,
             IDbConnection connection,
