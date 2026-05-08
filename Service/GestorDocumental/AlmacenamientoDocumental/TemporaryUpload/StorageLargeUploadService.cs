@@ -16,12 +16,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
     {
         private readonly IStorageUploadSessionStore _sessionStore;
         private readonly IStorageUploadPathResolver _pathResolver;
+        private readonly IStorageUploadPolicy _policy;
         private readonly StorageUploadOptions _options;
         private readonly ILogger<StorageLargeUploadService> _logger;
 
         public StorageLargeUploadService(
             IStorageUploadSessionStore sessionStore,
             IStorageUploadPathResolver pathResolver,
+            IStorageUploadPolicy? policy,
             IOptions<StorageUploadOptions>? options,
             ILogger<StorageLargeUploadService> logger)
         {
@@ -29,32 +31,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             _pathResolver = pathResolver;
             _logger = logger;
             _options = options?.Value ?? new StorageUploadOptions();
+            _policy = policy ?? new StorageUploadPolicy();
         }
 
         public async Task<StorageUploadInitResult> InitAsync(StorageUploadInitRequestDto request, int usuarioId)
         {
-            if (request == null)
-            {
-                throw new InvalidOperationException("Request upload requerido");
-            }
-
-            if (usuarioId <= 0)
-            {
-                throw new InvalidOperationException("UsuarioId inválido");
-            }
-
-            if (request.TamanoBytes <= 0 || request.TamanoBytes > _options.MaxFileSizeBytes)
-            {
-                throw new InvalidOperationException("UPLOAD_FILE_TOO_LARGE");
-            }
-
-            if (request.NumeroChunks <= 0)
-            {
-                throw new InvalidOperationException("NumeroChunks inválido");
-            }
-
-            var extension = NormalizeExtension(request.Extension);
-            ValidateAllowedExtension(extension);
+            var extension = _policy.ValidateInitAndNormalizeExtension(request, usuarioId, _options);
 
             var rutaTemporalId = $"usr_{usuarioId}_{Guid.NewGuid():N}";
             var archivoTemporalId = $"af_{Guid.NewGuid():N}{extension}";
@@ -69,7 +51,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
                 Extension = extension,
                 TamanoBytesEsperado = request.TamanoBytes,
                 TamanoBytesRecibido = 0,
-                HashSha256Esperado = NormalizeHash(request.HashSha256Esperado),
+                HashSha256Esperado = _policy.NormalizeExpectedHash(request.HashSha256Esperado),
                 NumeroChunks = request.NumeroChunks,
                 Estado = StorageTemporaryUploadState.InProgress,
                 CreatedAtUtc = now,
@@ -103,22 +85,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             int usuarioId)
         {
             var metadata = await GetOwnedSessionOrThrow(rutaTemporalId, archivoTemporalId, usuarioId);
-            ValidateInProgress(metadata);
-
-            if (chunkIndex < 0 || chunkIndex >= metadata.NumeroChunks)
-            {
-                throw new InvalidOperationException("UPLOAD_INVALID_CHUNK");
-            }
-
-            if (totalChunks != metadata.NumeroChunks)
-            {
-                throw new InvalidOperationException("UPLOAD_INVALID_CHUNK");
-            }
-
-            if (contentLength <= 0 || contentLength > _options.ChunkSizeBytes)
-            {
-                throw new InvalidOperationException("UPLOAD_INVALID_CHUNK");
-            }
+            _policy.ValidateInProgress(metadata);
+            _policy.ValidateChunk(metadata, chunkIndex, totalChunks, contentLength, _options);
 
             var chunkPath = _pathResolver.GetChunkPath(rutaTemporalId, chunkIndex);
             Directory.CreateDirectory(Path.GetDirectoryName(chunkPath)!);
@@ -169,7 +137,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
         public async Task CompleteAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId)
         {
             var metadata = await GetOwnedSessionOrThrow(rutaTemporalId, archivoTemporalId, usuarioId);
-            ValidateInProgress(metadata);
+            _policy.ValidateInProgress(metadata);
 
             var received = metadata.ChunksRecibidos.Distinct().OrderBy(x => x).ToList();
             if (received.Count != metadata.NumeroChunks)
@@ -205,24 +173,31 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             }
 
             var finalInfo = new FileInfo(tempFinalPath);
-            if (finalInfo.Length != metadata.TamanoBytesEsperado)
+            try
+            {
+                _policy.ValidateCompletedFileSize(finalInfo.Length, metadata.TamanoBytesEsperado);
+            }
+            catch
             {
                 File.Delete(tempFinalPath);
                 metadata.Estado = StorageTemporaryUploadState.Failed;
                 metadata.UpdatedAtUtc = DateTime.UtcNow;
                 await _sessionStore.SaveAsync(metadata);
-                throw new InvalidOperationException("UPLOAD_INVALID_CHUNK");
+                throw;
             }
 
             var hash = ToHex(sha256.GetHashAndReset());
-            if (!string.IsNullOrWhiteSpace(metadata.HashSha256Esperado)
-                && !string.Equals(hash, metadata.HashSha256Esperado, StringComparison.OrdinalIgnoreCase))
+            try
+            {
+                _policy.ValidateCompletedHash(metadata.HashSha256Esperado, hash);
+            }
+            catch
             {
                 File.Delete(tempFinalPath);
                 metadata.Estado = StorageTemporaryUploadState.Failed;
                 metadata.UpdatedAtUtc = DateTime.UtcNow;
                 await _sessionStore.SaveAsync(metadata);
-                throw new InvalidOperationException("UPLOAD_HASH_MISMATCH");
+                throw;
             }
 
             File.Copy(tempFinalPath, finalPath, true);
@@ -285,62 +260,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             }
 
             return metadata;
-        }
-
-        private static void ValidateInProgress(StorageTemporaryUploadMetadata metadata)
-        {
-            if (!string.Equals(metadata.Estado, StorageTemporaryUploadState.InProgress, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("UPLOAD_INVALID_CHUNK");
-            }
-        }
-
-        private void ValidateAllowedExtension(string extension)
-        {
-            if (_options.AllowedExtensions == null || _options.AllowedExtensions.Length == 0)
-            {
-                return;
-            }
-
-            if (!_options.AllowedExtensions.Any(e => string.Equals(NormalizeExtension(e), extension, StringComparison.OrdinalIgnoreCase)))
-            {
-                throw new InvalidOperationException("UPLOAD_EXTENSION_NOT_ALLOWED");
-            }
-        }
-
-        private static string NormalizeExtension(string extension)
-        {
-            var value = extension?.Trim() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                throw new InvalidOperationException("UPLOAD_EXTENSION_NOT_ALLOWED");
-            }
-
-            if (!value.StartsWith('.'))
-            {
-                value = "." + value;
-            }
-
-            return value.ToLowerInvariant();
-        }
-
-        private static string? NormalizeHash(string? hash)
-        {
-            if (string.IsNullOrWhiteSpace(hash))
-            {
-                return null;
-            }
-
-            var value = hash.Trim().ToLowerInvariant();
-            foreach (var c in value)
-            {
-                if (!Uri.IsHexDigit(c))
-                {
-                    throw new InvalidOperationException("UPLOAD_HASH_MISMATCH");
-                }
-            }
-
-            return value;
         }
 
         private long SumChunkBytes(string rutaTemporalId, IEnumerable<int> chunks)
