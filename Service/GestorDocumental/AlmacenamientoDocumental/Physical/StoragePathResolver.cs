@@ -1,4 +1,7 @@
+using System;
 using System.IO;
+using Microsoft.Extensions.Options;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical
@@ -6,6 +9,21 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
     public sealed class StoragePathResolver : IStoragePathResolver
     {
         private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
+        private readonly string _tempRoot;
+
+        public StoragePathResolver()
+        {
+            _tempRoot = Path.Combine(Path.GetTempPath(), "docuarchi", "storage-temp");
+        }
+
+        public StoragePathResolver(IOptions<StoragePathOptions>? pathOptions)
+            : this()
+        {
+            if (!string.IsNullOrWhiteSpace(pathOptions?.Value?.Temp))
+            {
+                _tempRoot = pathOptions.Value.Temp.Trim();
+            }
+        }
 
         public string GetStorageRoot(string nombreGabinete)
         {
@@ -54,7 +72,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             ValidateSafeSegment(rutaTemporalId, "rutaTemporalId");
             ValidateSafeFileId(archivoTemporalId, "archivoTemporalId");
 
-            var tempRoot = Path.Combine(Path.GetTempPath(), "docuarchi", "storage-temp");
+            var tempRoot = _tempRoot;
             var path = Path.GetFullPath(Path.Combine(tempRoot, rutaTemporalId.Trim(), archivoTemporalId.Trim()));
             EnsureUnderRoot(path, tempRoot);
             return path;

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -8,13 +8,25 @@ using MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
 {
     public sealed class AlmacenarDocumentoUseCase : IAlmacenarDocumentoUseCase
     {
         private readonly IDocumentStorageOrchestrator _orchestrator;
+        private readonly IStorageLargeUploadService? _largeUploadService;
         private readonly ILogger<AlmacenarDocumentoUseCase> _logger;
+
+        public AlmacenarDocumentoUseCase(
+            IDocumentStorageOrchestrator orchestrator,
+            IStorageLargeUploadService largeUploadService,
+            ILogger<AlmacenarDocumentoUseCase> logger)
+        {
+            _orchestrator = orchestrator;
+            _largeUploadService = largeUploadService;
+            _logger = logger;
+        }
 
         public AlmacenarDocumentoUseCase(
             IDocumentStorageOrchestrator orchestrator,
@@ -75,6 +87,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 if (string.IsNullOrWhiteSpace(request.NombreDocumento))
                 {
                     return Validation("nombreDocumento", "NombreDocumento requerido");
+                }
+
+                if (_largeUploadService != null)
+                {
+                    await _largeUploadService.EnsureCompletedAsync(
+                        request.RutaTemporalId,
+                        request.Documentos.Select(d => d.ArchivoTemporalId).ToList(),
+                        usuarioId);
                 }
 
                 var command = new AlmacenarDocumentoCommand
