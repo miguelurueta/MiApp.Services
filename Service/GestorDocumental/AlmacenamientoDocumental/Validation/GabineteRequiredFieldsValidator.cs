@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -10,6 +11,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 {
     public sealed class GabineteRequiredFieldsValidator : BaseStorageValidator
     {
+        private static readonly string[] SupportedTypes = ["VARCHAR", "CHAR", "INT", "DATE", "DATETIME", "TEXT", "LONGTEXT"];
         private readonly IStorageGabineteMetadataProvider _metadataProvider;
         private readonly ILogger<GabineteRequiredFieldsValidator> _logger;
 
@@ -46,27 +48,24 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                         : context.Command.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>())
                     .ToList();
 
-                if (metadata.Count != requestFields.Count)
-                {
-                    _logger.LogWarning(
-                        "Mismatch metadata/datos requestId={RequestId} cantidadCamposRequest={CamposRequest} cantidadCamposMetadata={CamposMetadata}",
-                        context.RequestId,
-                        requestFields.Count,
-                        metadata.Count);
-                    AddError(errors, "GAB_FIELDS_MISMATCH", "Cantidad de campos no coincide con metadata del gabinete");
-                }
-
-                var metadataNames = metadata
-                    .Select(m => m.FieldName)
-                    .Where(n => !string.IsNullOrWhiteSpace(n))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var metadataByName = metadata
+                    .Where(m => !string.IsNullOrWhiteSpace(m.FieldName))
+                    .ToDictionary(m => m.FieldName, m => m, StringComparer.OrdinalIgnoreCase);
 
                 foreach (var requestField in requestFields)
                 {
-                    if (!metadataNames.Contains(requestField.NombreCampo))
+                    if (!metadataByName.TryGetValue(requestField.NombreCampo, out var fieldMetadata))
                     {
                         AddError(errors, "GAB_FIELD_UNKNOWN", $"Campo no reconocido: {requestField.NombreCampo}");
+                        continue;
                     }
+
+                    if (!fieldMetadata.IsPhysicalColumnPresent)
+                    {
+                        AddError(errors, "GAB_SCHEMA_MISMATCH", $"Campo no existe fisicamente en tabla: {fieldMetadata.FieldName}");
+                    }
+
+                    ValidateTypeAndLength(fieldMetadata, requestField.Valor, errors);
                 }
 
                 if (!context.Command.EvaluarCamposObligatorios)
@@ -93,6 +92,67 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             {
                 _logger.LogError(ex, "Error consultando metadata gabinete requestId={RequestId}", context.RequestId);
                 AddError(errors, "GAB_FIELDS_NOT_FOUND", "Error consultando metadata de gabinete");
+            }
+        }
+
+        private static void ValidateTypeAndLength(
+            GabineteFieldMetadata metadata,
+            string? value,
+            List<StorageError> errors)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+
+            var normalizedType = metadata.NormalizedType?.Trim().ToUpperInvariant() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(normalizedType))
+            {
+                return;
+            }
+
+            if (!SupportedTypes.Contains(normalizedType, StringComparer.Ordinal))
+            {
+                AddError(errors, "GAB_TYPE_UNSUPPORTED", $"Tipo no soportado para campo {metadata.FieldName}: {metadata.DeclaredType}");
+                return;
+            }
+
+            if (!IsCompatibleValue(normalizedType, value))
+            {
+                AddError(errors, "GAB_FIELD_TYPE_INVALID", $"Tipo invalido para campo {metadata.FieldName}: esperado {normalizedType}");
+                return;
+            }
+
+            if ((normalizedType is "VARCHAR" or "CHAR")
+                && metadata.MaxLength.HasValue
+                && value.Length > metadata.MaxLength.Value)
+            {
+                AddError(
+                    errors,
+                    "GAB_FIELD_LENGTH_INVALID",
+                    $"Longitud invalida para campo {metadata.FieldName}: max {metadata.MaxLength.Value}");
+            }
+        }
+
+        private static bool IsCompatibleValue(string normalizedType, string value)
+        {
+            switch (normalizedType)
+            {
+                case "INT":
+                    return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
+                case "DATE":
+                    return DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+                        || DateTime.TryParse(value, CultureInfo.CurrentCulture, DateTimeStyles.None, out _);
+                case "DATETIME":
+                    return DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+                        || DateTime.TryParse(value, CultureInfo.CurrentCulture, DateTimeStyles.None, out _);
+                case "VARCHAR":
+                case "CHAR":
+                case "TEXT":
+                case "LONGTEXT":
+                    return true;
+                default:
+                    return false;
             }
         }
     }
