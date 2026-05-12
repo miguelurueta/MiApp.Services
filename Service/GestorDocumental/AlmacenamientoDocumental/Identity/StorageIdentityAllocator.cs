@@ -105,13 +105,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 connection,
                 transaction);
             ///// Se valida que el disco tenga capacidad disponible para la reserva, lanzando una excepcion si no es asi
-            _storageDiskQuotaPolicy.ValidateDiskAvailable(diskStatus);
+            _storageDiskQuotaPolicy.ValidateDiskAvailable(diskStatus, systemRow.TamDisc);
 
             _logger.LogInformation(
-                "disco_detalle bloqueado requestId={RequestId} disco={Disco} estadoDisco={EstadoDisco}",
+                "disco_detalle bloqueado requestId={RequestId} disco={Disco} tamDisc={TamDisc} estadoDisco={EstadoDisco} numeroImagenes={NumeroImagenes}",
                 context.RequestId,
                 diskStatus?.Disco,
-                diskStatus?.EstadoDisco);
+                systemRow.TamDisc,
+                diskStatus?.EstadoDisco,
+                diskStatus?.NumeroImagenes);
 
             var rows = await _systemStorageRepository.UpdateReservationAsync(
                 context.NombreGabinete,
