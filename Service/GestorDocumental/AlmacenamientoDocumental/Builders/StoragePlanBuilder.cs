@@ -49,14 +49,22 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
                 throw new StoragePhysicalException("No hay documentos para plan físico");
             }
 
-            var tipoDocumento = command.Trd?.IdTipoDocumento ?? 0;
-            if (tipoDocumento <= 0)
+            var technicalClassification = context.ExtensionClassification;
+            if (technicalClassification == null)
             {
-                throw new StoragePhysicalException("IdTipoDocumento requerido para naming legacy");
+                var extensionFallback = command.Documentos.FirstOrDefault()?.Extension;
+                if (string.IsNullOrWhiteSpace(extensionFallback))
+                {
+                    extensionFallback = context.PhysicalMetadata?.Formato;
+                }
+
+                technicalClassification = await _extensionResolver.ResolveByExtensionAsync(
+                    extensionFallback ?? string.Empty,
+                    context.DefaultDbAlias);
+                context.ExtensionClassification = technicalClassification;
             }
 
-            var extension = await _extensionResolver.ResolveAsync(tipoDocumento, context.DefaultDbAlias);
-            var naming = _namingService.Generate(identity.IdAlmacen, extension);
+            var naming = _namingService.Generate(identity.IdAlmacen, technicalClassification.ExtensionNormalizada);
 
             var physicalPath = await _physicalPathService.ResolveAsync(context, identity);
 
