@@ -108,11 +108,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
             _storageDiskQuotaPolicy.ValidateDiskAvailable(diskStatus, systemRow.TamDisc);
 
             _logger.LogInformation(
-                "disco_detalle bloqueado requestId={RequestId} disco={Disco} tamDisc={TamDisc} estadoDisco={EstadoDisco} numeroImagenes={NumeroImagenes}",
+                "disco_detalle bloqueado requestId={RequestId} disco={Disco} tamDisc={TamDisc} numeroImagenes={NumeroImagenes}",
                 context.RequestId,
                 diskStatus?.Disco,
                 systemRow.TamDisc,
-                diskStatus?.EstadoDisco,
                 diskStatus?.NumeroImagenes);
 
             var rows = await _systemStorageRepository.UpdateReservationAsync(

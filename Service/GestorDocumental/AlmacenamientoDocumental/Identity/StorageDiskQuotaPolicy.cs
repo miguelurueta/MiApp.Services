@@ -1,4 +1,3 @@
-using System;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 
@@ -44,11 +43,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 throw new StorageTransactionException($"Disco {status.Disco} Sobrepaso el limite de capacidad");
             }
 
-            // Compatibilidad opcional: algunos ambientes mantienen ESTADO_DISCO y marcan SL explícitamente.
-            if (string.Equals(status.EstadoDisco, "SL", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new StorageTransactionException($"Disco {status.Disco} Sobrepaso el limite de capacidad");
-            }
         }
     }
 }
