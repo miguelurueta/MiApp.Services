@@ -29,7 +29,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                 throw new StoragePhysicalException("StorageCompensationPlan requerido");
             }
 
-            var rutaFinal = _pathResolver.ResolveSafePath(plan.StorageRoot, plan.RutaFinal);
+            var rutaFinalRelative = Path.IsPathRooted(plan.RutaFinal)
+                ? Path.GetRelativePath(plan.StorageRoot, plan.RutaFinal)
+                : plan.RutaFinal;
+
+            var rutaFinal = _pathResolver.ResolveSafePath(plan.StorageRoot, rutaFinalRelative);
             Directory.CreateDirectory(rutaFinal);
             compensationPlan.DirectoriosCreados.Add(rutaFinal);
 
