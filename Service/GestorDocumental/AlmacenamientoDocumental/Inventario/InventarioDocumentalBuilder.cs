@@ -51,10 +51,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
             var physical = context.PhysicalMetadata ?? throw new InvalidOperationException("Metadata física requerida para inventario");
             var trd = command.Trd;
             var expediente = command.Expediente;
+            var descriptors = context.ResolvedDescriptors;
+            var tipoDocumentoHomologado = ResolveLabel(
+                ResolveLabel(descriptors?.TipoDocumento, trd?.NombreTipoDocumento),
+                ResolveCampoIndexacion(context, "TIPODOCUMENTO"));
 
             var tieneExpediente = expediente?.IdExpediente.HasValue == true && expediente.IdExpediente.Value > 0;
             var tieneUnidad = expediente?.IdUnidadConservacion.HasValue == true && expediente.IdUnidadConservacion.Value > 0;
-
             var estadoArchivo = (tieneExpediente || tieneUnidad) ? 0 : 1;
 
             int? idTipoUnidadDocumental = context.ExpedienteUnidadResult?.IdTipoUnidadDocumental;
@@ -78,26 +81,28 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
                 FechaDocumento = DateTime.UtcNow,
                 IdAreaDepartamento = trd?.IdArea,
                 IdSerieDocumento = trd?.IdSerie,
-                SerieDocumento = trd?.NombreSerie,
+                SerieDocumento = ResolveLabel(descriptors?.NombreSerie, trd?.NombreSerie),
                 IdSubserieDocumento = trd?.IdSubSerie,
-                SubserieDocumento = trd?.NombreSubSerie,
+                SubserieDocumento = ResolveLabel(descriptors?.NombreSubSerie, trd?.NombreSubSerie),
                 IdTipoDocumento = trd?.IdTipoDocumento,
-                DescripcionTipoDocumento = trd?.NombreTipoDocumento,
+                DescripcionTipoDocumento = tipoDocumentoHomologado,
                 FullTextDocumento = BuildFullText(context),
                 IdDocumentoDocuarchiAlmacen = identity.IdAlmacen,
                 EstadoDocumentoArchivo = estadoArchivo,
                 NombreGabinete = command.NombreGabinete,
                 NumeroFolios = physical.NumeroPaginas,
                 IdExpediente = expediente?.IdExpediente,
-                Expediente = expediente?.NombreExpediente,
+                Expediente = ResolveLabel(descriptors?.NombreExpediente, expediente?.NombreExpediente),
                 IdTipoExpediente = expediente?.IdTipoExpediente,
                 IdTipoUnidadConservacion = expediente?.IdTipoUnidadConservacion,
                 IdUnidadConservacion = expediente?.IdUnidadConservacion,
                 IdClaseDocumento = expediente?.IdClaseDocumento,
-                ClaseDocumento = expediente?.ClaseDocumento,
+                ClaseDocumento = ResolveLabel(descriptors?.ClaseDocumento, expediente?.ClaseDocumento),
                 FechaElaboracion = ParseDate(inventario.FechaElaboracion),
-                UnidadConserva = expediente?.NombreUnidadConservacion,
-                NombreAreaDepartamento = trd?.NombreArea,
+                // Legacy-compatible: this field is FK-constrained in some environments and
+                // must stay NULL in registro_producion_documental to avoid invalid references.
+                UnidadConserva = null,
+                NombreAreaDepartamento = ResolveLabel(descriptors?.NombreArea, trd?.NombreArea),
                 IdTipoUnidadDocumental = idTipoUnidadDocumental,
                 IdEmpresaDocumento = inventario.IdEmpresa,
                 RadicadoDocumento = inventario.Radicado,
@@ -142,7 +147,39 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
 
             return DateTime.TryParse(input.Trim(), out var parsed) ? parsed : null;
         }
+
+        private static string? ResolveLabel(string? primary, string? secondary)
+        {
+            if (!string.IsNullOrWhiteSpace(primary))
+            {
+                return primary.Trim();
+            }
+
+            return string.IsNullOrWhiteSpace(secondary) ? null : secondary.Trim();
+        }
+
+        private static string? ResolveCampoIndexacion(StorageContext context, string nombreCampo)
+        {
+            if (string.IsNullOrWhiteSpace(nombreCampo))
+            {
+                return null;
+            }
+
+            var source = context.EffectiveCamposIndexacion.Count > 0
+                ? context.EffectiveCamposIndexacion
+                : context.Command?.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>();
+
+            foreach (var campo in source)
+            {
+                if (!string.Equals(campo.NombreCampo?.Trim(), nombreCampo, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                return string.IsNullOrWhiteSpace(campo.Valor) ? null : campo.Valor.Trim();
+            }
+
+            return null;
+        }
     }
 }
-
-

@@ -1,4 +1,5 @@
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente
 {
@@ -8,6 +9,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             StorageContext context,
             long idRegistroProduccionDocumental,
             ExpedienteInfoModel expediente,
-            IndiceElectronicoCalculationResult calculation);
+            IndiceElectronicoCalculationResult calculation,
+            StorageNamingResult naming,
+            StoragePhysicalPathModel physicalPath);
     }
 }

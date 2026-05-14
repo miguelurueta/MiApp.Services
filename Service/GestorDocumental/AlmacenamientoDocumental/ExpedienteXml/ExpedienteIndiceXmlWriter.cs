@@ -1,4 +1,6 @@
-﻿using System.Xml;
+﻿using System.Globalization;
+using System.Text;
+using System.Xml;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml;
 
@@ -35,46 +37,53 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var backupPath = fullPath + ".bak";
             var xml = new XmlDocument
             {
-                PreserveWhitespace = true
+                PreserveWhitespace = false
             };
 
             xml.Load(fullPath);
 
-            var ns = xml.DocumentElement?.NamespaceURI ?? string.Empty;
             var parent = xml.GetElementsByTagName("tipodocumentoFoliado")
                 .OfType<XmlElement>()
-                .FirstOrDefault();
-
-            if (parent == null)
-            {
-                parent = xml.DocumentElement;
-            }
+                .FirstOrDefault() ?? xml.DocumentElement;
 
             if (parent == null)
             {
                 throw new InvalidOperationException("XML índice no tiene nodo raíz válido");
             }
 
-            var nodoDocumento = xml.CreateElement("DocumentoIndizado", ns);
+            var ordenDocumento = document.OrdenDocumentoExpediente > 0
+                ? document.OrdenDocumentoExpediente
+                : GetNextOrdenDocumento(parent);
 
-            Append(xml, nodoDocumento, "Id", document.IdRegistroProduccionDocumental.ToString(), ns);
-            Append(xml, nodoDocumento, "Nombre_Documento", document.NombreDocumento, ns);
-            Append(xml, nodoDocumento, "Tipologia_Documental", document.TipologiaDocumental, ns);
-            Append(xml, nodoDocumento, "Fecha_Creacion_Documento", document.FechaDeclaracionDocumento.ToString("yyyy-MM-dd"), ns);
-            Append(xml, nodoDocumento, "Fecha_Incorporacion_Expediente", document.FechaIncorporacionDocumento.ToString("yyyy-MM-dd"), ns);
-            Append(xml, nodoDocumento, "Valor_Huella", document.ValorHuella, ns);
-            Append(xml, nodoDocumento, "Funcion_Resumen", document.FuncionResumen, ns);
-            Append(xml, nodoDocumento, "Orden_Documento_Expediente", document.OrdenDocumentoExpediente.ToString(), ns);
-            Append(xml, nodoDocumento, "Pagina_Inicio", document.PaginaInicial.ToString(), ns);
-            Append(xml, nodoDocumento, "Pagina_Fin", document.PaginaFinal.ToString(), ns);
-            Append(xml, nodoDocumento, "Formato", document.Formato, ns);
-            Append(xml, nodoDocumento, "Tamano", document.Tamano, ns);
-            Append(xml, nodoDocumento, "Ruta_Documento", document.RutaDocumento, ns);
-            Append(xml, nodoDocumento, "Numero_Folios", document.NumeroFolios.ToString(), ns);
-            Append(xml, nodoDocumento, "Segundo_Nombre", document.SegundoNombreDocumento, ns);
+            var nodoDocumento = xml.CreateElement("DocumentoIndizado", string.Empty);
+
+            Append(xml, nodoDocumento, "Id", document.IdRegistroProduccionDocumental.ToString(CultureInfo.InvariantCulture));
+            Append(xml, nodoDocumento, "Nombre_Documento", NormalizeFileName(document.NombreDocumento));
+            Append(xml, nodoDocumento, "Tipologia_Documental", document.TipologiaDocumental);
+            Append(xml, nodoDocumento, "Fecha_Incorporacion_Expediente", document.FechaIncorporacionDocumento.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture));
+            Append(xml, nodoDocumento, "Valor_Huella", document.ValorHuella);
+            Append(xml, nodoDocumento, "Funcion_Resumen", document.FuncionResumen);
+            Append(xml, nodoDocumento, "Orden_Documento_Expediente", ordenDocumento.ToString(CultureInfo.InvariantCulture));
+            Append(xml, nodoDocumento, "Pagina_Inicio", document.PaginaInicial.ToString(CultureInfo.InvariantCulture));
+            Append(xml, nodoDocumento, "Pagina_Fin", document.PaginaFinal.ToString(CultureInfo.InvariantCulture));
+            Append(xml, nodoDocumento, "Formato", NormalizeExtension(document.Formato));
+            Append(xml, nodoDocumento, "Tamano", NormalizeTamano(document.Tamano));
 
             parent.AppendChild(nodoDocumento);
-            xml.Save(tempPath);
+
+            var settings = new XmlWriterSettings
+            {
+                Encoding = new UTF8Encoding(false),
+                Indent = true,
+                IndentChars = "  ",
+                NewLineChars = "\r\n",
+                NewLineHandling = NewLineHandling.Replace
+            };
+
+            using (var writer = XmlWriter.Create(tempPath, settings))
+            {
+                xml.Save(writer);
+            }
 
             if (File.Exists(backupPath))
             {
@@ -108,11 +117,58 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             };
         }
 
-        private static void Append(XmlDocument xml, XmlElement parent, string name, string? value, string ns)
+        private static int GetNextOrdenDocumento(XmlElement parent)
         {
-            var child = xml.CreateElement(name, ns);
+            var max = 0;
+            foreach (var node in parent.GetElementsByTagName("Orden_Documento_Expediente").OfType<XmlElement>())
+            {
+                if (int.TryParse(node.InnerText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > max)
+                {
+                    max = value;
+                }
+            }
+
+            return max + 1;
+        }
+
+        private static void Append(XmlDocument xml, XmlElement parent, string name, string? value)
+        {
+            var child = xml.CreateElement(name, string.Empty);
             child.InnerText = value ?? string.Empty;
             parent.AppendChild(child);
+        }
+
+        private static string NormalizeTamano(string? tamano)
+        {
+            return (tamano ?? string.Empty).Replace(',', '.');
+        }
+
+        private static string NormalizeFileName(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return string.Empty;
+            }
+
+            var ext = Path.GetExtension(fileName);
+            if (string.IsNullOrWhiteSpace(ext))
+            {
+                return fileName;
+            }
+
+            return Path.GetFileNameWithoutExtension(fileName) + ext.ToUpperInvariant();
+        }
+
+        private static string NormalizeExtension(string? extension)
+        {
+            if (string.IsNullOrWhiteSpace(extension))
+            {
+                return string.Empty;
+            }
+
+            return extension.StartsWith(".", StringComparison.Ordinal)
+                ? extension.ToUpperInvariant()
+                : $".{extension.ToUpperInvariant()}";
         }
     }
 }
