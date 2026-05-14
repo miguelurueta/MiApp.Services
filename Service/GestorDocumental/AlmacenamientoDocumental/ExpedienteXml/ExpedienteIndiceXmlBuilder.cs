@@ -51,10 +51,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var idExpediente = expediente.IdExpediente
                 ?? throw new InvalidOperationException("IdExpediente requerido para XML índice");
 
-            var rutaDocumento = Path.Combine(
-                physicalPath.RutaFinal,
-                naming.NombreArchivoPrincipal);
-
             var numeroFolios = physical.NumeroPaginas;
             if (numeroFolios <= 0)
             {
@@ -65,11 +61,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var paginaFinal = numeroFolios;
             var ordenDocumento = 0;
 
-            var tipologia = context.Command.Trd?.NombreTipoDocumento;
-            if (string.IsNullOrWhiteSpace(tipologia))
-            {
-                tipologia = context.Command.Trd?.IdTipoDocumento?.ToString() ?? "NA";
-            }
+            var tipologia = ResolveTipologia(context);
 
             var fecha = transactionResult.FechaEjecucion == default
                 ? DateTime.UtcNow
@@ -82,8 +74,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 IdRegistroProduccionDocumental = idRegistro,
                 IdAlmacen = transactionResult.IdentityReservation.Identity.IdAlmacen,
                 IdExpediente = idExpediente,
-                NombreDocumento = naming.NombreArchivoPrincipal,
-                SegundoNombreDocumento = naming.SegundoNombre,
+                NombreDocumento = NormalizeFileName(naming.NombreArchivoPrincipal),
+                SegundoNombreDocumento = NormalizeFileName(naming.SegundoNombre),
                 TipologiaDocumental = tipologia,
                 FechaDeclaracionDocumento = fecha,
                 FechaIncorporacionDocumento = fecha,
@@ -92,9 +84,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 OrdenDocumentoExpediente = ordenDocumento,
                 PaginaInicial = paginaInicial,
                 PaginaFinal = paginaFinal,
-                Formato = physical.Formato,
-                Tamano = physical.TamanoLegacy,
-                RutaDocumento = rutaDocumento,
+                Formato = NormalizeExtension(physical.Formato),
+                Tamano = NormalizeTamano(physical.TamanoLegacy),
+                RutaDocumento = Path.Combine(physicalPath.RutaFinal, naming.NombreArchivoPrincipal),
                 NumeroFolios = numeroFolios,
                 Origen = expediente.IdClaseDocumento
             };
@@ -106,5 +98,63 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var hash = SHA256.HashData(bytes);
             return Convert.ToHexString(hash);
         }
+
+        private static string NormalizeTamano(string? tamano)
+        {
+            return (tamano ?? string.Empty).Replace(',', '.');
+        }
+
+        private static string NormalizeFileName(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return string.Empty;
+            }
+
+            var ext = Path.GetExtension(fileName);
+            if (string.IsNullOrWhiteSpace(ext))
+            {
+                return fileName;
+            }
+
+            return Path.GetFileNameWithoutExtension(fileName) + ext.ToUpperInvariant();
+        }
+
+        private static string NormalizeExtension(string? extension)
+        {
+            if (string.IsNullOrWhiteSpace(extension))
+            {
+                return string.Empty;
+            }
+
+            return extension.StartsWith(".", System.StringComparison.Ordinal)
+                ? extension.ToUpperInvariant()
+                : $".{extension.ToUpperInvariant()}";
+        }
+
+        private static string ResolveTipologia(StorageContext context)
+        {
+            var tipologia = context.ResolvedDescriptors?.TipoDocumento;
+            if (!string.IsNullOrWhiteSpace(tipologia))
+            {
+                return tipologia.Trim();
+            }
+
+            tipologia = context.Command?.Trd?.NombreTipoDocumento;
+            if (!string.IsNullOrWhiteSpace(tipologia))
+            {
+                return tipologia.Trim();
+            }
+
+            var idTipoDocumento = context.Command?.Trd?.IdTipoDocumento;
+            if (idTipoDocumento.HasValue && idTipoDocumento.Value > 0)
+            {
+                return idTipoDocumento.Value.ToString();
+            }
+
+            return "NA";
+        }
     }
 }
+
+

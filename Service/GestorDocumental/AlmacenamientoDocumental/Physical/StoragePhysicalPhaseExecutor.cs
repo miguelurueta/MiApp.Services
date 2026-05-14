@@ -123,6 +123,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             try
             {
                 var result = await _expedienteIndiceXmlService.ExecuteAsync(context, transactionResult, naming, physicalPath);
+                _logger.LogInformation(
+                    "resultado XML índice expediente requestId={RequestId} estado={Estado} updated={Updated} ruta={RutaArchivoXml}",
+                    context.RequestId,
+                    result.Estado,
+                    result.Updated,
+                    result.RutaArchivoXml);
                 if (result.Updated && !string.IsNullOrWhiteSpace(result.RutaArchivoXml))
                 {
                     compensationPlan.XmlIndiceExpedienteFinales.Add(result.RutaArchivoXml);

@@ -34,6 +34,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var expResult = transactionResult.ExpedienteUnidadResult;
             if (expResult?.TieneExpediente != true)
             {
+                _logger.LogInformation(
+                    "XML índice omitido requestId={RequestId} estado={Estado}",
+                    context.RequestId,
+                    "NO_EXPEDIENTE");
                 return new ExpedienteIndiceXmlUpdateResult
                 {
                     Updated = false,
@@ -43,6 +47,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
 
             if (transactionResult.IdRegistroProduccionDocumental is null or <= 0)
             {
+                _logger.LogInformation(
+                    "XML índice omitido requestId={RequestId} estado={Estado}",
+                    context.RequestId,
+                    "NO_REGISTRO_PRODUCCION");
                 return new ExpedienteIndiceXmlUpdateResult
                 {
                     Updated = false,
@@ -52,6 +60,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
 
             if (expResult.EstadoExpedienteElectronico != 2)
             {
+                _logger.LogInformation(
+                    "XML índice omitido requestId={RequestId} estado={Estado} estadoExpedienteElectronico={EstadoExpedienteElectronico}",
+                    context.RequestId,
+                    "NO_EXPEDIENTE_ELECTRONICO_LEGACY",
+                    expResult.EstadoExpedienteElectronico);
                 return new ExpedienteIndiceXmlUpdateResult
                 {
                     Updated = false,
@@ -62,7 +75,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var idExpediente = context.Command?.Expediente?.IdExpediente
                 ?? throw new InvalidOperationException("IdExpediente requerido para XML índice");
 
-            var route = await _repository.GetXmlRouteAsync(idExpediente, context.DefaultDbAlias);
+            var disco = transactionResult.IdentityReservation?.Identity?.Disco;
+            var route = await _repository.GetXmlRouteAsync(idExpediente, context.DefaultDbAlias, disco);
             if (route == null || string.IsNullOrWhiteSpace(route.RutaArchivoXml))
             {
                 throw new InvalidOperationException("No se encontró ruta XML del expediente");

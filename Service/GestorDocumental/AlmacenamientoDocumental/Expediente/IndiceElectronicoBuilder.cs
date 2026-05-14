@@ -1,7 +1,8 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using System.Text;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente
 {
@@ -11,7 +12,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             StorageContext context,
             long idRegistroProduccionDocumental,
             ExpedienteInfoModel expediente,
-            IndiceElectronicoCalculationResult calculation)
+            IndiceElectronicoCalculationResult calculation,
+            StorageNamingResult naming,
+            StoragePhysicalPathModel physicalPath)
         {
             if (context == null)
             {
@@ -33,17 +36,25 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 throw new StorageTransactionException("IndiceElectronicoCalculationResult requerido");
             }
 
+            if (naming == null)
+            {
+                throw new StorageTransactionException("StorageNamingResult requerido");
+            }
+
+            if (physicalPath == null)
+            {
+                throw new StorageTransactionException("StoragePhysicalPathModel requerido");
+            }
+
             if (idRegistroProduccionDocumental <= 0)
             {
                 throw new StorageTransactionException("IdRegistroProduccionDocumental inválido");
             }
 
-            var tipologia = (context.Command.Trd?.IdTipoDocumento ?? 0).ToString();
-            var nombreDocumento = string.IsNullOrWhiteSpace(context.NombreDocumento)
-                ? context.Command.NombreDocumento
-                : context.NombreDocumento;
+            var tipologia = ResolveTipologia(context);
+            var nombreDocumento = Required(naming.NombreArchivoPrincipal, "NombreDocumento");
             var formato = context.PhysicalMetadata?.Formato ?? context.Command.Documentos.FirstOrDefault()?.Extension?.Trim() ?? string.Empty;
-            var rutaDocumento = BuildRutaDocumento(context);
+            var rutaDocumento = NormalizePathForDb(Path.Combine(Required(physicalPath.RutaFinal, "RutaFinal"), nombreDocumento));
             var fechaUtc = DateTime.UtcNow;
             var hash = ComputeSha256(
                 idRegistroProduccionDocumental,
@@ -59,7 +70,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             {
                 IdRegistroProduccionDocumental = idRegistroProduccionDocumental,
                 IdExpediente = expediente.IdExpediente,
-                NombreDocumento = Required(nombreDocumento, "NombreDocumento"),
+                NombreDocumento = nombreDocumento,
                 TipologiaDocumental = Required(tipologia, "TipologiaDocumental"),
                 FechaDeclaracionDocumento = fechaUtc,
                 FechaIncorporacionDocumento = fechaUtc,
@@ -73,8 +84,31 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 Origen = "STORAGE_ENGINE",
                 RutaDocumento = rutaDocumento,
                 NumeroFolios = calculation.NumeroFolios,
-                SegundoNombre = string.Empty
+                SegundoNombre = naming.SegundoNombre ?? string.Empty
             };
+        }
+
+        private static string ResolveTipologia(StorageContext context)
+        {
+            var tipologia = context.ResolvedDescriptors?.TipoDocumento;
+            if (!string.IsNullOrWhiteSpace(tipologia))
+            {
+                return tipologia.Trim();
+            }
+
+            tipologia = context.Command?.Trd?.NombreTipoDocumento;
+            if (!string.IsNullOrWhiteSpace(tipologia))
+            {
+                return tipologia.Trim();
+            }
+
+            var idTipoDocumento = context.Command?.Trd?.IdTipoDocumento;
+            if (idTipoDocumento.HasValue && idTipoDocumento.Value > 0)
+            {
+                return idTipoDocumento.Value.ToString();
+            }
+
+            return "NA";
         }
 
         private static string ComputeSha256(params object[] parts)
@@ -82,23 +116,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var payload = string.Join("|", parts.Select(p => p?.ToString()?.Trim() ?? string.Empty));
             var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
             return Convert.ToHexString(bytes);
-        }
-
-        private static string BuildRutaDocumento(StorageContext context)
-        {
-            var doc = context.Command?.Documentos.FirstOrDefault();
-            var archivoTemporalId = doc?.ArchivoTemporalId ?? string.Empty;
-
-            var ruta = string.IsNullOrWhiteSpace(archivoTemporalId)
-                ? context.RutaTemporalId
-                : $"{context.RutaTemporalId}/{archivoTemporalId}";
-
-            if (string.IsNullOrWhiteSpace(ruta))
-            {
-                throw new StorageTransactionException("RutaDocumento requerida");
-            }
-
-            return ruta.Trim();
         }
 
         private static string Required(string? value, string field)
@@ -110,6 +127,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
 
             return value.Trim();
         }
+
+        private static string NormalizePathForDb(string path)
+        {
+            return Required(path, "RutaDocumento").Replace('\\', '/');
+        }
     }
 }
-

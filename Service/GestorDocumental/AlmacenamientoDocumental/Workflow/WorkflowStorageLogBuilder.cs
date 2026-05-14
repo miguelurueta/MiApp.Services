@@ -46,7 +46,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workf
             var now = DateTime.UtcNow;
             var rutaDocumento = Path.Combine(physicalPath.RutaFinal, naming.NombreArchivoPrincipal);
             var campos = BuildCamposLegacy(context);
-            var tipologia = context.Command.Trd?.NombreTipoDocumento;
+            var tipologia = context.ResolvedDescriptors?.TipoDocumento;
+            if (string.IsNullOrWhiteSpace(tipologia))
+            {
+                tipologia = context.Command.Trd?.NombreTipoDocumento;
+            }
 
             var model = new WorkflowStorageLogModel
             {

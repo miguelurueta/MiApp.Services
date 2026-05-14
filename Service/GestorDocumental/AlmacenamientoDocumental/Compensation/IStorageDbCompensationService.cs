@@ -65,6 +65,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
                 () => AnnulInventarioAsync(plan),
                 errors);
 
+            var indiceElectronicoDeleted = await ExecuteStepAsync(
+                "INDICE_ELECTRONICO_DELETE",
+                () => DeleteIndiceElectronicoAsync(plan),
+                errors);
+
             var workflowLogDeleted = await ExecuteStepAsync(
                 "WORKFLOW_LOG_DELETE",
                 () => DeleteWorkflowLogAsync(plan),
@@ -79,6 +84,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
                                  || expedienteReverted
                                  || unidadReverted
                                  || inventarioAnnulled
+                                 || indiceElectronicoDeleted
                                  || workflowLogDeleted
                                  || gabineteDeleted;
 
@@ -96,6 +102,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
                 DiskUsageReverted = diskReverted,
                 GabineteDeleted = gabineteDeleted,
                 InventarioAnnulled = inventarioAnnulled,
+                IndiceElectronicoDeleted = indiceElectronicoDeleted,
                 ExpedienteReverted = expedienteReverted,
                 UnidadReverted = unidadReverted,
                 WorkflowLogDeleted = workflowLogDeleted,
@@ -111,6 +118,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
                 DiskUsageReverted = provisionalResult.DiskUsageReverted,
                 GabineteDeleted = provisionalResult.GabineteDeleted,
                 InventarioAnnulled = provisionalResult.InventarioAnnulled,
+                IndiceElectronicoDeleted = provisionalResult.IndiceElectronicoDeleted,
                 ExpedienteReverted = provisionalResult.ExpedienteReverted,
                 UnidadReverted = provisionalResult.UnidadReverted,
                 WorkflowLogDeleted = provisionalResult.WorkflowLogDeleted,
@@ -176,6 +184,19 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
                     return await _repository.DeleteWorkflowLogAsync(
                         plan.IdAlmacen,
                         plan.WorkflowLogInserted,
+                        connection,
+                        transaction);
+                });
+        }
+
+        private async Task<bool> DeleteIndiceElectronicoAsync(StorageCompensationDbPlan plan)
+        {
+            return await ExecuteInTransactionAsync(
+                plan.DefaultDbAlias,
+                async (connection, transaction) =>
+                {
+                    return await _repository.DeleteIndiceElectronicoAsync(
+                        plan.IdRegistroProduccionDocumental,
                         connection,
                         transaction);
                 });
