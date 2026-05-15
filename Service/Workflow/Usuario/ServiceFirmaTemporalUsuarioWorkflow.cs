@@ -1,4 +1,6 @@
 using System.IO;
+using System.Drawing;
+using System.Drawing.Imaging;
 using Microsoft.Extensions.Caching.Memory;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -25,6 +27,7 @@ namespace MiApp.Services.Service.Workflow.Usuario
     public sealed class ServiceFirmaTemporalUsuarioWorkflow : IServiceFirmaTemporalUsuarioWorkflow
     {
         private const int MaxSignatureSizeBytes = 5 * 1024 * 1024;
+        private const byte TransparencyThreshold = 245;
         private static readonly TimeSpan SignatureTtl = TimeSpan.FromMinutes(15);
         private readonly IUsuarioWorkflowR _usuarioWorkflowRepository;
         private readonly IStorageUploadPathResolver _pathResolver;
@@ -82,23 +85,29 @@ namespace MiApp.Services.Service.Workflow.Usuario
                     return Validation("Firma_Usuario", "Formato de firma no soportado");
                 }
 
+                var normalizedPng = NormalizeWithTransparency(firmaBytes);
+                if (normalizedPng == null || normalizedPng.Length == 0)
+                {
+                    return Validation("Firma_Usuario", "No fue posible procesar transparencia de la firma");
+                }
+
                 var tempRoot = _pathResolver.GetTempRoot();
                 var signaturesRoot = Path.GetFullPath(Path.Combine(tempRoot, "signatures"));
                 EnsureUnderRoot(signaturesRoot, tempRoot);
                 Directory.CreateDirectory(signaturesRoot);
 
-                var fileName = BuildFileName(idUsuarioWorkflow, format.Value.Extension);
+                var fileName = BuildFileName(idUsuarioWorkflow, ".png");
                 var fullPath = Path.GetFullPath(Path.Combine(signaturesRoot, fileName));
                 EnsureUnderRoot(fullPath, tempRoot);
 
-                await File.WriteAllBytesAsync(fullPath, firmaBytes);
+                await File.WriteAllBytesAsync(fullPath, normalizedPng);
 
                 var token = Guid.NewGuid().ToString("N");
                 var expiresAtUtc = DateTime.UtcNow.Add(SignatureTtl);
                 var cacheEntry = new SignatureFileCacheEntry(
                     idUsuarioWorkflow,
                     fullPath,
-                    format.Value.ContentType,
+                    "image/png",
                     fileName,
                     expiresAtUtc);
 
@@ -114,7 +123,7 @@ namespace MiApp.Services.Service.Workflow.Usuario
                 {
                     IdUsuarioWorkflow = idUsuarioWorkflow,
                     FileName = fileName,
-                    ContentType = format.Value.ContentType,
+                    ContentType = "image/png",
                     RelativePath = $"signatures/{fileName}",
                     UrlTemporal = $"/api/workflow/usuarios/firma-temporal/download/{token}",
                     ExpiresAt = expiresAtUtc
@@ -157,40 +166,50 @@ namespace MiApp.Services.Service.Workflow.Usuario
             out string contentType,
             out string fileName)
         {
-            filePath = string.Empty;
-            contentType = string.Empty;
-            fileName = string.Empty;
-
-            if (idUsuarioWorkflow <= 0 || string.IsNullOrWhiteSpace(token))
+            try
             {
+                filePath = string.Empty;
+                contentType = string.Empty;
+                fileName = string.Empty;
+
+                if (idUsuarioWorkflow <= 0 || string.IsNullOrWhiteSpace(token))
+                {
+                    return false;
+                }
+
+                if (!_memoryCache.TryGetValue(BuildCacheKey(token), out SignatureFileCacheEntry? cacheEntry)
+                    || cacheEntry == null)
+                {
+                    return false;
+                }
+
+                if (cacheEntry.IdUsuarioWorkflow != idUsuarioWorkflow)
+                {
+                    return false;
+                }
+
+                if (cacheEntry.ExpiresAtUtc <= DateTime.UtcNow)
+                {
+                    return false;
+                }
+
+                if (!File.Exists(cacheEntry.FullPath))
+                {
+                    return false;
+                }
+
+                filePath = cacheEntry.FullPath;
+                contentType = cacheEntry.ContentType;
+                fileName = cacheEntry.FileName;
+                return true;
+            }
+            catch
+            {
+                filePath = string.Empty;
+                contentType = string.Empty;
+                fileName = string.Empty;
                 return false;
             }
-
-            if (!_memoryCache.TryGetValue(BuildCacheKey(token), out SignatureFileCacheEntry? cacheEntry)
-                || cacheEntry == null)
-            {
-                return false;
-            }
-
-            if (cacheEntry.IdUsuarioWorkflow != idUsuarioWorkflow)
-            {
-                return false;
-            }
-
-            if (cacheEntry.ExpiresAtUtc <= DateTime.UtcNow)
-            {
-                return false;
-            }
-
-            if (!File.Exists(cacheEntry.FullPath))
-            {
-                return false;
-            }
-
-            filePath = cacheEntry.FullPath;
-            contentType = cacheEntry.ContentType;
-            fileName = cacheEntry.FileName;
-            return true;
         }
 
         private static AppResponses<FirmaTemporalUsuarioWorkflowDto?> Validation(string field, string message)
@@ -255,6 +274,43 @@ namespace MiApp.Services.Service.Workflow.Usuario
             }
 
             return null;
+        }
+
+        private static byte[]? NormalizeWithTransparency(byte[] sourceBytes)
+        {
+            try
+            {
+                using var inputStream = new MemoryStream(sourceBytes);
+                using var source = Image.FromStream(inputStream, false, false);
+                using var normalized = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb);
+
+                using (var graphics = Graphics.FromImage(normalized))
+                {
+                    graphics.DrawImage(source, 0, 0, source.Width, source.Height);
+                }
+
+                for (var x = 0; x < normalized.Width; x++)
+                {
+                    for (var y = 0; y < normalized.Height; y++)
+                    {
+                        var pixel = normalized.GetPixel(x, y);
+                        if (pixel.R >= TransparencyThreshold
+                            && pixel.G >= TransparencyThreshold
+                            && pixel.B >= TransparencyThreshold)
+                        {
+                            normalized.SetPixel(x, y, Color.FromArgb(0, pixel.R, pixel.G, pixel.B));
+                        }
+                    }
+                }
+
+                using var outputStream = new MemoryStream();
+                normalized.Save(outputStream, ImageFormat.Png);
+                return outputStream.ToArray();
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private static void EnsureUnderRoot(string fullPath, string rootPath)
