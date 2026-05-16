@@ -1,0 +1,420 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.GestorDocumental.Documentos.ReemplazoPdf;
+using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Models.Models.GestorDocumental.Common.Audit;
+using MiApp.Models.Models.GestorDocumental.Documentos.ReemplazoPdf;
+using MiApp.Repository.Repositorio.GestorDocumental.Common.Audit;
+using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
+
+namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
+{
+    public interface IReemplazoPdfService
+    {
+        Task<AppResponses<ReemplazarDocumentoPdfResponse?>> ExecuteAsync(
+            ReemplazarDocumentoPdfRequest request,
+            string defaultDbAlias,
+            string usuario,
+            int usuarioId,
+            string? ipTrans = null);
+    }
+
+    public sealed class ReemplazoPdfService : IReemplazoPdfService
+    {
+        private readonly IStorageLargeUploadService _largeUploadService;
+        private readonly IStorageUploadPathResolver _uploadPathResolver;
+        private readonly IStoragePathResolver _storagePathResolver;
+        private readonly IStorageRouteRepository _routeRepository;
+        private readonly IStorageFolderLegacyPolicy _folderPolicy;
+        private readonly IReemplazoPdfDocumentLocationRepository _locationRepository;
+        private readonly ILogDocuarchiRepository _replacementLogRepository;
+        private readonly ILogger<ReemplazoPdfService> _logger;
+
+        public ReemplazoPdfService(
+            IStorageLargeUploadService largeUploadService,
+            IStorageUploadPathResolver uploadPathResolver,
+            IStoragePathResolver storagePathResolver,
+            IStorageRouteRepository routeRepository,
+            IStorageFolderLegacyPolicy folderPolicy,
+            IReemplazoPdfDocumentLocationRepository locationRepository,
+            ILogDocuarchiRepository replacementLogRepository,
+            ILogger<ReemplazoPdfService> logger)
+        {
+            _largeUploadService = largeUploadService;
+            _uploadPathResolver = uploadPathResolver;
+            _storagePathResolver = storagePathResolver;
+            _routeRepository = routeRepository;
+            _folderPolicy = folderPolicy;
+            _locationRepository = locationRepository;
+            _replacementLogRepository = replacementLogRepository;
+            _logger = logger;
+        }
+
+        public async Task<AppResponses<ReemplazarDocumentoPdfResponse?>> ExecuteAsync(
+            ReemplazarDocumentoPdfRequest request,
+            string defaultDbAlias,
+            string usuario,
+            int usuarioId,
+            string? ipTrans = null)
+        {
+            var requestId = Guid.NewGuid().ToString("N");
+
+            try
+            {
+                if (request == null)
+                {
+                    return Validation("request", "Request requerido");
+                }
+
+                if (string.IsNullOrWhiteSpace(defaultDbAlias))
+                {
+                    return Validation("defaultDbAlias", "Alias requerido");
+                }
+
+                if (string.IsNullOrWhiteSpace(usuario))
+                {
+                    return Validation("usuario", "Usuario requerido");
+                }
+
+                if (usuarioId <= 0)
+                {
+                    return Validation("usuarioId", "UsuarioId inválido");
+                }
+
+                if (string.IsNullOrWhiteSpace(request.NombreGabinete))
+                {
+                    return Validation("nombreGabinete", "NombreGabinete requerido");
+                }
+
+                if (request.IdDocumento <= 0)
+                {
+                    return Validation("idDocumento", "IdDocumento inválido");
+                }
+
+                if (string.IsNullOrWhiteSpace(request.RutaTemporalId))
+                {
+                    return Validation("rutaTemporalId", "RutaTemporalId requerido");
+                }
+
+                if (string.IsNullOrWhiteSpace(request.ArchivoTemporalId))
+                {
+                    return Validation("archivoTemporalId", "ArchivoTemporalId requerido");
+                }
+
+                if (request.IdTareaWorkflow.HasValue && request.IdTareaWorkflow.Value < 0)
+                {
+                    return Validation("idTareaWorkflow", "IdTareaWorkflow inválido");
+                }
+
+                if (request.IdRutaWorkflow.HasValue && request.IdRutaWorkflow.Value < 0)
+                {
+                    return Validation("idRutaWorkflow", "IdRutaWorkflow inválido");
+                }
+
+                var nombreGabinete = request.NombreGabinete.Trim();
+                await _largeUploadService.EnsureCompletedAsync(
+                    request.RutaTemporalId.Trim(),
+                    [request.ArchivoTemporalId.Trim()],
+                    usuarioId);
+
+                var archivoTemporalPath = _uploadPathResolver.GetFinalFilePath(
+                    request.RutaTemporalId.Trim(),
+                    request.ArchivoTemporalId.Trim());
+
+                if (!File.Exists(archivoTemporalPath))
+                {
+                    return Validation("archivoTemporalId", "Archivo temporal no existe");
+                }
+
+                if (!string.Equals(Path.GetExtension(archivoTemporalPath), ".pdf", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Validation("archivoTemporalId", "El archivo temporal debe ser PDF");
+                }
+
+                var location = await _locationRepository.GetLocationByIdAsync(
+                    nombreGabinete,
+                    request.IdDocumento,
+                    defaultDbAlias.Trim());
+                if (location == null)
+                {
+                    return Validation("idDocumento", "No existe documento en el gabinete");
+                }
+
+                var route = await _routeRepository.GetRouteAsync(nombreGabinete, defaultDbAlias.Trim());
+                if (route == null || string.IsNullOrWhiteSpace(route.RutaAlmacenamiento))
+                {
+                    return Validation("nombreGabinete", "No existe ruta de almacenamiento para el gabinete");
+                }
+
+                var folder = _folderPolicy.ResolveFolder(
+                    route.RutaAlmacenamiento,
+                    nombreGabinete,
+                    location.Disco,
+                    location.Carpeta);
+                var relativeFolder = Path.GetRelativePath(route.RutaAlmacenamiento, folder.RutaFinal);
+                var finalFolder = _storagePathResolver.ResolveSafePath(route.RutaAlmacenamiento, relativeFolder);
+
+                if (!Directory.Exists(finalFolder))
+                {
+                    return Validation("storage", $"No existe carpeta física del documento: {finalFolder}");
+                }
+
+                var targetFile = ResolveTargetPdfFile(finalFolder, request.IdDocumento);
+                if (targetFile == null)
+                {
+                    return Validation("storage", "No se encontró archivo final DIG del documento");
+                }
+
+                var originalSize = new FileInfo(targetFile).Length;
+                var newSize = new FileInfo(archivoTemporalPath).Length;
+                var originalHash = await ComputeSha256Async(targetFile);
+                var newHash = await ComputeSha256Async(archivoTemporalPath);
+
+                var backupPath = BuildBackupPath(nombreGabinete, request.IdDocumento, Path.GetFileName(targetFile));
+                Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
+                File.Copy(targetFile, backupPath, overwrite: false);
+
+                File.Copy(archivoTemporalPath, targetFile, overwrite: true);
+
+                var replacedHash = await ComputeSha256Async(targetFile);
+                if (!string.Equals(replacedHash, newHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Hash del archivo reemplazado no coincide con el temporal");
+                }
+
+                var camposJson = JsonSerializer.Serialize(new
+                {
+                    idDocumento = request.IdDocumento,
+                    rutaTemporalId = request.RutaTemporalId.Trim(),
+                    archivoTemporalId = request.ArchivoTemporalId.Trim(),
+                    rutaArchivoOriginal = targetFile.Replace('\\', '/'),
+                    rutaRespaldo = backupPath.Replace('\\', '/'),
+                    hashAnterior = originalHash,
+                    hashNuevo = newHash,
+                    tamanoAnterior = originalSize,
+                    tamanoNuevo = newSize,
+                    motivo = request.Motivo?.Trim()
+                });
+
+                await _replacementLogRepository.InsertAsync(
+                    new LogDocuarchiEntryModel
+                    {
+                        IdTran = request.IdDocumento,
+                        DescOp = string.IsNullOrWhiteSpace(request.DescOp)
+                            ? "REEMPLAZO_PDF_STORAGE_ENGINE"
+                            : request.DescOp.Trim(),
+                        UserOper = usuario.Trim(),
+                        DateTrans = DateTime.UtcNow.Date,
+                        RutDocu = targetFile.Replace('\\', '/'),
+                        ModuloRegistro = string.IsNullOrWhiteSpace(request.ModuloRegistro)
+                            ? "DOCUARCHI"
+                            : request.ModuloRegistro.Trim(),
+                        Gabinete = nombreGabinete,
+                        Campos = camposJson,
+                        IpTrans = ipTrans ?? string.Empty,
+                        HoraRegistro = DateTime.UtcNow.ToString("HH:mm:ss"),
+                        Radicado = string.IsNullOrWhiteSpace(request.Radicado)
+                            ? null
+                            : request.Radicado.Trim(),
+                        IdTareaWorkflow = request.IdTareaWorkflow ?? 0,
+                        IdRutaWorkflow = request.IdRutaWorkflow ?? 0,
+                        UserPropietario = usuario.Trim(),
+                        TipologiaDocumental = string.IsNullOrWhiteSpace(request.TipologiaDocumental)
+                            ? location.TipoDocumento
+                            : request.TipologiaDocumental.Trim()
+                    },
+                    defaultDbAlias.Trim());
+
+                var response = new ReemplazarDocumentoPdfResponse
+                {
+                    IdDocumento = request.IdDocumento,
+                    NombreGabinete = nombreGabinete,
+                    RutaArchivoFinal = targetFile.Replace('\\', '/'),
+                    RutaRespaldo = backupPath.Replace('\\', '/'),
+                    TamanoAnteriorBytes = originalSize,
+                    TamanoNuevoBytes = newSize,
+                    HashAnteriorSha256 = originalHash,
+                    HashNuevoSha256 = newHash,
+                    RequestId = requestId
+                };
+
+                _logger.LogInformation(
+                    "Reemplazo PDF completado requestId={RequestId} gabinete={Gabinete} idDocumento={IdDocumento}",
+                    requestId,
+                    nombreGabinete,
+                    request.IdDocumento);
+
+                return new AppResponses<ReemplazarDocumentoPdfResponse?>
+                {
+                    success = true,
+                    message = "OK",
+                    data = response,
+                    meta = new AppMeta { Status = "success" },
+                    errors = []
+                };
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Validation("storage", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error reemplazando PDF requestId={RequestId}", requestId);
+                return Error("Error reemplazando documento PDF", ex.Message);
+            }
+        }
+
+        private string BuildBackupPath(string nombreGabinete, long idDocumento, string fileName)
+        {
+            try
+            {
+                var tempRoot = _uploadPathResolver.GetTempRoot();
+                var backupDir = Path.Combine(
+                    tempRoot,
+                    "replacement-versions",
+                    nombreGabinete,
+                    idDocumento.ToString(),
+                    DateTime.UtcNow.ToString("yyyyMMddHHmmss"));
+
+                var fullBackupDir = Path.GetFullPath(backupDir);
+                EnsureUnderRoot(fullBackupDir, tempRoot);
+
+                var backupFile = Path.Combine(fullBackupDir, fileName);
+                var fullBackupFile = Path.GetFullPath(backupFile);
+                EnsureUnderRoot(fullBackupFile, tempRoot);
+                return fullBackupFile;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"BuildBackupPath error: {ex.Message}", ex);
+            }
+        }
+
+        private static string? ResolveTargetPdfFile(string finalFolder, long idDocumento)
+        {
+            try
+            {
+                var baseName = $"DIG{idDocumento:D8}";
+                var files = Directory.GetFiles(finalFolder, $"{baseName}.*", SearchOption.TopDirectoryOnly);
+                if (files.Length == 0)
+                {
+                    return null;
+                }
+
+                return files
+                    .OrderByDescending(f => string.Equals(Path.GetExtension(f), ".pdf", StringComparison.OrdinalIgnoreCase))
+                    .ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault();
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"ResolveTargetPdfFile error: {ex.Message}", ex);
+            }
+        }
+
+        private static async Task<string> ComputeSha256Async(string filePath)
+        {
+            try
+            {
+                await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var hash = await SHA256.HashDataAsync(stream);
+                return Convert.ToHexString(hash).ToLowerInvariant();
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"ComputeSha256Async error: {ex.Message}", ex);
+            }
+        }
+
+        private static void EnsureUnderRoot(string fullPath, string rootPath)
+        {
+            try
+            {
+                var normalizedRoot = Path.GetFullPath(rootPath)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                if (!fullPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Path traversal detectado en respaldo de reemplazo");
+                }
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"EnsureUnderRoot error: {ex.Message}", ex);
+            }
+        }
+
+        private static AppResponses<ReemplazarDocumentoPdfResponse?> Validation(string field, string message)
+        {
+            try
+            {
+                return new AppResponses<ReemplazarDocumentoPdfResponse?>
+                {
+                    success = false,
+                    message = "Error de validacion",
+                    data = null,
+                    meta = new AppMeta { Status = "validation" },
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Type = "Validation",
+                            Field = field,
+                            Message = message
+                        }
+                    ]
+                };
+            }
+            catch
+            {
+                return new AppResponses<ReemplazarDocumentoPdfResponse?>
+                {
+                    success = false,
+                    message = "Error de validacion",
+                    data = null,
+                    meta = new AppMeta { Status = "validation" },
+                    errors = []
+                };
+            }
+        }
+
+        private static AppResponses<ReemplazarDocumentoPdfResponse?> Error(string message, string details)
+        {
+            try
+            {
+                return new AppResponses<ReemplazarDocumentoPdfResponse?>
+                {
+                    success = false,
+                    message = message,
+                    data = null,
+                    meta = new AppMeta { Status = "error" },
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Type = "Exception",
+                            Field = "storage",
+                            Message = details
+                        }
+                    ]
+                };
+            }
+            catch
+            {
+                return new AppResponses<ReemplazarDocumentoPdfResponse?>
+                {
+                    success = false,
+                    message = "Error",
+                    data = null,
+                    meta = new AppMeta { Status = "error" },
+                    errors = []
+                };
+            }
+        }
+    }
+}
