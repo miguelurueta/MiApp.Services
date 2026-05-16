@@ -40,14 +40,18 @@ namespace MiApp.Services.Service.Autenticacion
             var claims = new List<Claim>
         {
             new Claim(JwtRegisteredClaimNames.Sub, $"{empresaId}:{modulo.ID_MODULO}:{usuario.usuarioId}"),
-            new Claim(ClaimTypes.NameIdentifier, usuario.usuarioId.ToString()),  // 👈 AGREGAR ESTE
+            new Claim(ClaimTypes.NameIdentifier, usuario.usuarioId.ToString()),
             new Claim("emp", empresaId.ToString()),
             new Claim("mod", modulo.ID_MODULO.ToString()),
             new Claim("modName", modulo.NOMBRE_MODULO),
             new Claim("uid", usuario.usuarioId.ToString()),
             new Claim("login", usuario.login),
             new Claim("name", usuario.nombre),
-            new Claim("usuarioid", usuario.usuarioId.ToString())
+            new Claim("usuarioid", usuario.usuarioId.ToString()),
+            new Claim("IdUsuarioWorkflow", usuario.IdUsuarioWorkflow.ToString()),
+            new Claim("IdUsuarioWorkflowExt", usuario.IdUsuarioWorkflowExt.ToString()),
+            new Claim("IdUsuarioRadicador", usuario.IdUsuarioRadicador.ToString()),
+            new Claim("IdUsuarioDa", usuario.IdUsuarioDa.ToString())
         };
 
             if (!string.IsNullOrWhiteSpace(usuario.defaulaliaswf))

@@ -11,6 +11,14 @@ namespace MiApp.Services.Service.Mapping.GestorDocumental.Usuario
             profile.CreateMap<RemitDestInterno, UsuarioAutenticadoDTO>()
                 .ForMember(d => d.usuarioId,
                     o => o.MapFrom(s => s.Id_Remit_Dest_Int))
+                .ForMember(d => d.IdUsuarioWorkflow,
+                    o => o.MapFrom(s => s.Relacion_Workflow))
+                .ForMember(d => d.IdUsuarioWorkflowExt,
+                    o => o.MapFrom(s => s.Relacion_Workflow_Extend))
+                .ForMember(d => d.IdUsuarioRadicador,
+                    o => o.MapFrom(s => s.Relacion_Id_Usuario_Radicacion))
+                .ForMember(d => d.IdUsuarioDa,
+                    o => o.MapFrom(s => s.Relacion_Da))
                 .ForMember(d => d.login,
                     o => o.MapFrom(s => s.Login_Usuario))
                 .ForMember(d => d.email,
