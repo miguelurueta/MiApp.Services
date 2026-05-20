@@ -1,11 +1,11 @@
-﻿using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.Documentos.ListaDocumentosRadicados;
 using MiApp.DTOs.DTOs.UI.MuiTable;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ListaDocumentosRadicados;
 using Microsoft.Extensions.Logging;
 
-namespace MiApp.Services.Service.GestorDocumental.Documentos
+namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadicados
 {
     public interface IListaDocumentosRadicadoService
     {
@@ -81,7 +81,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
                     };
                 }
 
-                var rows = MapRows(repoResult.data, req.ViewMode);
+                var rows = MapRows(repoResult.data, req.ViewMode, req.NombreGabinete);
 
                 if (string.Equals(req.ViewMode, "hierarchical", StringComparison.OrdinalIgnoreCase)
                     && !string.IsNullOrWhiteSpace(req.ParentRowId))
@@ -98,14 +98,16 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
                 {
                     payload = new DynamicUiRowsOnlyDto
                     {
-                        TableId = string.IsNullOrWhiteSpace(req.TableId) ? "workflowInboxgestion" : req.TableId,
+                        TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaRadicados" : req.TableId,
                         Rows = rows,
-                        Pagination = new PaginationDto
-                        {
-                            Page = req.Page <= 0 ? 1 : req.Page,
-                            PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
-                            Total = rows.Count
-                        }
+                        Pagination = (req.EnablePagination ?? true)
+                            ? new PaginationDto
+                            {
+                                Page = req.Page <= 0 ? 1 : req.Page,
+                                PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
+                                Total = rows.Count
+                            }
+                            : null
                     };
                 }
 
@@ -209,9 +211,13 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
                 || string.Equals(viewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static List<UiRowDto> MapRows(IEnumerable<ListaDocumentosRadicadosLegacyRowDto>? data, string viewMode)
+        private static List<UiRowDto> MapRows(
+            IEnumerable<ListaDocumentosRadicadosLegacyRowDto>? data,
+            string viewMode,
+            string? nombreGabinete)
         {
             var rows = new List<UiRowDto>();
+            var gabinete = nombreGabinete?.Trim() ?? string.Empty;
             foreach (var row in data ?? [])
             {
                 var rowId = $"doc-{row.ID}";
@@ -223,9 +229,12 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
                         ["ID"] = row.ID,
                         ["DBT"] = row.DBT,
                         ["PAG"] = row.PAG,
-                        ["TIPODOCUMENTO"] = row.TIPODOCUMENTO,
+                        ["TIPODOCUMENTO"] = string.IsNullOrWhiteSpace(row.TIPODOCUMENTO)
+                            ? $"DOC {row.ID}"
+                            : row.TIPODOCUMENTO,
                         ["ESTADO_FIRMA_DIGITAL"] = row.ESTADO_FIRMA_DIGITAL,
-                        ["ENLASE"] = row.ENLASE
+                        ["ENLASE"] = row.ENLASE,
+                        ["NOMBRE_GABINETE"] = gabinete
                     },
                     Meta = new Dictionary<string, object?>
                     {
@@ -235,7 +244,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
                         ["CanAddChild"] = false,
                         ["CanDelete"] = true,
                         ["DocumentId"] = row.ID,
-                        ["NombreGabinete"] = string.Empty
+                        ["NombreGabinete"] = gabinete
                     }
                 });
             }
@@ -245,30 +254,58 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
 
         private static DynamicUiTableDto BuildTable(ListaDocumentosRadicadosTreeQueryRequestDto req, List<UiRowDto> rows)
         {
+            var enablePagination = req.EnablePagination ?? true;
+            var enableColumnFilters = req.EnableColumnFilters ?? true;
+
             return new DynamicUiTableDto
             {
-                TableId = string.IsNullOrWhiteSpace(req.TableId) ? "workflowInboxgestion" : req.TableId,
+                TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaRadicados" : req.TableId,
                 Title = "Documentos relacionados",
                 Columns =
                 [
-                    new UiColumnDto { Key = "ID", ColumnName = "ID", HeaderName = "ID", DataType = "number", RenderType = "grid_text", Visible = false, Sortable = true, Order = 1 },
-                    new UiColumnDto { Key = "TIPODOCUMENTO", ColumnName = "TIPODOCUMENTO", HeaderName = "Documento", DataType = "text", RenderType = "grid_text", Visible = true, Sortable = true, Order = 2, Width = 220 },
-                    new UiColumnDto { Key = "ESTADO_FIRMA_DIGITAL", ColumnName = "ESTADO_FIRMA_DIGITAL", HeaderName = "Estado firma", DataType = "text", RenderType = "grid_chip", Visible = true, Sortable = true, Order = 3, Width = 180 },
-                    new UiColumnDto { Key = "PAG", ColumnName = "PAG", HeaderName = "Paginas", DataType = "number", RenderType = "grid_text", Visible = true, Sortable = true, Order = 4, Width = 100 }
+                    new UiColumnDto { Key = "ID", ColumnName = "ID", HeaderName = "ID", DataType = "number", RenderType = "grid_text", Visible = false, Sortable = true, Filterable = enableColumnFilters, Order = 1 },
+                    new UiColumnDto { Key = "TIPODOCUMENTO", ColumnName = "TIPODOCUMENTO", HeaderName = "Documento", DataType = "text", RenderType = "grid_text", Visible = true, Sortable = true, Filterable = enableColumnFilters, Order = 2, Width = 220 },
+                    new UiColumnDto { Key = "ESTADO_FIRMA_DIGITAL", ColumnName = "ESTADO_FIRMA_DIGITAL", HeaderName = "Estado firma", DataType = "text", RenderType = "grid_chip", Visible = true, Sortable = true, Filterable = enableColumnFilters, Order = 3, Width = 180 },
+                    new UiColumnDto { Key = "PAG", ColumnName = "PAG", HeaderName = "Paginas", DataType = "number", RenderType = "grid_text", Visible = true, Sortable = true, Filterable = enableColumnFilters, Order = 4, Width = 100 }
                 ],
                 Rows = rows,
                 RowActions =
                 [
-                    new UiActionDto { ActionId = "ver_documento", Label = "Ver documento", Placement = "row", Presentation = "button", Behavior = "api_call", Tone = "primary" },
+                    new UiActionDto
+                    {
+                        ActionId = "ver_documento",
+                        Label = "Ver documento",
+                        Placement = "row",
+                        Presentation = "button",
+                        Behavior = "client_event",
+                        Tone = "primary",
+                        Request = new DynamicUiActionRequestDto
+                        {
+                            RowIdField = "ID",
+                            PayloadFields = new Dictionary<string, string>
+                            {
+                                ["IdDocumento"] = "ID",
+                                ["NombreGabinete"] = "NOMBRE_GABINETE"
+                            }
+                        },
+                        BehaviorConfig = new Dictionary<string, object?>
+                        {
+                            ["eventName"] = "gestor_documental.ver_documento",
+                            ["endpoint"] = "/api/gestor-documental/documentos/visualizacion/resolve",
+                            ["method"] = "POST"
+                        }
+                    },
                     new UiActionDto { ActionId = "agregar_item", Label = "Agregar", Placement = "row", Presentation = "menu_item", Behavior = "api_call", Tone = "info" },
                     new UiActionDto { ActionId = "eliminar_item", Label = "Eliminar", Placement = "row", Presentation = "menu_item", Behavior = "api_call", Tone = "danger", RequiresConfirm = true, ConfirmTitle = "Eliminar", ConfirmMessage = "¿Desea eliminar el item?" }
                 ],
-                Pagination = new PaginationDto
-                {
-                    Page = req.Page <= 0 ? 1 : req.Page,
-                    PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
-                    Total = rows.Count
-                },
+                Pagination = enablePagination
+                    ? new PaginationDto
+                    {
+                        Page = req.Page <= 0 ? 1 : req.Page,
+                        PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
+                        Total = rows.Count
+                    }
+                    : null,
                 Sorting = new SortingDto
                 {
                     SortField = string.IsNullOrWhiteSpace(req.SortField) ? "ID" : req.SortField,
@@ -284,11 +321,15 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
                 return ValidationAction("Payload", "Payload requerido para ver_documento");
             }
 
-            var documentId = TryGetLong(req.Payload, "DocumentId");
+            var documentId = TryGetLong(req.Payload, "IdDocumento");
+            if (documentId <= 0)
+            {
+                documentId = TryGetLong(req.Payload, "DocumentId");
+            }
             var nombreGabinete = TryGetString(req.Payload, "NombreGabinete");
             if (documentId <= 0 || string.IsNullOrWhiteSpace(nombreGabinete))
             {
-                return ValidationAction("Payload", "DocumentId y NombreGabinete son requeridos para ver_documento");
+                return ValidationAction("Payload", "IdDocumento/DocumentId y NombreGabinete son requeridos para ver_documento");
             }
 
             return new AppResponses<ListaDocumentosRadicadosTreeMutationResultDto?>
@@ -417,3 +458,4 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos
         }
     }
 }
+
