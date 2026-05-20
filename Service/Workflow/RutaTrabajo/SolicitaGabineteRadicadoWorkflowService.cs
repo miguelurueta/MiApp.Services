@@ -277,9 +277,8 @@ namespace MiApp.Services.Service.Workflow.RutaTrabajo
 
         private static string ResolveGabineteAlias(string defaultDbAliasWorkflow, string? defaultDbAliasGabinete)
         {
-            return string.IsNullOrWhiteSpace(defaultDbAliasGabinete)
-                ? defaultDbAliasWorkflow.Trim()
-                : defaultDbAliasGabinete.Trim();
+            _ = defaultDbAliasGabinete;
+            return defaultDbAliasWorkflow.Trim();
         }
 
         private static AppResponses<RadicadoGabineteWorkflowDto> Validation(string field, string message)
