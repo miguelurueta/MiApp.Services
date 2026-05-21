@@ -229,9 +229,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                         ["ID"] = row.ID,
                         ["DBT"] = row.DBT,
                         ["PAG"] = row.PAG,
-                        ["TIPODOCUMENTO"] = string.IsNullOrWhiteSpace(row.TIPODOCUMENTO)
-                            ? $"DOC {row.ID}"
-                            : row.TIPODOCUMENTO,
+                        ["TIPODOCUMENTO"] = ResolveDocumentLabel(row.TIPODOCUMENTO, row.ID),
                         ["ESTADO_FIRMA_DIGITAL"] = row.ESTADO_FIRMA_DIGITAL,
                         ["ENLASE"] = row.ENLASE,
                         ["NOMBRE_GABINETE"] = gabinete
@@ -256,7 +254,134 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         {
             var enablePagination = req.EnablePagination ?? true;
             var enableColumnFilters = req.EnableColumnFilters ?? true;
+            if (string.Equals(req.ViewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildFlatDocumentsTable(req, rows, enablePagination, enableColumnFilters);
+            }
 
+            return BuildHierarchicalTable(req, rows, enablePagination, enableColumnFilters);
+        }
+
+        private static DynamicUiTableDto BuildFlatDocumentsTable(
+            ListaDocumentosRadicadosTreeQueryRequestDto req,
+            List<UiRowDto> rows,
+            bool enablePagination,
+            bool enableColumnFilters)
+        {
+            return new DynamicUiTableDto
+            {
+                TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaRadicados" : req.TableId,
+                Title = "Documentos relacionados",
+                Columns =
+                [
+                    new UiColumnDto
+                    {
+                        Key = "TIPODOCUMENTO",
+                        ColumnName = "TIPODOCUMENTO",
+                        HeaderName = "Documento",
+                        DataType = "text",
+                        RenderType = "grid_text",
+                        Visible = true,
+                        Sortable = true,
+                        Filterable = enableColumnFilters,
+                        Order = 1,
+                        Width = 320
+                    },
+                    new UiColumnDto
+                    {
+                        Key = "acciones",
+                        ColumnName = "acciones",
+                        HeaderName = string.Empty,
+                        DataType = "action",
+                        RenderType = "grid_actions",
+                        IsActionColumn = true,
+                        Visible = true,
+                        Sortable = false,
+                        Filterable = false,
+                        Order = 2,
+                        Width = 84
+                    }
+                ],
+                Rows = rows,
+                RowActions = [],
+                CellActions =
+                [
+                    new UiCellActionDto
+                    {
+                        ColumnKey = "acciones",
+                        Action = new UiActionDto
+                        {
+                            ActionId = "documento_menu",
+                            Label = "Acciones",
+                            Placement = "row",
+                            Presentation = "icon_button",
+                            Behavior = "client_event",
+                            Tone = "primary",
+                            BehaviorConfig = new Dictionary<string, object?>
+                            {
+                                ["menuItems"] = new[] { "ver_documento", "acciones_avanzadas" }
+                            }
+                        }
+                    }
+                ],
+                MenuActions =
+                [
+                    BuildViewDocumentMenuAction(),
+                    new UiActionDto
+                    {
+                        ActionId = "acciones_avanzadas",
+                        Label = "Acciones avanzadas",
+                        Placement = "row",
+                        Presentation = "menu_item",
+                        Behavior = "menu_group",
+                        Children =
+                        [
+                            new UiActionDto
+                            {
+                                ActionId = "agregar_item",
+                                Label = "Agregar",
+                                Placement = "row",
+                                Presentation = "menu_item",
+                                Behavior = "api_call",
+                                Tone = "info"
+                            },
+                            new UiActionDto
+                            {
+                                ActionId = "eliminar_item",
+                                Label = "Eliminar",
+                                Placement = "row",
+                                Presentation = "menu_item",
+                                Behavior = "api_call",
+                                Tone = "danger",
+                                RequiresConfirm = true,
+                                ConfirmTitle = "Eliminar",
+                                ConfirmMessage = "¿Desea eliminar el item?"
+                            }
+                        ]
+                    }
+                ],
+                Pagination = enablePagination
+                    ? new PaginationDto
+                    {
+                        Page = req.Page <= 0 ? 1 : req.Page,
+                        PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
+                        Total = rows.Count
+                    }
+                    : null,
+                Sorting = new SortingDto
+                {
+                    SortField = string.IsNullOrWhiteSpace(req.SortField) ? "TIPODOCUMENTO" : req.SortField,
+                    SortDir = string.IsNullOrWhiteSpace(req.SortDir) ? "ASC" : req.SortDir
+                }
+            };
+        }
+
+        private static DynamicUiTableDto BuildHierarchicalTable(
+            ListaDocumentosRadicadosTreeQueryRequestDto req,
+            List<UiRowDto> rows,
+            bool enablePagination,
+            bool enableColumnFilters)
+        {
             return new DynamicUiTableDto
             {
                 TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaRadicados" : req.TableId,
@@ -271,30 +396,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 Rows = rows,
                 RowActions =
                 [
-                    new UiActionDto
-                    {
-                        ActionId = "ver_documento",
-                        Label = "Ver documento",
-                        Placement = "row",
-                        Presentation = "button",
-                        Behavior = "client_event",
-                        Tone = "primary",
-                        Request = new DynamicUiActionRequestDto
-                        {
-                            RowIdField = "ID",
-                            PayloadFields = new Dictionary<string, string>
-                            {
-                                ["IdDocumento"] = "ID",
-                                ["NombreGabinete"] = "NOMBRE_GABINETE"
-                            }
-                        },
-                        BehaviorConfig = new Dictionary<string, object?>
-                        {
-                            ["eventName"] = "gestor_documental.ver_documento",
-                            ["endpoint"] = "/api/gestor-documental/documentos/visualizacion/resolve",
-                            ["method"] = "POST"
-                        }
-                    },
+                    BuildViewDocumentRowAction(),
                     new UiActionDto { ActionId = "agregar_item", Label = "Agregar", Placement = "row", Presentation = "menu_item", Behavior = "api_call", Tone = "info" },
                     new UiActionDto { ActionId = "eliminar_item", Label = "Eliminar", Placement = "row", Presentation = "menu_item", Behavior = "api_call", Tone = "danger", RequiresConfirm = true, ConfirmTitle = "Eliminar", ConfirmMessage = "¿Desea eliminar el item?" }
                 ],
@@ -312,6 +414,70 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     SortDir = string.IsNullOrWhiteSpace(req.SortDir) ? "ASC" : req.SortDir
                 }
             };
+        }
+
+        private static UiActionDto BuildViewDocumentRowAction()
+        {
+            return new UiActionDto
+            {
+                ActionId = "ver_documento",
+                Label = "Ver documento",
+                Placement = "row",
+                Presentation = "button",
+                Behavior = "client_event",
+                Tone = "primary",
+                Request = BuildViewDocumentRequest(),
+                BehaviorConfig = BuildViewDocumentBehaviorConfig()
+            };
+        }
+
+        private static UiActionDto BuildViewDocumentMenuAction()
+        {
+            return new UiActionDto
+            {
+                ActionId = "ver_documento",
+                Label = "Ver documento",
+                Placement = "row",
+                Presentation = "menu_item",
+                Behavior = "client_event",
+                Tone = "primary",
+                Request = BuildViewDocumentRequest(),
+                BehaviorConfig = BuildViewDocumentBehaviorConfig()
+            };
+        }
+
+        private static DynamicUiActionRequestDto BuildViewDocumentRequest()
+        {
+            return new DynamicUiActionRequestDto
+            {
+                RowIdField = "ID",
+                PayloadFields = new Dictionary<string, string>
+                {
+                    ["IdDocumento"] = "ID",
+                    ["NombreGabinete"] = "NOMBRE_GABINETE"
+                }
+            };
+        }
+
+        private static Dictionary<string, object?> BuildViewDocumentBehaviorConfig()
+        {
+            return new Dictionary<string, object?>
+            {
+                ["eventName"] = "gestor_documental.ver_documento",
+                ["endpoint"] = "/api/gestor-documental/documentos/visualizacion/resolve",
+                ["method"] = "POST"
+            };
+        }
+
+        private static string ResolveDocumentLabel(string? tipoDocumento, long idDocumento)
+        {
+            var normalized = tipoDocumento?.Trim();
+            if (!string.IsNullOrWhiteSpace(normalized))
+            {
+                return normalized;
+            }
+
+            return $"DOC {idDocumento}";
         }
 
         private static AppResponses<ListaDocumentosRadicadosTreeMutationResultDto?> ResolveViewAction(ListaDocumentosRadicadosTreeActionRequestDto req)
