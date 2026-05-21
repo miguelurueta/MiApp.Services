@@ -25,6 +25,7 @@ namespace MiApp.Services.Service.Mapping
             ConfiguracionPlantillaMapping.Register(this);
             RelacionCamposRutaWorklflowMapping.Register(this);
             SolicitaExistenciaRadicadoRutaWorkflowMapping.Register(this);
+            SolicitaGabineteRadicadoWorkflowMapping.Register(this);
             SolicitaEstructuraRutaWorkflowMapping.Register(this);
             SincronizaEditorDocumentImagesMapping.Register(this);
         }
