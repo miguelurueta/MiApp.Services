@@ -98,7 +98,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 {
                     payload = new DynamicUiRowsOnlyDto
                     {
-                        TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaRadicados" : req.TableId,
+                        TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaDocumentosRadicado" : req.TableId,
                         Rows = rows,
                         Pagination = (req.EnablePagination ?? true)
                             ? new PaginationDto
@@ -270,7 +270,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         {
             return new DynamicUiTableDto
             {
-                TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaRadicados" : req.TableId,
+                TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaDocumentosRadicado" : req.TableId,
                 Title = "Documentos relacionados",
                 Columns =
                 [
@@ -384,7 +384,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         {
             return new DynamicUiTableDto
             {
-                TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaRadicados" : req.TableId,
+                TableId = string.IsNullOrWhiteSpace(req.TableId) ? "InboxListaDocumentosRadicado" : req.TableId,
                 Title = "Documentos relacionados",
                 Columns =
                 [
@@ -624,4 +624,5 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         }
     }
 }
+
 
