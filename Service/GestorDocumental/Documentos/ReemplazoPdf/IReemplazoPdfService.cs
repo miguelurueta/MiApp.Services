@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.Errors;
@@ -11,6 +11,7 @@ using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
+using MiApp.Services.Service.GestorDocumental.Documentos.FirmaElectronica;
 
 namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
 {
@@ -32,6 +33,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
         private readonly IStorageRouteRepository _routeRepository;
         private readonly IStorageFolderLegacyPolicy _folderPolicy;
         private readonly IReemplazoPdfDocumentLocationRepository _locationRepository;
+        private readonly IFirmaElectronicaDocumentoService _firmaElectronicaDocumentoService;
         private readonly ILogDocuarchiRepository _replacementLogRepository;
         private readonly ILogger<ReemplazoPdfService> _logger;
 
@@ -42,6 +44,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
             IStorageRouteRepository routeRepository,
             IStorageFolderLegacyPolicy folderPolicy,
             IReemplazoPdfDocumentLocationRepository locationRepository,
+            IFirmaElectronicaDocumentoService firmaElectronicaDocumentoService,
             ILogDocuarchiRepository replacementLogRepository,
             ILogger<ReemplazoPdfService> logger)
         {
@@ -51,6 +54,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
             _routeRepository = routeRepository;
             _folderPolicy = folderPolicy;
             _locationRepository = locationRepository;
+            _firmaElectronicaDocumentoService = firmaElectronicaDocumentoService;
             _replacementLogRepository = replacementLogRepository;
             _logger = logger;
         }
@@ -143,6 +147,36 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
                 if (location == null)
                 {
                     return Validation("idDocumento", "No existe documento en el gabinete");
+                }
+
+                var firmaResult = await _firmaElectronicaDocumentoService.GetFirmaElectronicaDocumentoAsync(
+                    request.IdDocumento,
+                    nombreGabinete,
+                    defaultDbAlias.Trim());
+
+                if (!firmaResult.success)
+                {
+                    _logger.LogError(
+                        "Reemplazo PDF no pudo validar firma electronica requestId={RequestId} gabinete={Gabinete} idDocumento={IdDocumento} usuario={Usuario}",
+                        requestId,
+                        nombreGabinete,
+                        request.IdDocumento,
+                        usuario);
+
+                    return Validation("idDocumento", "No fue posible validar firma electronica del documento");
+                }
+
+                if (firmaResult.data?.FirmadoElectronico == true)
+                {
+                    _logger.LogWarning(
+                        "Reemplazo PDF bloqueado por firma electronica requestId={RequestId} gabinete={Gabinete} idDocumento={IdDocumento} usuario={Usuario} idCertificado={IdCertificado}",
+                        requestId,
+                        nombreGabinete,
+                        request.IdDocumento,
+                        usuario,
+                        firmaResult.data.IdCertificado);
+
+                    return Validation("idDocumento", "No se permite reemplazar un documento firmado digitalmente");
                 }
 
                 var route = await _routeRepository.GetRouteAsync(nombreGabinete, defaultDbAlias.Trim());
@@ -418,3 +452,4 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
         }
     }
 }
+
