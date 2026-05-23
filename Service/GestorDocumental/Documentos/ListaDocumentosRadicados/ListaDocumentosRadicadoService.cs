@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.Documentos.ListaDocumentosRadicados;
 using MiApp.DTOs.DTOs.UI.MuiTable;
@@ -22,6 +23,13 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
 
     public sealed class ListaDocumentosRadicadoService : IListaDocumentosRadicadoService
     {
+        private static readonly Regex NombreGabineteRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled);
+        private static readonly HashSet<string> CampoRadicadoWhitelist = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "RADICADO",
+            "ENLASE"
+        };
+
         private readonly IListaDocumentosRadicadosRepository _repository;
         private readonly ILogger<ListaDocumentosRadicadoService> _logger;
 
@@ -40,31 +48,28 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         {
             try
             {
-                if (req == null)
+                var validationError = ValidateAndNormalizeQueryRequest(req, idUsuarioGestion, defaultDbAlias);
+                if (validationError != null)
                 {
-                    return Validation("request", "Request requerido");
-                }
-
-                if (idUsuarioGestion <= 0)
-                {
-                    return Validation("usuarioid", "IdUsuarioGestion invalido");
-                }
-
-                if (string.IsNullOrWhiteSpace(defaultDbAlias))
-                {
-                    return Validation("defaulalias", "DefaultDbAlias requerido");
-                }
-
-                if (!IsSupportedViewMode(req.ViewMode))
-                {
-                    return Validation("ViewMode", "ViewMode invalido. Valores permitidos: hierarchical, flatDocuments");
+                    _logger.LogWarning(
+                        "ListaDocumentosRadicados query bloqueada por validacion. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}",
+                        idUsuarioGestion,
+                        defaultDbAlias,
+                        req?.ViewMode,
+                        req?.NombreGabinete,
+                        req?.CampoRadicado,
+                        req?.Radicado);
+                    return validationError;
                 }
 
                 _logger.LogInformation(
-                    "ListaDocumentosRadicados query iniciada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, page={Page}, pageSize={PageSize}",
+                    "ListaDocumentosRadicados query iniciada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, page={Page}, pageSize={PageSize}",
                     idUsuarioGestion,
                     defaultDbAlias,
                     req.ViewMode,
+                    req.NombreGabinete,
+                    req.CampoRadicado,
+                    req.Radicado,
                     req.Page,
                     req.PageSize);
 
@@ -112,10 +117,13 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 }
 
                 _logger.LogInformation(
-                    "ListaDocumentosRadicados query finalizada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, rowCount={RowCount}",
+                    "ListaDocumentosRadicados query finalizada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, rowCount={RowCount}",
                     idUsuarioGestion,
                     defaultDbAlias,
                     req.ViewMode,
+                    req.NombreGabinete,
+                    req.CampoRadicado,
+                    req.Radicado,
                     rows.Count);
 
                 return new AppResponses<object>
@@ -209,6 +217,81 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         {
             return string.Equals(viewMode, "hierarchical", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(viewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static AppResponses<object>? ValidateAndNormalizeQueryRequest(
+            ListaDocumentosRadicadosTreeQueryRequestDto? req,
+            int idUsuarioGestion,
+            string defaultDbAlias)
+        {
+            if (req == null)
+            {
+                return Validation("request", "Request requerido");
+            }
+
+            if (idUsuarioGestion <= 0)
+            {
+                return Validation("usuarioid", "IdUsuarioGestion invalido");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return Validation("defaulalias", "DefaultDbAlias requerido");
+            }
+
+            req.ViewMode = req.ViewMode?.Trim() ?? string.Empty;
+            req.NombreGabinete = req.NombreGabinete?.Trim() ?? string.Empty;
+            req.CampoRadicado = req.CampoRadicado?.Trim() ?? string.Empty;
+            req.Radicado = req.Radicado?.Trim() ?? string.Empty;
+            req.TableId = req.TableId?.Trim() ?? string.Empty;
+
+            if (!IsSupportedViewMode(req.ViewMode))
+            {
+                return Validation("ViewMode", "ViewMode invalido. Valores permitidos: hierarchical, flatDocuments");
+            }
+
+            if (req.Page <= 0)
+            {
+                return Validation("Page", "Page invalido");
+            }
+
+            if (req.PageSize <= 0)
+            {
+                return Validation("PageSize", "PageSize invalido");
+            }
+
+            if (req.StructuredFilters == null)
+            {
+                return Validation("StructuredFilters", "StructuredFilters requerido");
+            }
+
+            if (string.IsNullOrWhiteSpace(req.NombreGabinete))
+            {
+                return Validation("NombreGabinete", "NombreGabinete requerido");
+            }
+
+            if (!NombreGabineteRegex.IsMatch(req.NombreGabinete))
+            {
+                return Validation("NombreGabinete", "NombreGabinete invalido");
+            }
+
+            if (string.IsNullOrWhiteSpace(req.CampoRadicado))
+            {
+                return Validation("CampoRadicado", "CampoRadicado requerido");
+            }
+
+            if (!CampoRadicadoWhitelist.Contains(req.CampoRadicado))
+            {
+                return Validation("CampoRadicado", "CampoRadicado invalido");
+            }
+
+            if (string.IsNullOrWhiteSpace(req.Radicado))
+            {
+                return Validation("Radicado", "Radicado requerido");
+            }
+
+            req.CampoRadicado = req.CampoRadicado.ToUpperInvariant();
+            return null;
         }
 
         private static List<UiRowDto> MapRows(
