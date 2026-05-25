@@ -1,48 +1,56 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.EliminarDocumento;
+using MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction;
 
 namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
 {
     public sealed class EliminarDocumentoUseCase : IEliminarDocumentoUseCase
     {
         private readonly ILogger<EliminarDocumentoUseCase> _logger;
+        private readonly IStorageDeleteRestrictionPipeline _restrictionPipeline;
 
-        public EliminarDocumentoUseCase(ILogger<EliminarDocumentoUseCase> logger)
+        public EliminarDocumentoUseCase(
+            ILogger<EliminarDocumentoUseCase> logger,
+            IStorageDeleteRestrictionPipeline restrictionPipeline)
         {
             _logger = logger;
+            _restrictionPipeline = restrictionPipeline;
         }
 
-        public Task<AppResponses<StorageDeleteResult?>> ExecuteAsync(StorageDeleteRequest request)
+        public async Task<AppResponses<StorageDeleteResult?>> ExecuteAsync(StorageDeleteRequest request)
         {
             try
             {
                 if (request == null)
                 {
-                    return Task.FromResult(Validation("request", "Request requerido"));
-                }
-
-                if (request.IdAlmacen <= 0)
-                {
-                    return Task.FromResult(Validation("idAlmacen", "Debe ser mayor a cero"));
-                }
-
-                if (string.IsNullOrWhiteSpace(request.DefaultDbAlias))
-                {
-                    return Task.FromResult(Validation("defaulalias", "Claim defaulalias requerido"));
-                }
-
-                if (request.UsuarioId <= 0)
-                {
-                    return Task.FromResult(Validation("usuarioid", "Claim usuarioid invalido"));
+                    return Validation("request", "Request requerido");
                 }
 
                 var requestId = string.IsNullOrWhiteSpace(request.RequestId)
                     ? Guid.NewGuid().ToString("N")
                     : request.RequestId.Trim();
+
+                var restrictionResult = await _restrictionPipeline.EvaluateAsync(
+                    new StorageDeleteRestrictionContext
+                    {
+                        IdAlmacen = request.IdAlmacen,
+                        NombreGabinete = request.NombreGabinete?.Trim() ?? string.Empty,
+                        SourceModule = request.SourceModule?.Trim() ?? string.Empty,
+                        DefaultDbAlias = request.DefaultDbAlias?.Trim() ?? string.Empty,
+                        UsuarioId = request.UsuarioId,
+                        RequestId = requestId,
+                        IpAddress = request.IpAddress?.Trim() ?? string.Empty
+                    });
+
+                if (!restrictionResult.CanDelete)
+                {
+                    return MapRestrictionBlocked(restrictionResult);
+                }
 
                 _logger.LogInformation(
                     "Delete boundary executed requestId={RequestId} idAlmacen={IdAlmacen} usuarioId={UsuarioId}",
@@ -50,23 +58,23 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                     request.IdAlmacen,
                     request.UsuarioId);
 
-                // SCRUM-215 only delivers the API boundary. DB/FS delete flow is implemented in later tickets.
-                return Task.FromResult(new AppResponses<StorageDeleteResult?>
+                // SCRUM-216 incorpora validación; la eliminación transaccional DB/FS se implementa en fase posterior.
+                return new AppResponses<StorageDeleteResult?>
                 {
                     success = false,
-                    message = "Delete documental pendiente de implementación transaccional",
+                    message = "Validación delete completada. Eliminación transaccional pendiente de implementación.",
                     data = null,
                     meta = new AppMeta { Status = "business" },
                     errors =
                     [
-                        new
+                        new AppError
                         {
                             Type = "Business",
-                            Code = "DELETE_NOT_IMPLEMENTED",
-                            Message = "La eliminación documental DB/FS se implementa en fases posteriores."
+                            Field = "delete",
+                            Message = "DELETE_NOT_IMPLEMENTED"
                         }
                     ]
-                });
+                };
             }
             catch (Exception ex)
             {
@@ -75,7 +83,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                     "Delete boundary unexpected failure idAlmacen={IdAlmacen}",
                     request?.IdAlmacen);
 
-                return Task.FromResult(new AppResponses<StorageDeleteResult?>
+                return new AppResponses<StorageDeleteResult?>
                 {
                     success = false,
                     message = "Error interno en API delete documental",
@@ -90,8 +98,39 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                             Message = "Ocurrio un error no controlado en el use case de eliminar documento"
                         }
                     ]
-                });
+                };
             }
+        }
+
+        private static AppResponses<StorageDeleteResult?> MapRestrictionBlocked(StorageDeleteRestrictionResult restrictionResult)
+        {
+            var first = restrictionResult.Errors.Count > 0 ? restrictionResult.Errors[0] : null;
+            var status = first?.Code switch
+            {
+                "DELETE_RUNTIME_INVALID" => "validation",
+                "DELETE_NOT_FOUND" => "not_found",
+                "DELETE_FORBIDDEN_OWNER" => "forbidden",
+                "DELETE_RULE_EXECUTION_FAILED" => "error",
+                _ => "business"
+            };
+
+            var appErrors = restrictionResult.Errors
+                .Select(error => new AppError
+                {
+                    Type = error.Type,
+                    Field = error.Field ?? "delete",
+                    Message = $"{error.Code}: {error.Message}"
+                })
+                .ToArray();
+
+            return new AppResponses<StorageDeleteResult?>
+            {
+                success = false,
+                message = first?.Message ?? "Eliminación documental bloqueada por reglas de validación",
+                data = null,
+                meta = new AppMeta { Status = status },
+                errors = appErrors
+            };
         }
 
         private static AppResponses<StorageDeleteResult?> Validation(string field, string message)
