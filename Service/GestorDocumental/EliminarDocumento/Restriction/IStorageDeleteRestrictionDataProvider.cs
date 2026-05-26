@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.EliminarDocumento;
+using MiApp.Repository.Repositorio.Docuarchi.Grupo;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Repository.Repositorio.GestorDocumental.EliminarDocumento;
 using MiApp.Services.Service.GestorDocumental.Documentos.FirmaElectronica;
@@ -40,6 +41,17 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             long idAlmacen,
             string defaultDbAlias,
             CancellationToken cancellationToken = default);
+        Task<int?> ResolveDocuarchiGroupIdAsync(
+            long idUsuarioDa,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
+        Task<StorageGabineteDeletePermission> ResolveDocuarchiGabineteDeletePermissionAsync(
+            long idUsuarioDa,
+            int? idGrupoDocuarchi,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
+        bool TryGetIdUsuarioDa(out long idUsuarioDa);
         string? GetCurrentLogin();
     }
 
@@ -47,6 +59,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
     {
         private static readonly Regex SqlIdentifierRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled);
         private readonly IStorageDeleteLookupRepository _lookupRepository;
+        private readonly IRelacionUsuGrupR _relacionUsuGrupR;
         private readonly IReemplazoPdfDocumentLocationRepository _locationRepository;
         private readonly IFirmaElectronicaDocumentoService _firmaService;
         private readonly ICurrentUserService _currentUserService;
@@ -54,12 +67,14 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
 
         public StorageDeleteRestrictionDataProvider(
             IStorageDeleteLookupRepository lookupRepository,
+            IRelacionUsuGrupR relacionUsuGrupR,
             IReemplazoPdfDocumentLocationRepository locationRepository,
             IFirmaElectronicaDocumentoService firmaService,
             ICurrentUserService currentUserService,
             ILogger<StorageDeleteRestrictionDataProvider> logger)
         {
             _lookupRepository = lookupRepository;
+            _relacionUsuGrupR = relacionUsuGrupR;
             _locationRepository = locationRepository;
             _firmaService = firmaService;
             _currentUserService = currentUserService;
@@ -211,6 +226,123 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                 nombreGabinete,
                 idAlmacen,
                 defaultDbAlias);
+        }
+
+        public async Task<int?> ResolveDocuarchiGroupIdAsync(
+            long idUsuarioDa,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                if (idUsuarioDa <= 0 || idUsuarioDa > int.MaxValue)
+                {
+                    return null;
+                }
+
+                if (string.IsNullOrWhiteSpace(defaultDbAlias))
+                {
+                    return null;
+                }
+
+                var relationResponse = await _relacionUsuGrupR.SolicitaRelacionUsuarioGrupo(
+                    (int)idUsuarioDa,
+                    defaultDbAlias.Trim());
+
+                if (relationResponse == null)
+                {
+                    _logger.LogWarning(
+                        "DocuArchi group resolve returned null response idUsuarioDa={IdUsuarioDa}",
+                        idUsuarioDa);
+                    return null;
+                }
+
+                if (!relationResponse.Success)
+                {
+                    throw new InvalidOperationException(
+                        relationResponse.ErrorMessage ??
+                        relationResponse.Message ??
+                        "No fue posible resolver grupo DocuArchi");
+                }
+
+                var groupId = relationResponse.Data?.GRUPOS_DA_Clave_Grupo ?? 0;
+                return groupId > 0 ? groupId : null;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Error resolving DocuArchi group idUsuarioDa={IdUsuarioDa}",
+                    idUsuarioDa);
+                throw;
+            }
+        }
+
+        public async Task<StorageGabineteDeletePermission> ResolveDocuarchiGabineteDeletePermissionAsync(
+            long idUsuarioDa,
+            int? idGrupoDocuarchi,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var gabinete = nombreGabinete?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(gabinete) || !SqlIdentifierRegex.IsMatch(gabinete))
+                {
+                    return new StorageGabineteDeletePermission
+                    {
+                        HasRow = false,
+                        Source = "NONE"
+                    };
+                }
+
+                if (idGrupoDocuarchi.HasValue && idGrupoDocuarchi.Value > 0)
+                {
+                    var groupPermission = await _lookupRepository.GetGroupGabineteDeletePermissionAsync(
+                        idGrupoDocuarchi.Value,
+                        gabinete,
+                        defaultDbAlias);
+
+                    if (groupPermission?.HasRow == true)
+                    {
+                        return groupPermission;
+                    }
+                }
+
+                var userPermission = await _lookupRepository.GetUserGabineteDeletePermissionAsync(
+                    idUsuarioDa,
+                    gabinete,
+                    defaultDbAlias);
+
+                if (userPermission?.HasRow == true)
+                {
+                    return userPermission;
+                }
+
+                return new StorageGabineteDeletePermission
+                {
+                    HasRow = false,
+                    Source = "NONE"
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Error resolving DocuArchi gabinete permission idUsuarioDa={IdUsuarioDa} idGrupoDocuarchi={IdGrupoDocuarchi} nombreGabinete={NombreGabinete}",
+                    idUsuarioDa,
+                    idGrupoDocuarchi,
+                    nombreGabinete);
+                throw;
+            }
+        }
+
+        public bool TryGetIdUsuarioDa(out long idUsuarioDa)
+        {
+            idUsuarioDa = 0;
+            var claimValue = _currentUserService.GetClaimValue("IdUsuarioDa");
+            return long.TryParse(claimValue, out idUsuarioDa) && idUsuarioDa > 0;
         }
 
         public string? GetCurrentLogin()

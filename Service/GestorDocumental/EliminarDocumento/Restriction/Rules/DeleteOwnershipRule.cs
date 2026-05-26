@@ -41,6 +41,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                 return await EvaluateWorkflowAsync(context!, cancellationToken);
             }
 
+            if (sourceModule == DeleteSourceModuleCatalog.DaConsultaLibre)
+            {
+                return StorageDeleteRuleResultFactory.Allow();
+            }
+
             return StorageDeleteRuleResultFactory.Block(
                 Code,
                 $"No existe politica de permisos para SourceModule '{sourceModule}'",
