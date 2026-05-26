@@ -7,12 +7,14 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
     {
         public const string GdProduccion = "GD_PRODUCCION";
         public const string Workflow = "WORKFLOW";
+        public const string DaConsultaLibre = "DA_CONSULTA_LIBRE";
 
         private static readonly HashSet<string> AllowedModules =
             new(StringComparer.OrdinalIgnoreCase)
             {
                 GdProduccion,
-                Workflow
+                Workflow,
+                DaConsultaLibre
             };
 
         public static bool TryNormalize(string? sourceModule, out string normalized)
