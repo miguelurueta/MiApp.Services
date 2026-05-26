@@ -35,6 +35,12 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             long idInventario,
             string defaultDbAlias,
             CancellationToken cancellationToken = default);
+        Task<string?> GetGabineteOwnerByIdAsync(
+            string nombreGabinete,
+            long idAlmacen,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
+        string? GetCurrentLogin();
     }
 
     public sealed class StorageDeleteRestrictionDataProvider : IStorageDeleteRestrictionDataProvider
@@ -193,6 +199,23 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             return _lookupRepository.GetRadicadoByInventarioIdAsync(
                 idInventario,
                 defaultDbAlias);
+        }
+
+        public Task<string?> GetGabineteOwnerByIdAsync(
+            string nombreGabinete,
+            long idAlmacen,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            return _lookupRepository.GetGabineteOwnerByIdAsync(
+                nombreGabinete,
+                idAlmacen,
+                defaultDbAlias);
+        }
+
+        public string? GetCurrentLogin()
+        {
+            return _currentUserService.GetClaimValue("login");
         }
     }
 }
