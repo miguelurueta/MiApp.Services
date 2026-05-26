@@ -110,6 +110,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                 "DELETE_RUNTIME_INVALID" => "validation",
                 "DELETE_NOT_FOUND" => "not_found",
                 "DELETE_FORBIDDEN_OWNER" => "forbidden",
+                "DELETE_RADICADO_INVENTORY_BLOCKED" => "business",
                 "DELETE_RULE_EXECUTION_FAILED" => "error",
                 _ => "business"
             };
