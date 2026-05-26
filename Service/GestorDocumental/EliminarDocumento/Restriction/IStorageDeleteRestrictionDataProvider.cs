@@ -56,6 +56,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             string nombreGabinete,
             string defaultDbAlias,
             CancellationToken cancellationToken = default);
+        Task<StorageProductionRadicadoRestrictionState> ResolveProductionRadicadoStateAsync(
+            long idAlmacen,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
         bool TryGetIdUsuarioDa(out long idUsuarioDa);
         string? GetCurrentLogin();
     }
@@ -399,6 +404,67 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             }
         }
 
+        public async Task<StorageProductionRadicadoRestrictionState> ResolveProductionRadicadoStateAsync(
+            long idAlmacen,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                if (idAlmacen <= 0)
+                {
+                    return StorageProductionRadicadoRestrictionState.Empty();
+                }
+
+                var gabinete = nombreGabinete?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(gabinete) || !SqlIdentifierRegex.IsMatch(gabinete))
+                {
+                    return StorageProductionRadicadoRestrictionState.Empty();
+                }
+
+                if (string.IsNullOrWhiteSpace(defaultDbAlias))
+                {
+                    return StorageProductionRadicadoRestrictionState.Empty();
+                }
+
+                var produccionRecordId = await _lookupRepository.GetProduccionRecordIdByDocumentoGabineteAsync(
+                    idAlmacen,
+                    gabinete,
+                    defaultDbAlias.Trim());
+
+                if (!produccionRecordId.HasValue || produccionRecordId.Value <= 0)
+                {
+                    return StorageProductionRadicadoRestrictionState.Empty();
+                }
+
+                var radicado = await _lookupRepository.GetRadicadoByProduccionRecordIdAsync(
+                    produccionRecordId.Value,
+                    defaultDbAlias.Trim());
+
+                var normalizedRadicado = string.IsNullOrWhiteSpace(radicado)
+                    ? null
+                    : radicado.Trim();
+
+                return new StorageProductionRadicadoRestrictionState
+                {
+                    HasProduccionRecord = true,
+                    ProduccionRecordId = produccionRecordId.Value,
+                    HasRadicadoRelacion = !string.IsNullOrWhiteSpace(normalizedRadicado),
+                    RadicadoRelacionado = normalizedRadicado
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Error resolving production-radicado restriction state idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete}",
+                    idAlmacen,
+                    nombreGabinete);
+                throw;
+            }
+        }
+
         public bool TryGetIdUsuarioDa(out long idUsuarioDa)
         {
             idUsuarioDa = 0;
@@ -425,6 +491,25 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                 HasRelation = false,
                 SharedRecordId = 0,
                 IsActiveSharedRecord = false
+            };
+        }
+    }
+
+    public sealed class StorageProductionRadicadoRestrictionState
+    {
+        public bool HasProduccionRecord { get; init; }
+        public long ProduccionRecordId { get; init; }
+        public bool HasRadicadoRelacion { get; init; }
+        public string? RadicadoRelacionado { get; init; }
+
+        public static StorageProductionRadicadoRestrictionState Empty()
+        {
+            return new StorageProductionRadicadoRestrictionState
+            {
+                HasProduccionRecord = false,
+                ProduccionRecordId = 0,
+                HasRadicadoRelacion = false,
+                RadicadoRelacionado = null
             };
         }
     }
