@@ -51,6 +51,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             string nombreGabinete,
             string defaultDbAlias,
             CancellationToken cancellationToken = default);
+        Task<StorageSharedDocumentRestrictionState> ResolveSharedDocumentStateAsync(
+            long idAlmacen,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
         bool TryGetIdUsuarioDa(out long idUsuarioDa);
         string? GetCurrentLogin();
     }
@@ -338,6 +343,62 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             }
         }
 
+        public async Task<StorageSharedDocumentRestrictionState> ResolveSharedDocumentStateAsync(
+            long idAlmacen,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                if (idAlmacen <= 0)
+                {
+                    return StorageSharedDocumentRestrictionState.Empty();
+                }
+
+                var gabinete = nombreGabinete?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(gabinete) || !SqlIdentifierRegex.IsMatch(gabinete))
+                {
+                    return StorageSharedDocumentRestrictionState.Empty();
+                }
+
+                if (string.IsNullOrWhiteSpace(defaultDbAlias))
+                {
+                    return StorageSharedDocumentRestrictionState.Empty();
+                }
+
+                var sharedRecordId = await _lookupRepository.GetSharedDocumentRecordIdByImageAndGabineteAsync(
+                    idAlmacen,
+                    gabinete,
+                    defaultDbAlias.Trim());
+
+                if (!sharedRecordId.HasValue || sharedRecordId.Value <= 0)
+                {
+                    return StorageSharedDocumentRestrictionState.Empty();
+                }
+
+                var existsPrincipal = await _lookupRepository.ExistsSharedDocumentRecordAsync(
+                    sharedRecordId.Value,
+                    defaultDbAlias.Trim());
+
+                return new StorageSharedDocumentRestrictionState
+                {
+                    HasRelation = true,
+                    SharedRecordId = sharedRecordId.Value,
+                    IsActiveSharedRecord = existsPrincipal
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Error resolving shared-document restriction state idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete}",
+                    idAlmacen,
+                    nombreGabinete);
+                throw;
+            }
+        }
+
         public bool TryGetIdUsuarioDa(out long idUsuarioDa)
         {
             idUsuarioDa = 0;
@@ -348,6 +409,23 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
         public string? GetCurrentLogin()
         {
             return _currentUserService.GetClaimValue("login");
+        }
+    }
+
+    public sealed class StorageSharedDocumentRestrictionState
+    {
+        public bool HasRelation { get; init; }
+        public long SharedRecordId { get; init; }
+        public bool IsActiveSharedRecord { get; init; }
+
+        public static StorageSharedDocumentRestrictionState Empty()
+        {
+            return new StorageSharedDocumentRestrictionState
+            {
+                HasRelation = false,
+                SharedRecordId = 0,
+                IsActiveSharedRecord = false
+            };
         }
     }
 }
