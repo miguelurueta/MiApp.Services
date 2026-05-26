@@ -21,6 +21,20 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
         bool HasDeletePermission();
         bool HasPermission(string permission);
         bool HasMasterSignatureDeletePermission();
+        Task<bool> HasMasterDeleteByGabineteAsync(
+            long usuarioId,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
+        Task<long?> GetInventarioIdByDocumentAsync(
+            string nombreGabinete,
+            long idAlmacen,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
+        Task<string?> GetRadicadoByInventarioIdAsync(
+            long idInventario,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default);
     }
 
     public sealed class StorageDeleteRestrictionDataProvider : IStorageDeleteRestrictionDataProvider
@@ -145,6 +159,40 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
         public bool HasMasterSignatureDeletePermission()
         {
             return _currentUserService.HasPermission(DocuArchiPermissionsGD.FIR_MASTER_ELIMINA_DOCUMENTO);
+        }
+
+        public Task<bool> HasMasterDeleteByGabineteAsync(
+            long usuarioId,
+            string nombreGabinete,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            return _lookupRepository.HasMasterDeleteByGabineteAsync(
+                usuarioId,
+                nombreGabinete,
+                defaultDbAlias);
+        }
+
+        public Task<long?> GetInventarioIdByDocumentAsync(
+            string nombreGabinete,
+            long idAlmacen,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            return _lookupRepository.GetInventarioIdByDocumentAsync(
+                nombreGabinete,
+                idAlmacen,
+                defaultDbAlias);
+        }
+
+        public Task<string?> GetRadicadoByInventarioIdAsync(
+            long idInventario,
+            string defaultDbAlias,
+            CancellationToken cancellationToken = default)
+        {
+            return _lookupRepository.GetRadicadoByInventarioIdAsync(
+                idInventario,
+                defaultDbAlias);
         }
     }
 }
