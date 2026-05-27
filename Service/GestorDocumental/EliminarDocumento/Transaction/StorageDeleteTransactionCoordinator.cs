@@ -101,12 +101,21 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     : Math.Max(1, snapshot.Paginas);
 
                 var nuevoNumeroImagenes = lockedDisk.NumeroImagenes - paginasLiberadas;
+                var nuevoNumPagCarp = lockedDisk.NumPagCarp - paginasLiberadas;
                 if (nuevoNumeroImagenes < 0)
                 {
                     transaction.Rollback();
                     return StorageDeleteTransactionResult.Fail(
                         "DELETE_DB_INCONSISTENT_STATE",
                         "NUMERO_IMAGENES no puede quedar negativo");
+                }
+
+                if (nuevoNumPagCarp < 0)
+                {
+                    transaction.Rollback();
+                    return StorageDeleteTransactionResult.Fail(
+                        "DELETE_DB_INCONSISTENT_STATE",
+                        "NUMPAG_CARP no puede quedar negativo");
                 }
 
                 var deleteRows = await _writeRepository.DeleteDocumentAsync(
@@ -136,6 +145,183 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     return StorageDeleteTransactionResult.Fail(
                         "DELETE_DB_CONCURRENCY_CONFLICT",
                         "No se actualizó exactamente una fila de disco_detalle");
+                }
+
+                var diskFolderUpdateRows = await _writeRepository.UpdateDiskFolderPagesAsync(
+                    snapshot.NombreGabinete,
+                    lockedDocument.Disco,
+                    nuevoNumPagCarp,
+                    connection,
+                    transaction);
+
+                if (diskFolderUpdateRows != 1)
+                {
+                    transaction.Rollback();
+                    return StorageDeleteTransactionResult.Fail(
+                        "DELETE_DB_CONCURRENCY_CONFLICT",
+                        "No se actualizó exactamente una fila de NUMPAG_CARP");
+                }
+
+                var inventarioRows = 0;
+                var indiceRows = 0;
+                var expedienteIndiceRows = 0;
+                var expedienteFoliosRows = 0;
+                var unidadFoliosRows = 0;
+                int? expedienteId = null;
+                int? unidadConservacionId = null;
+                int? tipoUnidadConservacion = null;
+
+                if (snapshot.HasProduccionRecord && snapshot.ProduccionRecordId > 0)
+                {
+                    var inventarioLink = await _writeRepository.ResolveInventarioLinkAsync(
+                        snapshot.ProduccionRecordId,
+                        connection,
+                        transaction);
+
+                    if (inventarioLink != null)
+                    {
+                        expedienteId = inventarioLink.IdExpediente;
+                        unidadConservacionId = inventarioLink.IdUnidadConservacion;
+                        tipoUnidadConservacion = inventarioLink.IdTipoUnidadConservacion;
+
+                        inventarioRows = await _writeRepository.AnnulInventarioAsync(
+                            snapshot.ProduccionRecordId,
+                            connection,
+                            transaction);
+
+                        if (inventarioRows != 1)
+                        {
+                            transaction.Rollback();
+                            return StorageDeleteTransactionResult.Fail(
+                                "DELETE_DB_CONCURRENCY_CONFLICT",
+                                "No se actualizó exactamente una fila de inventario documental");
+                        }
+
+                        indiceRows = await _writeRepository.DeleteIndiceElectronicoByInventarioAsync(
+                            snapshot.ProduccionRecordId,
+                            connection,
+                            transaction);
+
+                        if (inventarioLink.IdExpediente.HasValue && inventarioLink.IdExpediente.Value > 0)
+                        {
+                            var expediente = await _writeRepository.LockExpedienteAsync(
+                                inventarioLink.IdExpediente.Value,
+                                connection,
+                                transaction);
+
+                            if (expediente == null)
+                            {
+                                transaction.Rollback();
+                                return StorageDeleteTransactionResult.Fail(
+                                    "DELETE_DB_CONCURRENCY_CONFLICT",
+                                    "No fue posible lockear expediente relacionado");
+                            }
+
+                            var nuevoOrdenIndice = Math.Max(0, expediente.OrdenIndice - 1);
+                            var nuevaUltimaPaginaIndice = Math.Max(0, expediente.UltimaPaginaIndice - paginasLiberadas);
+                            var nuevoNumeroFoliosContenidos = expediente.NumeroFoliosContenidos - paginasLiberadas;
+                            var nuevoFoliosElectronicosExpediente = expediente.NumeroElectronicoContenido - paginasLiberadas;
+
+                            if (nuevoNumeroFoliosContenidos < 0 || nuevoFoliosElectronicosExpediente < 0)
+                            {
+                                transaction.Rollback();
+                                return StorageDeleteTransactionResult.Fail(
+                                    "DELETE_DB_INCONSISTENT_STATE",
+                                    "Los folios del expediente no pueden quedar negativos");
+                            }
+
+                            expedienteIndiceRows = await _writeRepository.UpdateExpedienteIndiceAfterDeleteAsync(
+                                expediente,
+                                nuevoOrdenIndice,
+                                nuevaUltimaPaginaIndice,
+                                nuevoNumeroFoliosContenidos,
+                                connection,
+                                transaction);
+
+                            if (expedienteIndiceRows != 1)
+                            {
+                                transaction.Rollback();
+                                return StorageDeleteTransactionResult.Fail(
+                                    "DELETE_DB_CONCURRENCY_CONFLICT",
+                                    "No se actualizó exactamente una fila de índice expediente");
+                            }
+
+                            expedienteFoliosRows = await _writeRepository.UpdateExpedienteFoliosElectronicosAsync(
+                                expediente.IdExpediente,
+                                expediente.NumeroElectronicoContenido,
+                                nuevoFoliosElectronicosExpediente,
+                                connection,
+                                transaction);
+
+                            if (expedienteFoliosRows != 1)
+                            {
+                                transaction.Rollback();
+                                return StorageDeleteTransactionResult.Fail(
+                                    "DELETE_DB_CONCURRENCY_CONFLICT",
+                                    "No se actualizó exactamente una fila de folios electrónicos del expediente");
+                            }
+                        }
+                        else if (inventarioLink.IdUnidadConservacion.HasValue && inventarioLink.IdUnidadConservacion.Value > 0)
+                        {
+                            var unidad = await _writeRepository.LockUnidadConservacionAsync(
+                                inventarioLink.IdUnidadConservacion.Value,
+                                connection,
+                                transaction);
+
+                            if (unidad == null)
+                            {
+                                transaction.Rollback();
+                                return StorageDeleteTransactionResult.Fail(
+                                    "DELETE_DB_CONCURRENCY_CONFLICT",
+                                    "No fue posible lockear unidad de conservación relacionada");
+                            }
+
+                            if (inventarioLink.IdTipoUnidadConservacion == 1)
+                            {
+                                var nuevoFoliosDigitalizados = unidad.NumeroDigitalizadoContenido - paginasLiberadas;
+                                if (nuevoFoliosDigitalizados < 0)
+                                {
+                                    transaction.Rollback();
+                                    return StorageDeleteTransactionResult.Fail(
+                                        "DELETE_DB_INCONSISTENT_STATE",
+                                        "Los folios digitalizados de unidad no pueden quedar negativos");
+                                }
+
+                                unidadFoliosRows = await _writeRepository.UpdateUnidadFoliosDigitalizadosAsync(
+                                    unidad.IdUnidadConservacion,
+                                    unidad.NumeroDigitalizadoContenido,
+                                    nuevoFoliosDigitalizados,
+                                    connection,
+                                    transaction);
+                            }
+                            else
+                            {
+                                var nuevoFoliosElectronicos = unidad.NumeroElectronicoContenido - paginasLiberadas;
+                                if (nuevoFoliosElectronicos < 0)
+                                {
+                                    transaction.Rollback();
+                                    return StorageDeleteTransactionResult.Fail(
+                                        "DELETE_DB_INCONSISTENT_STATE",
+                                        "Los folios electrónicos de unidad no pueden quedar negativos");
+                                }
+
+                                unidadFoliosRows = await _writeRepository.UpdateUnidadFoliosElectronicosAsync(
+                                    unidad.IdUnidadConservacion,
+                                    unidad.NumeroElectronicoContenido,
+                                    nuevoFoliosElectronicos,
+                                    connection,
+                                    transaction);
+                            }
+
+                            if (unidadFoliosRows != 1)
+                            {
+                                transaction.Rollback();
+                                return StorageDeleteTransactionResult.Fail(
+                                    "DELETE_DB_CONCURRENCY_CONFLICT",
+                                    "No se actualizó exactamente una fila de unidad de conservación");
+                            }
+                        }
+                    }
                 }
 
                 var logRows = await _writeRepository.InsertDeleteLogAsync(
@@ -178,8 +364,20 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                         ["lock_disk"] = 1,
                         ["delete_document"] = deleteRows,
                         ["update_disk"] = diskUpdateRows,
+                        ["update_disk_folder_pages"] = diskFolderUpdateRows,
+                        ["annul_inventario"] = inventarioRows,
+                        ["delete_indice"] = indiceRows,
+                        ["update_expediente_indice"] = expedienteIndiceRows,
+                        ["update_expediente_folios"] = expedienteFoliosRows,
+                        ["update_unidad_folios"] = unidadFoliosRows,
                         ["insert_log"] = logRows
-                    }
+                    },
+                    InventarioRecordId = snapshot.HasProduccionRecord && snapshot.ProduccionRecordId > 0
+                        ? snapshot.ProduccionRecordId
+                        : null,
+                    ExpedienteId = expedienteId,
+                    UnidadConservacionId = unidadConservacionId,
+                    IdTipoUnidadConservacion = tipoUnidadConservacion
                 });
             }
             catch (Exception ex)
