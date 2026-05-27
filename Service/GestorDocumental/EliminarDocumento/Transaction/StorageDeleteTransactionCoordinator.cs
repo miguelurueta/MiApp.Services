@@ -353,6 +353,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     IdAlmacen = snapshot.IdAlmacen,
                     NombreGabinete = snapshot.NombreGabinete,
                     Disco = lockedDocument.Disco,
+                    Carpeta = lockedDocument.Carpeta,
                     PaginasLiberadas = paginasLiberadas,
                     ProduccionRecordId = snapshot.ProduccionRecordId,
                     SharedDocumentRecordId = snapshot.SharedDocumentRecordId,
@@ -430,3 +431,4 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
         }
     }
 }
+
