@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.EliminarDocumento;
+using MiApp.Services.Service.GestorDocumental.EliminarDocumento.Orchestrator;
 using MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction;
 
 namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
@@ -13,13 +14,16 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
     {
         private readonly ILogger<EliminarDocumentoUseCase> _logger;
         private readonly IStorageDeleteRestrictionPipeline _restrictionPipeline;
+        private readonly IStorageDeleteOrchestrator _orchestrator;
 
         public EliminarDocumentoUseCase(
             ILogger<EliminarDocumentoUseCase> logger,
-            IStorageDeleteRestrictionPipeline restrictionPipeline)
+            IStorageDeleteRestrictionPipeline restrictionPipeline,
+            IStorageDeleteOrchestrator orchestrator)
         {
             _logger = logger;
             _restrictionPipeline = restrictionPipeline;
+            _orchestrator = orchestrator;
         }
 
         public async Task<AppResponses<StorageDeleteResult?>> ExecuteAsync(StorageDeleteRequest request)
@@ -35,45 +39,48 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                     ? Guid.NewGuid().ToString("N")
                     : request.RequestId.Trim();
 
-                var restrictionResult = await _restrictionPipeline.EvaluateAsync(
-                    new StorageDeleteRestrictionContext
-                    {
-                        IdAlmacen = request.IdAlmacen,
-                        NombreGabinete = request.NombreGabinete?.Trim() ?? string.Empty,
-                        SourceModule = request.SourceModule?.Trim() ?? string.Empty,
-                        DefaultDbAlias = request.DefaultDbAlias?.Trim() ?? string.Empty,
-                        UsuarioId = request.UsuarioId,
-                        RequestId = requestId,
-                        IpAddress = request.IpAddress?.Trim() ?? string.Empty
-                    });
+                var restrictionContext = new StorageDeleteRestrictionContext
+                {
+                    IdAlmacen = request.IdAlmacen,
+                    NombreGabinete = request.NombreGabinete?.Trim() ?? string.Empty,
+                    SourceModule = request.SourceModule?.Trim() ?? string.Empty,
+                    DefaultDbAlias = request.DefaultDbAlias?.Trim() ?? string.Empty,
+                    UsuarioId = request.UsuarioId,
+                    RequestId = requestId,
+                    IpAddress = request.IpAddress?.Trim() ?? string.Empty
+                };
+
+                var restrictionResult = await _restrictionPipeline.EvaluateAsync(restrictionContext);
 
                 if (!restrictionResult.CanDelete)
                 {
                     return MapRestrictionBlocked(restrictionResult);
                 }
 
+                var transactionResult = await _orchestrator.ExecuteAsync(restrictionContext);
+                if (!transactionResult.Success)
+                {
+                    return MapTransactionError(transactionResult);
+                }
+
                 _logger.LogInformation(
-                    "Delete boundary executed requestId={RequestId} idAlmacen={IdAlmacen} usuarioId={UsuarioId}",
+                    "Delete DB-phase completed requestId={RequestId} idAlmacen={IdAlmacen} usuarioId={UsuarioId}",
                     requestId,
                     request.IdAlmacen,
                     request.UsuarioId);
 
-                // SCRUM-216 incorpora validación; la eliminación transaccional DB/FS se implementa en fase posterior.
                 return new AppResponses<StorageDeleteResult?>
                 {
-                    success = false,
-                    message = "Validación delete completada. Eliminación transaccional pendiente de implementación.",
-                    data = null,
-                    meta = new AppMeta { Status = "business" },
-                    errors =
-                    [
-                        new AppError
-                        {
-                            Type = "Business",
-                            Field = "delete",
-                            Message = "DELETE_NOT_IMPLEMENTED"
-                        }
-                    ]
+                    success = true,
+                    message = "Documento eliminado en fase transaccional DB",
+                    data = new StorageDeleteResult
+                    {
+                        IdAlmacen = request.IdAlmacen,
+                        Deleted = true,
+                        RequestId = requestId
+                    },
+                    meta = new AppMeta { Status = "success" },
+                    errors = Array.Empty<AppError>()
                 };
             }
             catch (Exception ex)
@@ -131,6 +138,39 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                 data = null,
                 meta = new AppMeta { Status = status },
                 errors = appErrors
+            };
+        }
+
+        private static AppResponses<StorageDeleteResult?> MapTransactionError(StorageDeleteTransactionResult result)
+        {
+            var status = result.Code switch
+            {
+                "DELETE_ALREADY_REMOVED" => "business",
+                "DELETE_DB_LOCK_FAILED" => "business",
+                "DELETE_DB_CONCURRENCY_CONFLICT" => "business",
+                "DELETE_DB_INCONSISTENT_STATE" => "business",
+                "DELETE_DB_MUTATION_FAILED" => "error",
+                "DELETE_DB_ROLLBACK_FAILED" => "error",
+                _ => "error"
+            };
+
+            var errorType = status == "business" ? "Business" : "Exception";
+
+            return new AppResponses<StorageDeleteResult?>
+            {
+                success = false,
+                message = result.Message,
+                data = null,
+                meta = new AppMeta { Status = status },
+                errors =
+                [
+                    new AppError
+                    {
+                        Type = errorType,
+                        Field = "delete",
+                        Message = $"{result.Code}: {result.Message}"
+                    }
+                ]
             };
         }
 
