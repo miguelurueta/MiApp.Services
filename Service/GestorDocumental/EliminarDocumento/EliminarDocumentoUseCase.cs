@@ -64,15 +64,16 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                 }
 
                 _logger.LogInformation(
-                    "Delete DB-phase completed requestId={RequestId} idAlmacen={IdAlmacen} usuarioId={UsuarioId}",
+                    "Delete completed requestId={RequestId} idAlmacen={IdAlmacen} usuarioId={UsuarioId} code={Code}",
                     requestId,
                     request.IdAlmacen,
-                    request.UsuarioId);
+                    request.UsuarioId,
+                    transactionResult.Code);
 
                 return new AppResponses<StorageDeleteResult?>
                 {
                     success = true,
-                    message = "Documento eliminado en fase transaccional DB",
+                    message = transactionResult.Message,
                     data = new StorageDeleteResult
                     {
                         IdAlmacen = request.IdAlmacen,
@@ -149,8 +150,14 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                 "DELETE_DB_LOCK_FAILED" => "business",
                 "DELETE_DB_CONCURRENCY_CONFLICT" => "business",
                 "DELETE_DB_INCONSISTENT_STATE" => "business",
+                "DELETE_COMPENSATION_EXECUTED" => "business",
+                "DELETE_PHYSICAL_PATH_INVALID" => "business",
+                "DELETE_PHYSICAL_INVALID_REPORT" => "business",
+                "DELETE_PHYSICAL_SKIPPED_DB_NOT_COMMITTED" => "business",
                 "DELETE_DB_MUTATION_FAILED" => "error",
                 "DELETE_DB_ROLLBACK_FAILED" => "error",
+                "DELETE_COMPENSATION_FAILED" => "error",
+                "DELETE_PHYSICAL_FAILED" => "error",
                 _ => "error"
             };
 
