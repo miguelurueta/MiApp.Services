@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.Errors;
@@ -12,6 +13,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
 {
     public sealed class EliminarDocumentoUseCase : IEliminarDocumentoUseCase
     {
+        private static readonly Regex WindowsPathRegex =
+            new(@"[A-Za-z]:\\[^ \r\n\t|]+", RegexOptions.Compiled);
+        private static readonly Regex UnixPathRegex =
+            new(@"/[^ \r\n\t|]+", RegexOptions.Compiled);
+
         private readonly ILogger<EliminarDocumentoUseCase> _logger;
         private readonly IStorageDeleteRestrictionPipeline _restrictionPipeline;
         private readonly IStorageDeleteOrchestrator _orchestrator;
@@ -54,13 +60,13 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
 
                 if (!restrictionResult.CanDelete)
                 {
-                    return MapRestrictionBlocked(restrictionResult);
+                    return MapRestrictionBlocked(restrictionResult, requestId);
                 }
 
                 var transactionResult = await _orchestrator.ExecuteAsync(restrictionContext);
                 if (!transactionResult.Success)
                 {
-                    return MapTransactionError(transactionResult);
+                    return MapTransactionError(transactionResult, requestId);
                 }
 
                 _logger.LogInformation(
@@ -80,7 +86,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                         Deleted = true,
                         RequestId = requestId
                     },
-                    meta = new AppMeta { Status = "success" },
+                    meta = new AppMeta
+                    {
+                        Status = "success",
+                        RequestId = requestId
+                    },
                     errors = Array.Empty<AppError>()
                 };
             }
@@ -91,26 +101,38 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                     "Delete boundary unexpected failure idAlmacen={IdAlmacen}",
                     request?.IdAlmacen);
 
+                var fallbackRequestId = string.IsNullOrWhiteSpace(request?.RequestId)
+                    ? Guid.NewGuid().ToString("N")
+                    : request.RequestId.Trim();
+
                 return new AppResponses<StorageDeleteResult?>
                 {
                     success = false,
-                    message = "Error interno en API delete documental",
+                    message = $"Delete failed ({fallbackRequestId}): Error interno en API delete documental",
                     data = null,
-                    meta = new AppMeta { Status = "error" },
+                    meta = new AppMeta
+                    {
+                        Status = "error",
+                        RequestId = fallbackRequestId
+                    },
                     errors =
                     [
                         new AppError
                         {
                             Type = "Exception",
+                            Code = "DEL-INT-UNEXPECTED",
                             Field = "delete",
-                            Message = "Ocurrio un error no controlado en el use case de eliminar documento"
+                            Message = "Ocurrio un error no controlado en el proceso de eliminacion",
+                            UserMessage = "Ocurrio un error no controlado en el proceso de eliminacion"
                         }
                     ]
                 };
             }
         }
 
-        private static AppResponses<StorageDeleteResult?> MapRestrictionBlocked(StorageDeleteRestrictionResult restrictionResult)
+        private static AppResponses<StorageDeleteResult?> MapRestrictionBlocked(
+            StorageDeleteRestrictionResult restrictionResult,
+            string requestId)
         {
             var first = restrictionResult.Errors.Count > 0 ? restrictionResult.Errors[0] : null;
             var status = first?.Code switch
@@ -118,6 +140,8 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                 "DELETE_RUNTIME_INVALID" => "validation",
                 "DELETE_NOT_FOUND" => "not_found",
                 "DELETE_FORBIDDEN_OWNER" => "forbidden",
+                "DEL-BIZ-SHARED-ACTIVE" => "business",
+                "DEL-BIZ-PRODUCTION-RADICADO-ACTIVE" => "business",
                 "DELETE_RADICADO_INVENTORY_BLOCKED" => "business",
                 "DELETE_RULE_EXECUTION_FAILED" => "error",
                 _ => "business"
@@ -127,22 +151,32 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                 .Select(error => new AppError
                 {
                     Type = error.Type,
+                    Code = error.Code,
                     Field = error.Field ?? "delete",
-                    Message = $"{error.Code}: {error.Message}"
+                    Message = error.Message,
+                    UserMessage = error.Message
                 })
                 .ToArray();
 
             return new AppResponses<StorageDeleteResult?>
             {
                 success = false,
-                message = first?.Message ?? "Eliminación documental bloqueada por reglas de validación",
+                message = first == null
+                    ? $"Delete blocked: regla de validación no especificada | requestId={requestId}"
+                    : SanitizeTechnicalMessage($"Delete blocked: {first.Code} | requestId={requestId} | {first.Message}"),
                 data = null,
-                meta = new AppMeta { Status = status },
+                meta = new AppMeta
+                {
+                    Status = status,
+                    RequestId = requestId
+                },
                 errors = appErrors
             };
         }
 
-        private static AppResponses<StorageDeleteResult?> MapTransactionError(StorageDeleteTransactionResult result)
+        private static AppResponses<StorageDeleteResult?> MapTransactionError(
+            StorageDeleteTransactionResult result,
+            string requestId)
         {
             var status = result.Code switch
             {
@@ -154,10 +188,12 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                 "DELETE_PHYSICAL_PATH_INVALID" => "business",
                 "DELETE_PHYSICAL_INVALID_REPORT" => "business",
                 "DELETE_PHYSICAL_SKIPPED_DB_NOT_COMMITTED" => "business",
+                "DEL-FS-COMPENSATION-PERSISTED" => "business",
                 "DELETE_DB_MUTATION_FAILED" => "error",
                 "DELETE_DB_ROLLBACK_FAILED" => "error",
                 "DELETE_COMPENSATION_FAILED" => "error",
                 "DELETE_PHYSICAL_FAILED" => "error",
+                "DEL-FS-COMPENSATION-FAILED" => "error",
                 _ => "error"
             };
 
@@ -166,16 +202,22 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
             return new AppResponses<StorageDeleteResult?>
             {
                 success = false,
-                message = result.Message,
+                message = SanitizeTechnicalMessage($"Delete failed: {result.Code} | requestId={requestId} | {result.Message}"),
                 data = null,
-                meta = new AppMeta { Status = status },
+                meta = new AppMeta
+                {
+                    Status = status,
+                    RequestId = requestId
+                },
                 errors =
                 [
                     new AppError
                     {
                         Type = errorType,
+                        Code = result.Code,
                         Field = "delete",
-                        Message = $"{result.Code}: {result.Message}"
+                        Message = result.Message,
+                        UserMessage = result.Message
                     }
                 ]
             };
@@ -183,22 +225,42 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
 
         private static AppResponses<StorageDeleteResult?> Validation(string field, string message)
         {
+            var requestId = Guid.NewGuid().ToString("N");
             return new AppResponses<StorageDeleteResult?>
             {
                 success = false,
                 message = message,
                 data = null,
-                meta = new AppMeta { Status = "validation" },
+                meta = new AppMeta
+                {
+                    Status = "validation",
+                    RequestId = requestId
+                },
                 errors =
                 [
                     new AppError
                     {
                         Type = "Validation",
+                        Code = "DELETE_RUNTIME_INVALID",
                         Field = field,
-                        Message = message
+                        Message = message,
+                        UserMessage = message
                     }
                 ]
             };
+        }
+
+        private static string SanitizeTechnicalMessage(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return string.Empty;
+            }
+
+            var sanitized = raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            sanitized = WindowsPathRegex.Replace(sanitized, "[REDACTED_PATH]");
+            sanitized = UnixPathRegex.Replace(sanitized, "[REDACTED_PATH]");
+            return sanitized;
         }
     }
 }

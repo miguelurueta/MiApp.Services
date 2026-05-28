@@ -160,11 +160,12 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Physical
                     var compensationExecuted = await _compensationService.ExecuteAsync(
                         context,
                         mutationReport,
+                        "DEL-FS-PHYSICAL-PARTIAL",
                         failedFiles,
                         cancellationToken);
 
                     result = StorageDeletePhysicalResult.Fail(
-                        compensationExecuted ? "DELETE_COMPENSATION_EXECUTED" : "DELETE_COMPENSATION_FAILED",
+                        compensationExecuted ? "DEL-FS-COMPENSATION-PERSISTED" : "DEL-FS-COMPENSATION-FAILED",
                         compensationExecuted
                             ? "Fase física con inconsistencias; compensación operativa ejecutada"
                             : "Fase física fallida y compensación no completada",
@@ -176,6 +177,12 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Physical
                         compensationExecuted);
                 }
 
+                var xmlIndexMarked = await TryMarkXmlIndexReconciliationAsync(
+                    context,
+                    mutationReport,
+                    cancellationToken);
+
+                result = CloneWithXmlPolicy(result, xmlIndexMarked);
                 await _auditService.WriteAsync(context, mutationReport, result, cancellationToken);
                 return result;
             }
@@ -224,6 +231,65 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Physical
             {
                 failedFiles.Add($"{safeType}:{Path.GetFileName(absolutePath)}");
             }
+        }
+
+        private async Task<bool> TryMarkXmlIndexReconciliationAsync(
+            StorageDeleteRestrictionContext context,
+            StorageDeleteMutationReport mutationReport,
+            CancellationToken cancellationToken)
+        {
+            if (!mutationReport.ExpedienteId.HasValue || mutationReport.ExpedienteId.Value <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                var marked = await _compensationService.ExecuteAsync(
+                    context,
+                    mutationReport,
+                    "DEL-FS-XML-INDEX-RECONCILE",
+                    new[] { $"EXPEDIENTE:{mutationReport.ExpedienteId.Value}" },
+                    cancellationToken);
+
+                _logger.LogInformation(
+                    "Delete XML index policy applied requestId={RequestId} idAlmacen={IdAlmacen} expedienteId={ExpedienteId} policy=mark_for_reconciliation persisted={Persisted}",
+                    mutationReport.RequestId,
+                    mutationReport.IdAlmacen,
+                    mutationReport.ExpedienteId.Value,
+                    marked);
+
+                return marked;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Delete XML index policy persist failed requestId={RequestId} idAlmacen={IdAlmacen} expedienteId={ExpedienteId}",
+                    mutationReport.RequestId,
+                    mutationReport.IdAlmacen,
+                    mutationReport.ExpedienteId.Value);
+                return false;
+            }
+        }
+
+        private static StorageDeletePhysicalResult CloneWithXmlPolicy(
+            StorageDeletePhysicalResult source,
+            bool xmlIndexMarked)
+        {
+            return new StorageDeletePhysicalResult
+            {
+                Success = source.Success,
+                Code = source.Code,
+                Message = source.Message,
+                IdAlmacen = source.IdAlmacen,
+                RequestId = source.RequestId,
+                DeletedFiles = source.DeletedFiles,
+                MissingFiles = source.MissingFiles,
+                FailedFiles = source.FailedFiles,
+                CompensationExecuted = source.CompensationExecuted,
+                XmlIndexReconciliationMarked = xmlIndexMarked
+            };
         }
     }
 }
