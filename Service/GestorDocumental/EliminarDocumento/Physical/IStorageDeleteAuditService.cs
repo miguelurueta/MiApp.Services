@@ -32,21 +32,23 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Physical
             if (result.Success)
             {
                 _logger.LogInformation(
-                    "Delete physical audit success requestId={RequestId} idAlmacen={IdAlmacen} deletedCount={DeletedCount} missingCount={MissingCount}",
+                    "Delete physical audit success requestId={RequestId} idAlmacen={IdAlmacen} deletedCount={DeletedCount} missingCount={MissingCount} xmlIndexReconciliationMarked={XmlIndexReconciliationMarked}",
                     report?.RequestId ?? context?.RequestId,
                     report?.IdAlmacen ?? context?.IdAlmacen,
                     result.DeletedFiles.Count,
-                    result.MissingFiles.Count);
+                    result.MissingFiles.Count,
+                    result.XmlIndexReconciliationMarked);
             }
             else
             {
                 _logger.LogWarning(
-                    "Delete physical audit fail requestId={RequestId} idAlmacen={IdAlmacen} code={Code} failedCount={FailedCount} compensationExecuted={CompensationExecuted}",
+                    "Delete physical audit fail requestId={RequestId} idAlmacen={IdAlmacen} code={Code} failedCount={FailedCount} compensationExecuted={CompensationExecuted} xmlIndexReconciliationMarked={XmlIndexReconciliationMarked}",
                     report?.RequestId ?? context?.RequestId,
                     report?.IdAlmacen ?? context?.IdAlmacen,
                     result.Code,
                     result.FailedFiles.Count,
-                    result.CompensationExecuted);
+                    result.CompensationExecuted,
+                    result.XmlIndexReconciliationMarked);
             }
 
             return Task.CompletedTask;

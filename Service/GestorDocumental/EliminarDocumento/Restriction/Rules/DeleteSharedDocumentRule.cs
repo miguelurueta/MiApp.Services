@@ -15,7 +15,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
         }
 
         public int Order => 25;
-        public string Code => "DELETE_SHARED_ACTIVE";
+        public string Code => "DEL-BIZ-SHARED-ACTIVE";
 
         public async Task<StorageDeleteRestrictionResult> EvaluateAsync(
             StorageDeleteRestrictionContext context,
@@ -35,6 +35,17 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                     cancellationToken);
 
                 context.Snapshot = MergeSharedState(context.Snapshot, sharedState);
+
+                if (context.Snapshot.HasSharedDocumentRelation && context.Snapshot.IsSharedDocumentRecordActive)
+                {
+                    return StorageDeleteRuleResultFactory.Block(
+                        Code,
+                        "El documento tiene relaciones compartidas activas",
+                        Order,
+                        "shared",
+                        nameof(DeleteSharedDocumentRule));
+                }
+
                 return StorageDeleteRuleResultFactory.Allow();
             }
             catch (Exception)

@@ -15,7 +15,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
         }
 
         public int Order => 27;
-        public string Code => "DELETE_PRODUCCION_RADICADO_RELATED";
+        public string Code => "DEL-BIZ-PRODUCTION-RADICADO-ACTIVE";
 
         public async Task<StorageDeleteRestrictionResult> EvaluateAsync(
             StorageDeleteRestrictionContext context,
@@ -35,6 +35,17 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                     cancellationToken);
 
                 context.Snapshot = MergeProductionRadicadoState(context.Snapshot, state);
+
+                if (context.Snapshot.HasProduccionRecord && context.Snapshot.HasRadicadoRelacion)
+                {
+                    return StorageDeleteRuleResultFactory.Block(
+                        Code,
+                        "El documento tiene relación activa con producción y radicado",
+                        Order,
+                        "produccion",
+                        nameof(DeleteProductionRadicadoRule));
+                }
+
                 return StorageDeleteRuleResultFactory.Allow();
             }
             catch (Exception)
