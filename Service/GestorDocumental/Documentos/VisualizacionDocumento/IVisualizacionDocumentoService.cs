@@ -3,10 +3,12 @@ using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.Documentos.VisualizacionDocumento;
 using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.Documentos.PdfTools;
+using System.Diagnostics;
 using System.Globalization;
 
 namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocumento
@@ -52,65 +54,81 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
 
         public async Task<AppResponses<VisualizacionDocumentoResponseDto?>> ResolveAsync(VisualizacionDocumentoRequestDto request, string defaultDbAlias, int usuarioId)
         {
+            var stopwatch = Stopwatch.StartNew();
             try
             {
                 if (request == null)
                 {
-                    return Validation("request", "Request requerido");
+                    return Validation("request", "Request requerido", "Resolve visualizacion fallo: request null");
                 }
 
                 if (string.IsNullOrWhiteSpace(defaultDbAlias))
                 {
-                    return Validation("defaulalias", "Claim invalido: defaulalias");
+                    return Validation("defaulalias", "Claim invalido: defaulalias", "Resolve visualizacion fallo: claim defaulalias vacio");
                 }
 
                 if (usuarioId <= 0)
                 {
-                    return Validation("usuarioid", "Claim invalido: usuarioid");
+                    return Validation("usuarioid", "Claim invalido: usuarioid", "Resolve visualizacion fallo: claim usuarioid invalido");
                 }
 
                 if (string.IsNullOrWhiteSpace(request.NombreGabinete))
                 {
-                    return Validation("NombreGabinete", "NombreGabinete requerido");
+                    return Validation("NombreGabinete", "NombreGabinete requerido", "Resolve visualizacion fallo: NombreGabinete requerido");
                 }
 
                 if (request.IdDocumento <= 0)
                 {
-                    return Validation("IdDocumento", "IdDocumento inválido");
+                    return Validation("IdDocumento", "IdDocumento inválido", "Resolve visualizacion fallo: IdDocumento invalido");
                 }
 
                 var nombreGabinete = request.NombreGabinete.Trim();
                 var alias = defaultDbAlias.Trim();
 
+                _logger.LogInformation(
+                    "Visualizacion documento resolve iniciado idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias}",
+                    request.IdDocumento,
+                    nombreGabinete,
+                    usuarioId,
+                    alias);
+
                 var location = await _locationRepository.GetLocationByIdAsync(nombreGabinete, request.IdDocumento, alias);
                 if (location == null)
                 {
-                    return Validation("IdDocumento", "No existe documento en gabinete");
+                    return Validation(
+                        "IdDocumento",
+                        "No existe documento en gabinete",
+                        $"Resolve visualizacion fallo: metadata no encontrada | idDocumento={request.IdDocumento} | gabinete={nombreGabinete}");
                 }
 
-                var route = await _routeRepository.GetRouteAsync(nombreGabinete, alias);
-                if (route == null || string.IsNullOrWhiteSpace(route.RutaAlmacenamiento))
+                var metadataValidation = ValidateLocation(location.Disco, location.Carpeta, location.Paginas, request.IdDocumento, nombreGabinete);
+                if (metadataValidation != null)
                 {
-                    return Validation("NombreGabinete", "No existe ruta de almacenamiento para el gabinete");
+                    return metadataValidation;
                 }
 
-                var folder = _folderPolicy.ResolveFolder(route.RutaAlmacenamiento, nombreGabinete, location.Disco, location.Carpeta);
-                var relativeFolder = Path.GetRelativePath(route.RutaAlmacenamiento, folder.RutaFinal);
-                var finalFolder = _pathResolver.ResolveSafePath(route.RutaAlmacenamiento, relativeFolder);
-                if (!Directory.Exists(finalFolder))
+                var routes = await _routeRepository.GetRoutesAsync(nombreGabinete, alias);
+                var routeResolution = ResolveDocumentFilesFromRoutes(
+                    routes,
+                    nombreGabinete,
+                    request.IdDocumento,
+                    location.Disco,
+                    location.Carpeta,
+                    location.Paginas,
+                    usuarioId,
+                    alias);
+
+                if (!routeResolution.Success)
                 {
-                    return Validation("storage", "No existe carpeta física del documento");
+                    return Validation(
+                        "storage",
+                        routeResolution.UserMessage,
+                        $"Resolve visualizacion fallo: {routeResolution.TechnicalReason} | idDocumento={request.IdDocumento} | gabinete={nombreGabinete} | rutasEvaluadas={routeResolution.EvaluatedRoutes}");
                 }
 
-                var files = ResolveDocumentFiles(finalFolder, request.IdDocumento, location.Paginas);
-                if (files.Count == 0)
-                {
-                    return Validation("storage", "No se encontró documento físico");
-                }
-
-                var primaryFile = files[0];
+                var primaryFile = routeResolution.Files[0];
                 var primaryExt = Path.GetExtension(primaryFile).ToLowerInvariant();
-                var isTifFlow = primaryExt is ".tif" or ".tiff" || files.Any(IsLegacyTifSidecarFile);
+                var isTifFlow = primaryExt is ".tif" or ".tiff" || routeResolution.Files.Any(IsLegacyTifSidecarFile);
 
                 string resolvedFilePath;
                 string resolvedContentType;
@@ -118,7 +136,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
 
                 if (isTifFlow)
                 {
-                    resolvedFilePath = await _tifToPdfConverter.BuildTemporaryPdfFromTiffAsync(nombreGabinete, request.IdDocumento, files);
+                    resolvedFilePath = await _tifToPdfConverter.BuildTemporaryPdfFromTiffAsync(nombreGabinete, request.IdDocumento, routeResolution.Files);
                     resolvedContentType = "application/pdf";
                     origin = OriginTifToPdf;
                 }
@@ -131,7 +149,10 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
 
                 if (!File.Exists(resolvedFilePath))
                 {
-                    return Validation("storage", "No se pudo resolver archivo para visualización");
+                    return Validation(
+                        "storage",
+                        "No se pudo resolver archivo para visualización",
+                        $"Resolve visualizacion fallo: archivo final no existe | idDocumento={request.IdDocumento} | gabinete={nombreGabinete} | rutasEvaluadas={routeResolution.EvaluatedRoutes}");
                 }
 
                 var token = Guid.NewGuid().ToString("N");
@@ -141,6 +162,17 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
                 {
                     AbsoluteExpiration = new DateTimeOffset(expiresAt)
                 });
+
+                _logger.LogInformation(
+                    "Visualizacion documento resolve exitoso idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} rutasEvaluadas={RutasEvaluadas} rutaGanadoraIndex={RutaGanadoraIndex} modo={Modo} extension={Extension} durationMs={DurationMs}",
+                    request.IdDocumento,
+                    nombreGabinete,
+                    usuarioId,
+                    routeResolution.EvaluatedRoutes,
+                    routeResolution.WinningRouteIndex,
+                    origin,
+                    primaryExt,
+                    stopwatch.ElapsedMilliseconds);
 
                 return new AppResponses<VisualizacionDocumentoResponseDto?>
                 {
@@ -162,8 +194,14 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "VisualizacionDocumento ResolveAsync failed");
-                return Error("Error resolviendo documento", ex.Message);
+                _logger.LogError(
+                    ex,
+                    "VisualizacionDocumento ResolveAsync failed idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} durationMs={DurationMs}",
+                    request?.IdDocumento,
+                    request?.NombreGabinete,
+                    usuarioId,
+                    stopwatch.ElapsedMilliseconds);
+                return Error("Error resolviendo documento", "No fue posible resolver el documento para visualización");
             }
         }
 
@@ -202,6 +240,230 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
                 fileName = string.Empty;
                 return false;
             }
+        }
+
+        private AppResponses<VisualizacionDocumentoResponseDto?>? ValidateLocation(int disco, int carpeta, int paginas, long idDocumento, string nombreGabinete)
+        {
+            if (disco <= 0)
+            {
+                _logger.LogWarning(
+                    "Metadata invalida para visualizacion idDocumento={IdDocumento} gabinete={Gabinete} field=DISC value={Value}",
+                    idDocumento,
+                    nombreGabinete,
+                    disco);
+                return Validation(
+                    "DISC",
+                    "Metadata incompleta del documento",
+                    $"Resolve visualizacion fallo: DISC invalido | idDocumento={idDocumento} | gabinete={nombreGabinete}");
+            }
+
+            if (carpeta <= 0)
+            {
+                _logger.LogWarning(
+                    "Metadata invalida para visualizacion idDocumento={IdDocumento} gabinete={Gabinete} field=IDEX value={Value}",
+                    idDocumento,
+                    nombreGabinete,
+                    carpeta);
+                return Validation(
+                    "IDEX",
+                    "Metadata incompleta del documento",
+                    $"Resolve visualizacion fallo: IDEX invalido | idDocumento={idDocumento} | gabinete={nombreGabinete}");
+            }
+
+            if (paginas < 0)
+            {
+                _logger.LogWarning(
+                    "Metadata invalida para visualizacion idDocumento={IdDocumento} gabinete={Gabinete} field=PAG value={Value}",
+                    idDocumento,
+                    nombreGabinete,
+                    paginas);
+                return Validation(
+                    "PAG",
+                    "Metadata incompleta del documento",
+                    $"Resolve visualizacion fallo: PAG invalido | idDocumento={idDocumento} | gabinete={nombreGabinete}");
+            }
+
+            return null;
+        }
+
+        private RouteResolutionResult ResolveDocumentFilesFromRoutes(
+            IReadOnlyList<StorageRouteModel>? routes,
+            string nombreGabinete,
+            long idDocumento,
+            int disco,
+            int carpeta,
+            int paginas,
+            int usuarioId,
+            string defaultDbAlias)
+        {
+            if (routes == null || routes.Count == 0)
+            {
+                return RouteResolutionResult.Fail("No existe ruta de almacenamiento para el gabinete", "sin rutas activas", 0);
+            }
+
+            var evaluatedRoutes = 0;
+            var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var routeIndex = 0;
+            var lastReason = "documento fisico no encontrado";
+
+            foreach (var route in routes)
+            {
+                routeIndex++;
+
+                if (route == null || string.IsNullOrWhiteSpace(route.RutaAlmacenamiento))
+                {
+                    lastReason = "ruta_gabi vacia";
+                    _logger.LogWarning(
+                        "Ruta storage invalida para visualizacion idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta} failReason={FailReason}",
+                        idDocumento,
+                        nombreGabinete,
+                        usuarioId,
+                        defaultDbAlias,
+                        routeIndex,
+                        route?.OrdenRuta,
+                        route?.IdRuta,
+                        lastReason);
+                    continue;
+                }
+
+                if (route.OrdenRuta == null || route.IdRuta == null)
+                {
+                    lastReason = "metadata de ruta incompleta";
+                    _logger.LogWarning(
+                        "Ruta storage con metadata incompleta idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta} failReason={FailReason}",
+                        idDocumento,
+                        nombreGabinete,
+                        usuarioId,
+                        defaultDbAlias,
+                        routeIndex,
+                        route.OrdenRuta,
+                        route.IdRuta,
+                        lastReason);
+                    continue;
+                }
+
+                string storageRoot;
+                try
+                {
+                    storageRoot = Path.GetFullPath(route.RutaAlmacenamiento.Trim().Replace('/', Path.DirectorySeparatorChar));
+                }
+                catch (Exception ex)
+                {
+                    lastReason = "ruta_gabi invalida";
+                    _logger.LogError(
+                        ex,
+                        "Ruta storage invalida para visualizacion idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta} failReason={FailReason}",
+                        idDocumento,
+                        nombreGabinete,
+                        usuarioId,
+                        defaultDbAlias,
+                        routeIndex,
+                        route.OrdenRuta,
+                        route.IdRuta,
+                        lastReason);
+                    continue;
+                }
+
+                var normalizedRoot = storageRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!seenRoots.Add(normalizedRoot))
+                {
+                    _logger.LogWarning(
+                        "Ruta storage duplicada omitida idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta}",
+                        idDocumento,
+                        nombreGabinete,
+                        usuarioId,
+                        defaultDbAlias,
+                        routeIndex,
+                        route.OrdenRuta,
+                        route.IdRuta);
+                    continue;
+                }
+
+                evaluatedRoutes++;
+
+                try
+                {
+                    _logger.LogInformation(
+                        "Evaluando ruta storage visualizacion idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta}",
+                        idDocumento,
+                        nombreGabinete,
+                        usuarioId,
+                        defaultDbAlias,
+                        routeIndex,
+                        route.OrdenRuta,
+                        route.IdRuta);
+
+                    var folder = _folderPolicy.ResolveFolder(route.RutaAlmacenamiento, nombreGabinete, disco, carpeta);
+                    var relativeFolder = Path.GetRelativePath(route.RutaAlmacenamiento, folder.RutaFinal);
+                    var finalFolder = _pathResolver.ResolveSafePath(route.RutaAlmacenamiento, relativeFolder);
+                    if (!Directory.Exists(finalFolder))
+                    {
+                        lastReason = "carpeta fisica no encontrada";
+                        _logger.LogWarning(
+                            "Ruta storage sin carpeta visualizacion idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta} failReason={FailReason}",
+                            idDocumento,
+                            nombreGabinete,
+                            usuarioId,
+                            defaultDbAlias,
+                            routeIndex,
+                            route.OrdenRuta,
+                            route.IdRuta,
+                            lastReason);
+                        continue;
+                    }
+
+                    var files = ResolveDocumentFiles(finalFolder, idDocumento, paginas);
+                    if (files.Count == 0)
+                    {
+                        lastReason = "archivo fisico no encontrado";
+                        _logger.LogWarning(
+                            "Ruta storage sin archivo visualizacion idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta} failReason={FailReason}",
+                            idDocumento,
+                            nombreGabinete,
+                            usuarioId,
+                            defaultDbAlias,
+                            routeIndex,
+                            route.OrdenRuta,
+                            route.IdRuta,
+                            lastReason);
+                        continue;
+                    }
+
+                    _logger.LogInformation(
+                        "Ruta storage ganadora visualizacion idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta} archivos={Archivos}",
+                        idDocumento,
+                        nombreGabinete,
+                        usuarioId,
+                        defaultDbAlias,
+                        routeIndex,
+                        route.OrdenRuta,
+                        route.IdRuta,
+                        files.Count);
+
+                    return RouteResolutionResult.Ok(files, evaluatedRoutes, routeIndex);
+                }
+                catch (Exception ex)
+                {
+                    lastReason = "fallo resolucion fisica";
+                    _logger.LogError(
+                        ex,
+                        "Fallo evaluando ruta storage visualizacion idDocumento={IdDocumento} gabinete={Gabinete} usuarioId={UsuarioId} defaultDbAlias={DefaultDbAlias} rutaIntentoIndex={RutaIntentoIndex} ordenRuta={OrdenRuta} idRuta={IdRuta} failReason={FailReason}",
+                        idDocumento,
+                        nombreGabinete,
+                        usuarioId,
+                        defaultDbAlias,
+                        routeIndex,
+                        route.OrdenRuta,
+                        route.IdRuta,
+                        lastReason);
+                }
+            }
+
+            var technicalReason = evaluatedRoutes == 0
+                ? $"sin rutas evaluables: {lastReason}"
+                : lastReason;
+
+            return RouteResolutionResult.Fail("No se encontró documento físico para visualización", technicalReason, evaluatedRoutes);
         }
 
         private static List<string> ResolveDocumentFiles(string folder, long idDocumento, int paginas)
@@ -332,14 +594,14 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
             return $"visualizacion:{token.Trim()}";
         }
 
-        private static AppResponses<VisualizacionDocumentoResponseDto?> Validation(string field, string message)
+        private static AppResponses<VisualizacionDocumentoResponseDto?> Validation(string field, string userMessage, string? technicalMessage = null)
         {
             try
             {
                 return new AppResponses<VisualizacionDocumentoResponseDto?>
                 {
                     success = false,
-                    message = "Error de validacion",
+                    message = string.IsNullOrWhiteSpace(technicalMessage) ? "Error de validacion" : technicalMessage,
                     data = null,
                     meta = new AppMeta { Status = "validation" },
                     errors =
@@ -348,7 +610,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
                         {
                             Type = "Validation",
                             Field = field,
-                            Message = message
+                            Message = userMessage
                         }
                     ]
                 };
@@ -366,7 +628,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
             }
         }
 
-        private static AppResponses<VisualizacionDocumentoResponseDto?> Error(string message, string details)
+        private static AppResponses<VisualizacionDocumentoResponseDto?> Error(string message, string userMessage)
         {
             try
             {
@@ -382,7 +644,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
                         {
                             Type = "Exception",
                             Field = "visualizacion",
-                            Message = details
+                            Message = userMessage
                         }
                     ]
                 };
@@ -401,5 +663,24 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.VisualizacionDocume
         }
 
         private sealed record VisualizacionFileCacheEntry(int UsuarioId, string FilePath, string ContentType, string FileName, DateTime ExpiresAtUtc);
+
+        private sealed record RouteResolutionResult(
+            bool Success,
+            List<string> Files,
+            int EvaluatedRoutes,
+            int? WinningRouteIndex,
+            string UserMessage,
+            string TechnicalReason)
+        {
+            public static RouteResolutionResult Ok(List<string> files, int evaluatedRoutes, int winningRouteIndex)
+            {
+                return new RouteResolutionResult(true, files, evaluatedRoutes, winningRouteIndex, string.Empty, string.Empty);
+            }
+
+            public static RouteResolutionResult Fail(string userMessage, string technicalReason, int evaluatedRoutes)
+            {
+                return new RouteResolutionResult(false, [], evaluatedRoutes, null, userMessage, technicalReason);
+            }
+        }
     }
 }
