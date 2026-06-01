@@ -132,6 +132,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     compensationResult.Estado.ToString().ToUpperInvariant(),
                     compensationResult.DuracionMs);
 
+                ex.Data["StorageCompensationStatus"] = compensationResult.Estado.ToString();
+                ex.Data["StorageCompensationError"] = compensationResult.ErrorMessage;
                 throw;
             }
             catch (StorageException ex)
