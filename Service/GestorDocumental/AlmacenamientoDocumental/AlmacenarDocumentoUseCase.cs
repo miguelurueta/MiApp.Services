@@ -1,13 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
@@ -43,50 +44,49 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             int usuarioId,
             string? ipTrans = null)
         {
-            var requestId = string.IsNullOrWhiteSpace(request?.RequestId)
-                ? Guid.NewGuid().ToString("N")
-                : request.RequestId.Trim();
+            var requestId = StorageErrorResponseFactory.EnsureRequestId(request?.RequestId);
+            var stopwatch = Stopwatch.StartNew();
 
             try
             {
                 if (request == null)
                 {
-                    return Validation("request", "Request requerido");
+                    return Validation(StorageErrorCatalog.RequestNull, requestId, "request");
                 }
 
                 if (string.IsNullOrWhiteSpace(defaultDbAlias))
                 {
-                    return Validation("defaultDbAlias", "Alias requerido");
+                    return Validation(StorageErrorCatalog.AliasRequired, requestId, "defaultDbAlias");
                 }
 
                 if (string.IsNullOrWhiteSpace(usuario))
                 {
-                    return Validation("usuario", "Usuario requerido");
+                    return Validation(StorageErrorCatalog.UserUnresolved, requestId, "usuario");
                 }
 
                 if (usuarioId <= 0)
                 {
-                    return Validation("usuarioId", "UsuarioId invalido");
+                    return Validation(StorageErrorCatalog.UserUnresolved, requestId, "usuarioId");
                 }
 
                 if (request.Documentos == null || request.Documentos.Count == 0)
                 {
-                    return Validation("documentos", "Debe existir al menos un documento");
+                    return Validation(StorageErrorCatalog.DocumentosRequired, requestId, "documentos");
                 }
 
                 if (string.IsNullOrWhiteSpace(request.NombreGabinete))
                 {
-                    return Validation("nombreGabinete", "NombreGabinete requerido");
+                    return Validation(StorageErrorCatalog.GabineteRequired, requestId, "nombreGabinete");
                 }
 
                 if (string.IsNullOrWhiteSpace(request.RutaTemporalId))
                 {
-                    return Validation("rutaTemporalId", "RutaTemporalId requerido");
+                    return Validation(StorageErrorCatalog.RutaTemporalRequired, requestId, "rutaTemporalId");
                 }
 
                 if (string.IsNullOrWhiteSpace(request.NombreDocumento))
                 {
-                    return Validation("nombreDocumento", "NombreDocumento requerido");
+                    return Validation(StorageErrorCatalog.StorageValidationFailed, requestId, "nombreDocumento");
                 }
 
                 if (_largeUploadService != null)
@@ -131,9 +131,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 };
 
                 _logger.LogInformation(
-                    "Inicio almacenamiento requestId={RequestId} usuarioId={UsuarioId}",
+                    "Inicio almacenamiento requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
                     requestId,
-                    usuarioId);
+                    usuarioId,
+                    request.NombreGabinete);
 
                 var result = await _orchestrator.ExecuteAsync(context);
 
@@ -150,70 +151,123 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     success = true,
                     message = "OK",
                     data = response,
+                    meta = new AppMeta { Status = "success", RequestId = requestId },
                     errors = Array.Empty<object>()
                 };
             }
             catch (StorageValidationException ex)
             {
-                return Validation("storage", "Error de validacion", ex.Errors);
+                LogStorageError(
+                    ex,
+                    requestId,
+                    usuarioId,
+                    request?.NombreGabinete,
+                    StorageErrorCatalog.StorageValidationFailed,
+                    "validation",
+                    stopwatch.ElapsedMilliseconds);
+                return StorageErrorResponseFactory.BuildValidation<AlmacenarDocumentoResponse>(
+                    ex.Errors,
+                    requestId,
+                    StorageErrorCatalog.StorageValidationFailed,
+                    "storage");
             }
             catch (StorageTransactionException ex)
             {
-                return Error("Error transaccional", ex.Message);
+                LogStorageError(
+                    ex,
+                    requestId,
+                    usuarioId,
+                    request?.NombreGabinete,
+                    StorageErrorCatalog.TransactionFailed,
+                    "error",
+                    stopwatch.ElapsedMilliseconds);
+                return Error(StorageErrorCatalog.TransactionFailed, requestId, "transaction", ex.Message);
             }
             catch (StoragePhysicalException ex)
             {
-                return Error("Error fisico (FS/XML)", ex.Message);
+                var code = ResolvePhysicalErrorCode(ex)
+                    ?? (IsXmlError(ex.Message)
+                    ? StorageErrorCatalog.XmlWriteFailed
+                    : StorageErrorCatalog.FileSystemCopyFailed);
+                LogStorageError(
+                    ex,
+                    requestId,
+                    usuarioId,
+                    request?.NombreGabinete,
+                    code,
+                    "error",
+                    stopwatch.ElapsedMilliseconds);
+                return Error(code, requestId, "physical", ex.Message);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error inesperado StorageEngine requestId={RequestId}", requestId);
-                return Error("Error inesperado", ex.Message);
+                LogStorageError(
+                    ex,
+                    requestId,
+                    usuarioId,
+                    request?.NombreGabinete,
+                    StorageErrorCatalog.UnexpectedError,
+                    "error",
+                    stopwatch.ElapsedMilliseconds);
+                return Error(StorageErrorCatalog.UnexpectedError, requestId, "storage", ex.Message);
             }
         }
 
         private static AppResponses<AlmacenarDocumentoResponse?> Validation(
-            string field,
-            string message,
-            IReadOnlyList<StorageError>? storageErrors = null)
+            string code,
+            string requestId,
+            string field)
         {
-            var errors = new List<object>
-            {
-                new AppError { Type = "Validation", Field = field, Message = message }
-            };
-
-            if (storageErrors != null)
-            {
-                errors.AddRange(storageErrors.Select(e =>
-                    (object)new AppError
-                    {
-                        Type = "Validation",
-                        Field = e.Phase?.ToString() ?? "storage",
-                        Message = $"{e.Code}: {e.Message}"
-                    }));
-            }
-
-            return new AppResponses<AlmacenarDocumentoResponse?>
-            {
-                success = false,
-                message = message,
-                data = null,
-                errors = errors.ToArray()
-            };
+            return StorageErrorResponseFactory.Build<AlmacenarDocumentoResponse>(code, requestId, field);
         }
 
-        private static AppResponses<AlmacenarDocumentoResponse?> Error(string message, string details)
+        private static AppResponses<AlmacenarDocumentoResponse?> Error(
+            string code,
+            string requestId,
+            string field,
+            string details)
         {
-            return new AppResponses<AlmacenarDocumentoResponse?>
+            return StorageErrorResponseFactory.Build<AlmacenarDocumentoResponse>(code, requestId, field, details);
+        }
+
+        private void LogStorageError(
+            Exception exception,
+            string requestId,
+            int usuarioId,
+            string? nombreGabinete,
+            string errorCode,
+            string metaStatus,
+            long durationMs)
+        {
+            _logger.LogError(
+                exception,
+                "Storage error requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete} fase={Fase} errorCode={ErrorCode} metaStatus={MetaStatus} durationMs={DurationMs}",
+                requestId,
+                usuarioId,
+                nombreGabinete,
+                StorageErrorCatalog.Resolve(errorCode).Phase,
+                errorCode,
+                metaStatus,
+                durationMs);
+        }
+
+        private static bool IsXmlError(string? message)
+        {
+            return !string.IsNullOrWhiteSpace(message)
+                && message.IndexOf("XML", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static string? ResolvePhysicalErrorCode(StoragePhysicalException exception)
+        {
+            var status = exception.Data["StorageCompensationStatus"]?.ToString();
+            if (string.IsNullOrWhiteSpace(status))
             {
-                success = false,
-                message = message,
-                data = null,
-                errors = new object[]
-                {
-                    new AppError { Type = "Exception", Field = "storage", Message = details }
-                }
-            };
+                return null;
+            }
+
+            return status.Equals("Failed", StringComparison.OrdinalIgnoreCase)
+                ? StorageErrorCatalog.CompensationFailed
+                : StorageErrorCatalog.CompensationPersisted;
         }
     }
 }
