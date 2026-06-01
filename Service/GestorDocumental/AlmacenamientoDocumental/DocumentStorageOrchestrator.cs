@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Linq;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compensation;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
@@ -14,10 +16,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
 {
     public sealed class DocumentStorageOrchestrator : IDocumentStorageOrchestrator
     {
+        private static readonly ConcurrentDictionary<long, SemaphoreSlim> ExpedienteLocks = new();
         private readonly ILogger<DocumentStorageOrchestrator> _logger;
         private readonly IStorageValidationPipeline _validationPipeline;
         private readonly IStorageDocumentMetadataAnalyzer _metadataAnalyzer;
         private readonly IStoragePathResolver _pathResolver;
+        private readonly IStorageIdentityReservationCoordinator _identityReservationCoordinator;
         private readonly IStorageTransactionCoordinator _transactionCoordinator;
         private readonly IStoragePhysicalPhaseExecutor _physicalPhaseExecutor;
         private readonly IStorageDbCompensationService _storageDbCompensationService;
@@ -27,6 +31,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             IStorageValidationPipeline validationPipeline,
             IStorageDocumentMetadataAnalyzer metadataAnalyzer,
             IStoragePathResolver pathResolver,
+            IStorageIdentityReservationCoordinator identityReservationCoordinator,
             IStorageTransactionCoordinator transactionCoordinator,
             IStoragePhysicalPhaseExecutor physicalPhaseExecutor,
             IStorageDbCompensationService storageDbCompensationService)
@@ -35,6 +40,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             _validationPipeline = validationPipeline;
             _metadataAnalyzer = metadataAnalyzer;
             _pathResolver = pathResolver;
+            _identityReservationCoordinator = identityReservationCoordinator;
             _transactionCoordinator = transactionCoordinator;
             _physicalPhaseExecutor = physicalPhaseExecutor;
             _storageDbCompensationService = storageDbCompensationService;
@@ -53,6 +59,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
 
             StorageTransactionResult? transactionResult = null;
+            StorageIdentityReservationResult? reservation = null;
             var perfContext = BuildPerfContext(context);
             try
             {
@@ -108,44 +115,68 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             throw new StoragePhysicalException("No fue posible determinar metadata física del documento");
                         }
 
-                        transactionResult = await StorageStageTimer.MeasureAsync(
+                        reservation = await StorageStageTimer.MeasureAsync(
                             _logger,
-                            "orchestrator.transaction",
+                            "orchestrator.identityReservation",
                             perfContext,
-                            () => _transactionCoordinator.ExecuteAsync(context));
-                        if (!transactionResult.Success || transactionResult.IdentityReservation.Identity.IdAlmacen <= 0)
+                            () => _identityReservationCoordinator.ReserveAsync(context));
+                        if (reservation.Identity.IdAlmacen <= 0)
                         {
                             throw new StorageTransactionException("No fue posible reservar identidad de almacenamiento");
                         }
 
                         var storagePerfContext = perfContext.WithStorageIdentity(
-                            transactionResult.IdentityReservation.Identity.IdAlmacen,
-                            transactionResult.IdentityReservation.Identity.Disco,
-                            transactionResult.IdentityReservation.Identity.Carpeta);
-                        var physicalStatus = await StorageStageTimer.MeasureAsync(
-                            _logger,
-                            "orchestrator.physical",
-                            storagePerfContext,
-                            () => _physicalPhaseExecutor.ExecuteAsync(context, transactionResult));
-                        if (physicalStatus.Estado != StorageDocumentState.Completed || physicalStatus.IdAlmacen <= 0)
+                            reservation.Identity.IdAlmacen,
+                            reservation.Identity.Disco,
+                            reservation.Identity.Carpeta);
+
+                        var expedienteLock = ResolveExpedienteLock(context);
+                        if (expedienteLock != null)
                         {
-                            throw new StoragePhysicalException("La fase física no finalizó correctamente");
+                            await expedienteLock.WaitAsync();
                         }
 
-                        _logger.LogInformation(
-                            "Orchestrator completado requestId={RequestId} idAlmacen={IdAlmacen} estado={Estado}",
-                            context.RequestId,
-                            physicalStatus.IdAlmacen,
-                            physicalStatus.Estado);
-
-                        return new AlmacenarDocumentoResult
+                        try
                         {
-                            IdAlmacen = physicalStatus.IdAlmacen,
-                            IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
-                            NombreArchivoFinal = physicalStatus.NombreArchivoFinal,
-                            RequestId = context.RequestId,
-                            Estado = physicalStatus.Estado
-                        };
+                            transactionResult = await StorageStageTimer.MeasureAsync(
+                                _logger,
+                                "orchestrator.transaction",
+                                storagePerfContext,
+                                () => ExecuteTransactionWithRetryAsync(context, reservation));
+                            if (!transactionResult.Success || transactionResult.IdentityReservation.Identity.IdAlmacen <= 0)
+                            {
+                                throw new StorageTransactionException("No fue posible completar la transaccion documental");
+                            }
+
+                            var physicalStatus = await StorageStageTimer.MeasureAsync(
+                                _logger,
+                                "orchestrator.physical",
+                                storagePerfContext,
+                                () => _physicalPhaseExecutor.ExecuteAsync(context, transactionResult));
+                            if (physicalStatus.Estado != StorageDocumentState.Completed || physicalStatus.IdAlmacen <= 0)
+                            {
+                                throw new StoragePhysicalException("La fase física no finalizó correctamente");
+                            }
+
+                            _logger.LogInformation(
+                                "Orchestrator completado requestId={RequestId} idAlmacen={IdAlmacen} estado={Estado}",
+                                context.RequestId,
+                                physicalStatus.IdAlmacen,
+                                physicalStatus.Estado);
+
+                            return new AlmacenarDocumentoResult
+                            {
+                                IdAlmacen = physicalStatus.IdAlmacen,
+                                IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
+                                NombreArchivoFinal = physicalStatus.NombreArchivoFinal,
+                                RequestId = context.RequestId,
+                                Estado = physicalStatus.Estado
+                            };
+                        }
+                        finally
+                        {
+                            expedienteLock?.Release();
+                        }
                     });
             }
             catch (StoragePhysicalException ex) when (transactionResult != null && transactionResult.Success)
@@ -170,6 +201,46 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
 
                 ex.Data["StorageCompensationStatus"] = compensationResult.Estado.ToString();
                 ex.Data["StorageCompensationError"] = compensationResult.ErrorMessage;
+                throw;
+            }
+            catch (StorageTransactionException ex) when (reservation != null && transactionResult == null)
+            {
+                var compensationPlan = BuildDbCompensationPlan(context, reservation);
+                var storagePerfContext = perfContext.WithStorageIdentity(
+                    reservation.Identity.IdAlmacen,
+                    reservation.Identity.Disco,
+                    reservation.Identity.Carpeta);
+
+                try
+                {
+                    var compensationResult = await StorageStageTimer.MeasureAsync(
+                        _logger,
+                        "orchestrator.compensation.transaction",
+                        storagePerfContext,
+                        () => _storageDbCompensationService.ExecuteAsync(compensationPlan));
+
+                    _logger.LogWarning(
+                        ex,
+                        "Fallo transaccional post-reserva requestId={RequestId} idAlmacen={IdAlmacen} compensationEstado={CompensationEstado} compensationDuracionMs={CompensationDuracionMs}",
+                        context.RequestId,
+                        reservation.Identity.IdAlmacen,
+                        compensationResult.Estado.ToString().ToUpperInvariant(),
+                        compensationResult.DuracionMs);
+
+                    ex.Data["StorageCompensationStatus"] = compensationResult.Estado.ToString();
+                    ex.Data["StorageCompensationError"] = compensationResult.ErrorMessage;
+                }
+                catch (Exception compensationEx)
+                {
+                    _logger.LogError(
+                        compensationEx,
+                        "Compensacion fallo para reserva confirmada requestId={RequestId} idAlmacen={IdAlmacen}",
+                        context.RequestId,
+                        reservation.Identity.IdAlmacen);
+                    ex.Data["StorageCompensationStatus"] = "FAILED";
+                    ex.Data["StorageCompensationError"] = compensationEx.Message;
+                }
+
                 throw;
             }
             catch (StorageException ex)
@@ -216,6 +287,87 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 IdUnidadConservacion = command?.Expediente?.IdUnidadConservacion,
                 ExpedienteUnidadResult = transactionResult.ExpedienteUnidadResult
             };
+        }
+
+        private static StorageCompensationDbPlan BuildDbCompensationPlan(
+            StorageContext context,
+            StorageIdentityReservationResult reservation)
+        {
+            var command = context.Command;
+            var identity = reservation.Identity;
+            var paginas = ResolveNumeroPaginasCompensacion(context);
+
+            return new StorageCompensationDbPlan
+            {
+                RequestId = context.RequestId,
+                DefaultDbAlias = context.DefaultDbAlias,
+                NombreGabinete = context.NombreGabinete,
+                IdAlmacen = identity.IdAlmacen,
+                Disco = identity.Disco,
+                NumeroPaginasDocumento = paginas,
+                PreviousFolderPages = reservation.PreviousFolderPages,
+                NewFolderPages = reservation.NewFolderPages,
+                IdRegistroProduccionDocumental = null,
+                WorkflowLogInserted = false,
+                IdExpediente = command?.Expediente?.IdExpediente,
+                IdUnidadConservacion = command?.Expediente?.IdUnidadConservacion,
+                ExpedienteUnidadResult = null
+            };
+        }
+
+        private async Task<StorageTransactionResult> ExecuteTransactionWithRetryAsync(
+            StorageContext context,
+            StorageIdentityReservationResult reservation)
+        {
+            const int maxAttempts = 3;
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    return await _transactionCoordinator.ExecuteAsync(context, reservation);
+                }
+                catch (StorageTransactionException ex) when (attempt < maxAttempts && IsTransientTransactionError(ex))
+                {
+                    var delayMs = 100 * attempt;
+                    _logger.LogWarning(
+                        ex,
+                        "Transaccion documental reintentable requestId={RequestId} idAlmacen={IdAlmacen} attempt={Attempt} nextDelayMs={DelayMs}",
+                        context.RequestId,
+                        reservation.Identity.IdAlmacen,
+                        attempt,
+                        delayMs);
+                    await Task.Delay(delayMs);
+                }
+            }
+
+            throw new StorageTransactionException("No fue posible completar la transaccion documental despues de reintentos");
+        }
+
+        private static bool IsTransientTransactionError(Exception exception)
+        {
+            var current = exception;
+            while (current != null)
+            {
+                var message = current.Message ?? string.Empty;
+                if (message.Contains("Deadlock", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("Lock wait timeout", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("try restarting transaction", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                current = current.InnerException;
+            }
+
+            return false;
+        }
+
+        private static SemaphoreSlim? ResolveExpedienteLock(StorageContext context)
+        {
+            var idExpediente = context.Command?.Expediente?.IdExpediente;
+            return idExpediente is > 0
+                ? ExpedienteLocks.GetOrAdd(idExpediente.Value, _ => new SemaphoreSlim(1, 1))
+                : null;
         }
 
         private static int ResolveNumeroPaginasCompensacion(StorageContext context)

@@ -5,6 +5,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 {
     public interface IStorageTransactionCoordinator
     {
-        Task<StorageTransactionResult> ExecuteAsync(StorageContext context);
+        Task<StorageTransactionResult> ExecuteAsync(
+            StorageContext context,
+            StorageIdentityReservationResult reservation);
     }
 }

@@ -89,7 +89,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
             ///// Se bloquea el registro de system1 para el gabinete, obteniendo la informacion necesaria para calcular la reserva
             var systemRow = await StorageStageTimer.MeasureAsync(
                 _logger,
-                "transaction.lockSystem1",
+                "identityReservation.lockSystem1",
                 perfContext,
                 () => _systemStorageRepository.LockByGabineteAsync(
                     context.NombreGabinete,
@@ -117,7 +117,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 reservation.Identity.Carpeta);
             var diskStatus = await StorageStageTimer.MeasureAsync(
                 _logger,
-                "transaction.lockDiskQuota",
+                "identityReservation.lockDiskQuota",
                 identityPerfContext,
                 () => _storageDiskQuotaRepository.LockDiskStatusAsync(
                     context.NombreGabinete,
@@ -126,6 +126,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                     transaction));
             ///// Se valida que el disco tenga capacidad disponible para la reserva, lanzando una excepcion si no es asi
             _storageDiskQuotaPolicy.ValidateDiskAvailable(diskStatus, systemRow.TamDisc);
+            if (diskStatus == null)
+            {
+                throw new StorageTransactionException("No existe configuracion de disco_detalle para la reserva actual");
+            }
 
             _logger.LogInformation(
                 "disco_detalle bloqueado requestId={RequestId} disco={Disco} tamDisc={TamDisc} numeroImagenes={NumeroImagenes}",
@@ -136,7 +140,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
 
             var rows = await StorageStageTimer.MeasureAsync(
                 _logger,
-                "transaction.updateSystem1",
+                "identityReservation.updateSystem1",
                 identityPerfContext,
                 () => _systemStorageRepository.UpdateReservationAsync(
                     context.NombreGabinete,
@@ -149,14 +153,36 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 throw new StorageTransactionException("Conflicto de concurrencia al actualizar system1");
             }
 
+            var nuevoNumeroImagenes = checked(diskStatus!.NumeroImagenes + paginasDocumento);
+            var diskRows = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "identityReservation.updateDiskQuota",
+                identityPerfContext,
+                () => _storageDiskQuotaRepository.UpdateDiskUsageAsync(
+                    new DiskQuotaUpdateModel
+                    {
+                        Disco = reservation.Identity.Disco,
+                        NombreGabinete = context.NombreGabinete,
+                        NuevoNumeroImagenes = nuevoNumeroImagenes,
+                        NuevoNumPagCarp = reservation.NewFolderPages
+                    },
+                    connection,
+                    transaction));
+
+            if (diskRows != 1)
+            {
+                throw new StorageTransactionException("Conflicto de concurrencia al actualizar disco_detalle");
+            }
+
             _logger.LogInformation(
-                "system1 actualizado requestId={RequestId} idAlmacen={IdAlmacen} proxIdAnterior={PreviousProxId} proxIdNuevo={NewProxId} carpetaAnterior={PreviousFolder} carpetaNueva={NewFolder}",
+                "reserva identidad actualizada requestId={RequestId} idAlmacen={IdAlmacen} proxIdAnterior={PreviousProxId} proxIdNuevo={NewProxId} carpetaAnterior={PreviousFolder} carpetaNueva={NewFolder} numeroImagenesNuevo={NumeroImagenesNuevo}",
                 context.RequestId,
                 reservation.Identity.IdAlmacen,
                 reservation.PreviousProxId,
                 reservation.NewProxId,
                 reservation.PreviousFolder,
-                reservation.NewFolder);
+                reservation.NewFolder,
+                nuevoNumeroImagenes);
 
             return reservation;
         }
