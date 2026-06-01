@@ -128,12 +128,32 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                 gabinete,
                 context.DefaultDbAlias);
 
-            var hasExpediente = await _lookupRepository.HasExpedienteLinkAsync(
+            var expedienteState = await _lookupRepository.ResolveExpedienteStateByDocumentAsync(
                 context.IdAlmacen,
+                gabinete,
                 context.DefaultDbAlias);
-            var isExpedienteClosed = hasExpediente && await _lookupRepository.IsAnyLinkedExpedienteClosedAsync(
+
+            if (expedienteState.HasMissingExpediente)
+            {
+                _logger.LogWarning(
+                    "Delete expediente validation found missing expediente row requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRegistroProduccion={IdRegistroProduccion} idExpediente={IdExpediente}",
+                    context.RequestId,
+                    context.IdAlmacen,
+                    gabinete,
+                    expedienteState.ProduccionRecordId,
+                    expedienteState.IdExpediente);
+            }
+
+            _logger.LogInformation(
+                "Delete expediente validation resolved requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRegistroProduccion={IdRegistroProduccion} hasExpedienteLink={HasExpedienteLink} idExpediente={IdExpediente} estadoExpediente={EstadoExpediente} isExpedienteClosed={IsExpedienteClosed}",
+                context.RequestId,
                 context.IdAlmacen,
-                context.DefaultDbAlias);
+                gabinete,
+                expedienteState.ProduccionRecordId,
+                expedienteState.HasExpedienteLink,
+                expedienteState.IdExpediente,
+                expedienteState.EstadoExpediente,
+                expedienteState.IsExpedienteClosed);
 
             var signedVersions = await _lookupRepository.CountSignedVersionsAsync(
                 context.IdAlmacen,
@@ -160,8 +180,8 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                 UsuarioPropietario = lookup?.UsuarioPropietario,
                 IdTareaWorkflow = lookup?.IdTareaWorkflow ?? 0,
                 IdRutaWorkflow = lookup?.IdRutaWorkflow ?? 0,
-                HasExpedienteLink = hasExpediente,
-                IsExpedienteClosed = isExpedienteClosed,
+                HasExpedienteLink = expedienteState.HasExpedienteLink,
+                IsExpedienteClosed = expedienteState.IsExpedienteClosed,
                 SignedVersionsCount = signedVersions,
                 IsSignedDocument = firmaResult.data?.FirmadoElectronico == true,
                 LastOperation = lookup?.LastOperation
