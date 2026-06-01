@@ -5,6 +5,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compensation;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Validation;
@@ -52,77 +53,112 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
 
             StorageTransactionResult? transactionResult = null;
+            var perfContext = BuildPerfContext(context);
             try
             {
-                _logger.LogInformation(
-                    "Orchestrator iniciado requestId={RequestId} nombreGabinete={NombreGabinete} usuarioId={UsuarioId}",
-                    context.RequestId,
-                    context.NombreGabinete,
-                    context.UsuarioId);
+                return await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "orchestrator.total",
+                    perfContext,
+                    async () =>
+                    {
+                        _logger.LogInformation(
+                            "Orchestrator iniciado requestId={RequestId} nombreGabinete={NombreGabinete} usuarioId={UsuarioId}",
+                            context.RequestId,
+                            context.NombreGabinete,
+                            context.UsuarioId);
 
-                var validationResult = await _validationPipeline.ValidateAsync(context);
-                if (!validationResult.IsValid)
-                {
-                    _logger.LogWarning(
-                        "Orchestrator detenido por validaciones requestId={RequestId} cantidadErrores={CantidadErrores}",
-                        context.RequestId,
-                        validationResult.Errors.Count);
-                    throw new StorageValidationException(validationResult.Errors);
-                }
-
-                if (context.Command == null || context.Command.Documentos == null || context.Command.Documentos.Count == 0)
-                {
-                    throw new StorageValidationException(
-                    [
-                        new StorageError
+                        var validationResult = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "orchestrator.validation",
+                            perfContext,
+                            () => _validationPipeline.ValidateAsync(context));
+                        if (!validationResult.IsValid)
                         {
-                            Code = "DOC_REQUIRED",
-                            Message = "Debe existir al menos un documento"
+                            _logger.LogWarning(
+                                "Orchestrator detenido por validaciones requestId={RequestId} cantidadErrores={CantidadErrores}",
+                                context.RequestId,
+                                validationResult.Errors.Count);
+                            throw new StorageValidationException(validationResult.Errors);
                         }
-                    ]);
-                }
 
-                var archivosOrigen = context.Command.Documentos
-                    .Select(d => _pathResolver.GetTemporaryFilePath(context.RutaTemporalId, d.ArchivoTemporalId))
-                    .ToList();
+                        if (context.Command == null || context.Command.Documentos == null || context.Command.Documentos.Count == 0)
+                        {
+                            throw new StorageValidationException(
+                            [
+                                new StorageError
+                                {
+                                    Code = "DOC_REQUIRED",
+                                    Message = "Debe existir al menos un documento"
+                                }
+                            ]);
+                        }
 
-                context.PhysicalMetadata = await _metadataAnalyzer.AnalyzeAsync(context, archivosOrigen);
-                if (context.PhysicalMetadata == null || context.PhysicalMetadata.NumeroPaginas <= 0)
-                {
-                    throw new StoragePhysicalException("No fue posible determinar metadata física del documento");
-                }
+                        var archivosOrigen = context.Command.Documentos
+                            .Select(d => _pathResolver.GetTemporaryFilePath(context.RutaTemporalId, d.ArchivoTemporalId))
+                            .ToList();
 
-                transactionResult = await _transactionCoordinator.ExecuteAsync(context);
-                if (!transactionResult.Success || transactionResult.IdentityReservation.Identity.IdAlmacen <= 0)
-                {
-                    throw new StorageTransactionException("No fue posible reservar identidad de almacenamiento");
-                }
+                        context.PhysicalMetadata = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "orchestrator.metadata",
+                            perfContext,
+                            () => _metadataAnalyzer.AnalyzeAsync(context, archivosOrigen));
+                        if (context.PhysicalMetadata == null || context.PhysicalMetadata.NumeroPaginas <= 0)
+                        {
+                            throw new StoragePhysicalException("No fue posible determinar metadata física del documento");
+                        }
 
-                var physicalStatus = await _physicalPhaseExecutor.ExecuteAsync(context, transactionResult);
-                if (physicalStatus.Estado != StorageDocumentState.Completed || physicalStatus.IdAlmacen <= 0)
-                {
-                    throw new StoragePhysicalException("La fase física no finalizó correctamente");
-                }
+                        transactionResult = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "orchestrator.transaction",
+                            perfContext,
+                            () => _transactionCoordinator.ExecuteAsync(context));
+                        if (!transactionResult.Success || transactionResult.IdentityReservation.Identity.IdAlmacen <= 0)
+                        {
+                            throw new StorageTransactionException("No fue posible reservar identidad de almacenamiento");
+                        }
 
-                _logger.LogInformation(
-                    "Orchestrator completado requestId={RequestId} idAlmacen={IdAlmacen} estado={Estado}",
-                    context.RequestId,
-                    physicalStatus.IdAlmacen,
-                    physicalStatus.Estado);
+                        var storagePerfContext = perfContext.WithStorageIdentity(
+                            transactionResult.IdentityReservation.Identity.IdAlmacen,
+                            transactionResult.IdentityReservation.Identity.Disco,
+                            transactionResult.IdentityReservation.Identity.Carpeta);
+                        var physicalStatus = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "orchestrator.physical",
+                            storagePerfContext,
+                            () => _physicalPhaseExecutor.ExecuteAsync(context, transactionResult));
+                        if (physicalStatus.Estado != StorageDocumentState.Completed || physicalStatus.IdAlmacen <= 0)
+                        {
+                            throw new StoragePhysicalException("La fase física no finalizó correctamente");
+                        }
 
-                return new AlmacenarDocumentoResult
-                {
-                    IdAlmacen = physicalStatus.IdAlmacen,
-                    IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
-                    NombreArchivoFinal = physicalStatus.NombreArchivoFinal,
-                    RequestId = context.RequestId,
-                    Estado = physicalStatus.Estado
-                };
+                        _logger.LogInformation(
+                            "Orchestrator completado requestId={RequestId} idAlmacen={IdAlmacen} estado={Estado}",
+                            context.RequestId,
+                            physicalStatus.IdAlmacen,
+                            physicalStatus.Estado);
+
+                        return new AlmacenarDocumentoResult
+                        {
+                            IdAlmacen = physicalStatus.IdAlmacen,
+                            IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
+                            NombreArchivoFinal = physicalStatus.NombreArchivoFinal,
+                            RequestId = context.RequestId,
+                            Estado = physicalStatus.Estado
+                        };
+                    });
             }
             catch (StoragePhysicalException ex) when (transactionResult != null && transactionResult.Success)
             {
                 var compensationPlan = BuildDbCompensationPlan(context, transactionResult);
-                var compensationResult = await _storageDbCompensationService.ExecuteAsync(compensationPlan);
+                var compensationResult = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "orchestrator.compensation",
+                    perfContext.WithStorageIdentity(
+                        transactionResult.IdentityReservation.Identity.IdAlmacen,
+                        transactionResult.IdentityReservation.Identity.Disco,
+                        transactionResult.IdentityReservation.Identity.Carpeta),
+                    () => _storageDbCompensationService.ExecuteAsync(compensationPlan));
 
                 _logger.LogWarning(
                     ex,
@@ -202,6 +238,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
 
             var sumPaginas = command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
             return sumPaginas > 0 ? sumPaginas : 1;
+        }
+
+        private static StoragePerfContext BuildPerfContext(StorageContext context)
+        {
+            return new StoragePerfContext
+            {
+                RequestId = context.RequestId,
+                NombreGabinete = context.NombreGabinete,
+                UsuarioId = context.UsuarioId,
+                IdExpediente = context.Command?.Expediente?.IdExpediente
+            };
         }
     }
 }

@@ -2,6 +2,8 @@
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Metadata;
 
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
+
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata
 {
     public interface IStorageDocumentMetadataAnalyzer
@@ -46,17 +48,43 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
                 throw new InvalidOperationException("No existen archivos para analizar");
             }
 
-            long totalBytes = 1024;
-            foreach (var file in archivosOrigen)
+            var perfContext = new StoragePerfContext
             {
-                if (!File.Exists(file))
-                {
-                    throw new FileNotFoundException("Archivo no encontrado", file);
-                }
+                RequestId = context.RequestId,
+                NombreGabinete = context.NombreGabinete,
+                UsuarioId = context.UsuarioId,
+                IdExpediente = context.Command?.Expediente?.IdExpediente
+            };
 
-                var info = new FileInfo(file);
-                totalBytes += info.Length;
-            }
+            return await StorageStageTimer.MeasureAsync(
+                _logger,
+                "metadata.total",
+                perfContext,
+                async () =>
+                {
+                    long totalBytes = 1024;
+                    foreach (var file in archivosOrigen)
+                    {
+                        await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "metadata.fileExists",
+                            perfContext,
+                            () =>
+                            {
+                                if (!File.Exists(file))
+                                {
+                                    throw new FileNotFoundException("Archivo no encontrado");
+                                }
+
+                                return Task.CompletedTask;
+                            });
+
+                        totalBytes += StorageStageTimer.Measure(
+                            _logger,
+                            "metadata.fileSize",
+                            perfContext,
+                            () => new FileInfo(file).Length);
+                    }
 
             var principal = archivosOrigen[0];
             var formato = Path.GetExtension(principal).ToUpperInvariant();
@@ -74,12 +102,25 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
                 throw new InvalidOperationException("No fue posible determinar formato del archivo principal");
             }
 
-            var pagesFromFile = await _pageCountReader.TryReadPageCountAsync(principal);
-            var paginasFallback = context.Command.NumeroPaginasDeclaradas;
-            if (paginasFallback <= 0)
-            {
-                paginasFallback = context.Command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
-            }
+            var pagesFromFile = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "metadata.pageCount",
+                perfContext,
+                () => _pageCountReader.TryReadPageCountAsync(principal));
+            var paginasFallback = StorageStageTimer.Measure(
+                _logger,
+                "metadata.pageFallback",
+                perfContext,
+                () =>
+                {
+                    var fallback = context.Command.NumeroPaginasDeclaradas;
+                    if (fallback <= 0)
+                    {
+                        fallback = context.Command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+                    }
+
+                    return fallback;
+                });
 
             var paginas = pagesFromFile ?? paginasFallback;
             if (paginas <= 0)
@@ -98,14 +139,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
                 totalBytes,
                 tamanoLegacy);
 
-            return new StorageDocumentPhysicalMetadata
-            {
-                TotalBytes = totalBytes,
-                TamanoLegacy = tamanoLegacy,
-                Formato = formato,
-                NumeroPaginas = paginas,
-                PaginasCalculadasDesdeArchivo = pagesFromFile.HasValue
-            };
+                    return new StorageDocumentPhysicalMetadata
+                    {
+                        TotalBytes = totalBytes,
+                        TamanoLegacy = tamanoLegacy,
+                        Formato = formato,
+                        NumeroPaginas = paginas,
+                        PaginasCalculadasDesdeArchivo = pagesFromFile.HasValue
+                    };
+                });
         }
     }
 }

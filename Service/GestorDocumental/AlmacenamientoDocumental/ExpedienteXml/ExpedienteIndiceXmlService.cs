@@ -3,6 +3,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml
 {
@@ -31,6 +32,24 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             StorageNamingResult naming,
             StoragePhysicalPathModel physicalPath)
         {
+            var identity = transactionResult.IdentityReservation?.Identity;
+            var perfContext = new StoragePerfContext
+            {
+                RequestId = context.RequestId,
+                NombreGabinete = context.NombreGabinete,
+                UsuarioId = context.UsuarioId,
+                IdAlmacen = identity?.IdAlmacen,
+                IdExpediente = context.Command?.Expediente?.IdExpediente,
+                Disco = identity?.Disco.ToString(),
+                Carpeta = identity?.Carpeta.ToString()
+            };
+
+            return await StorageStageTimer.MeasureAsync(
+                _logger,
+                "xmlIndice.total",
+                perfContext,
+                async () =>
+                {
             var expResult = transactionResult.ExpedienteUnidadResult;
             if (expResult?.TieneExpediente != true)
             {
@@ -76,14 +95,22 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 ?? throw new InvalidOperationException("IdExpediente requerido para XML índice");
 
             var disco = transactionResult.IdentityReservation?.Identity?.Disco;
-            var route = await _repository.GetXmlRouteAsync(idExpediente, context.DefaultDbAlias, disco);
+            var route = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "xmlIndice.getRoute",
+                perfContext,
+                () => _repository.GetXmlRouteAsync(idExpediente, context.DefaultDbAlias, disco));
             if (route == null || string.IsNullOrWhiteSpace(route.RutaArchivoXml))
             {
                 throw new InvalidOperationException("No se encontró ruta XML del expediente");
             }
 
-            var model = _builder.Build(context, transactionResult, naming, physicalPath);
-            var result = await _writer.UpdateAsync(route.RutaArchivoXml, model);
+            var model = StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.buildModel",
+                perfContext,
+                () => _builder.Build(context, transactionResult, naming, physicalPath));
+            var result = await _writer.UpdateAsync(route.RutaArchivoXml, model, perfContext);
 
             _logger.LogInformation(
                 "Servicio XML índice expediente finalizado requestId={RequestId} estado={Estado}",
@@ -91,6 +118,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 result.Estado);
 
             return result;
+                });
         }
     }
 }
