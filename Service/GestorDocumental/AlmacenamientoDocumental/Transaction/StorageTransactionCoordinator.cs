@@ -93,11 +93,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _indiceElectronicoRepository = indiceElectronicoRepository;
         }
 
-        public async Task<StorageTransactionResult> ExecuteAsync(StorageContext context)
+        public async Task<StorageTransactionResult> ExecuteAsync(
+            StorageContext context,
+            StorageIdentityReservationResult reservation)
         {
             if (context == null)
             {
                 throw new ArgumentNullException(nameof(context));
+            }
+
+            if (reservation == null)
+            {
+                throw new ArgumentNullException(nameof(reservation));
             }
 
             if (context.Command == null)
@@ -105,17 +112,24 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 throw new StorageTransactionException("No existe comando de almacenamiento en el contexto");
             }
 
+            if (reservation.Identity.IdAlmacen <= 0)
+            {
+                throw new StorageTransactionException("La reserva de identidad no contiene un idAlmacen valido");
+            }
+
             var stopwatch = Stopwatch.StartNew();
             IDbConnection? connection = null;
             IDbTransaction? transaction = null;
 
-            StorageIdentityReservationResult? reservation = null;
-            var diskUsageUpdated = false;
+            var diskUsageUpdated = true;
             var workflowLogInserted = false;
             long? idRegistroProduccion = null;
             long? idIndiceElectronico = null;
             ExpedienteUnidadLegacyResult? expedienteUnidadResult = null;
-            var perfContext = BuildPerfContext(context);
+            var perfContext = BuildPerfContext(context).WithStorageIdentity(
+                reservation.Identity.IdAlmacen,
+                reservation.Identity.Disco,
+                reservation.Identity.Carpeta);
 
             try
             {
@@ -142,68 +156,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.UsuarioId,
                     context.NombreGabinete);
 
-                reservation = await StorageStageTimer.MeasureAsync(
-                    _logger,
-                    "transaction.identityReserve",
-                    perfContext,
-                    () => _identityAllocator.ReserveAsync(context, connection, transaction));
-                perfContext = perfContext.WithStorageIdentity(
+                _logger.LogInformation(
+                    "Transaccion documental inicia con identidad reservada requestId={RequestId} idAlmacen={IdAlmacen} disco={Disco} carpeta={Carpeta}",
+                    context.RequestId,
                     reservation.Identity.IdAlmacen,
                     reservation.Identity.Disco,
                     reservation.Identity.Carpeta);
-
-                var diskStatus = await StorageStageTimer.MeasureAsync(
-                    _logger,
-                    "transaction.lockDiskQuota",
-                    perfContext,
-                    () => _storageDiskQuotaRepository.LockDiskStatusAsync(
-                        context.NombreGabinete,
-                        reservation.Identity.Disco,
-                        connection,
-                        transaction));
-
-                if (diskStatus == null)
-                {
-                    throw new StorageTransactionException("No existe configuracion de disco_detalle para la reserva actual");
-                }
-
-                var numeroPaginasDocumento = ResolveNumeroPaginasDocumento(context);
-                var nuevoNumeroImagenes = checked(diskStatus.NumeroImagenes + numeroPaginasDocumento);
-
-                _logger.LogInformation(
-                    "disk quota update iniciado requestId={RequestId} disco={Disco} numeroImagenesActual={NumeroImagenesActual} numeroImagenesNuevo={NumeroImagenesNuevo} numPagCarpNuevo={NumPagCarpNuevo}",
-                    context.RequestId,
-                    reservation.Identity.Disco,
-                    diskStatus.NumeroImagenes,
-                    nuevoNumeroImagenes,
-                    reservation.NewFolderPages);
-
-                var rows = await StorageStageTimer.MeasureAsync(
-                    _logger,
-                    "transaction.updateDiskQuota",
-                    perfContext,
-                    () => _storageDiskQuotaRepository.UpdateDiskUsageAsync(
-                        new DiskQuotaUpdateModel
-                        {
-                            Disco = reservation.Identity.Disco,
-                            NombreGabinete = context.NombreGabinete,
-                            NuevoNumeroImagenes = nuevoNumeroImagenes,
-                            NuevoNumPagCarp = reservation.NewFolderPages
-                        },
-                        connection,
-                        transaction));
-
-                if (rows != 1)
-                {
-                    throw new StorageTransactionException("Conflicto de concurrencia al actualizar disco_detalle");
-                }
-
-                diskUsageUpdated = true;
-
-                _logger.LogInformation(
-                    "disk quota update OK requestId={RequestId} disco={Disco}",
-                    context.RequestId,
-                    reservation.Identity.Disco);
 
                 if (_descriptorResolver != null)
                 {
