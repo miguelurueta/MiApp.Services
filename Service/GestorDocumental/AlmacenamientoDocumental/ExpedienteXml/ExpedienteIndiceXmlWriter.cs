@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Xml;
 using Microsoft.Extensions.Logging;
@@ -9,6 +10,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
 {
     public sealed class ExpedienteIndiceXmlWriter : IExpedienteIndiceXmlWriter
     {
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> FileLocks = new(StringComparer.OrdinalIgnoreCase);
         private readonly ILogger<ExpedienteIndiceXmlWriter> _logger;
 
         public ExpedienteIndiceXmlWriter(ILogger<ExpedienteIndiceXmlWriter> logger)
@@ -37,6 +39,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 throw new FileNotFoundException("Archivo XML índice no existe", fullPath);
             }
 
+            var fileLock = FileLocks.GetOrAdd(fullPath, _ => new SemaphoreSlim(1, 1));
+            await fileLock.WaitAsync();
+            try
+            {
             var tempPath = fullPath + ".tmp";
             var backupPath = fullPath + ".bak";
             var xml = new XmlDocument
@@ -161,6 +167,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 RutaArchivoXml = fullPath,
                 Estado = "UPDATED"
             };
+            }
+            finally
+            {
+                fileLock.Release();
+            }
         }
 
         private static int GetNextOrdenDocumento(XmlElement parent)
