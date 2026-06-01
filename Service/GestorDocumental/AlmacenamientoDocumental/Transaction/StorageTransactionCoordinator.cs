@@ -21,6 +21,7 @@ using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expedient
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Naming;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workflow;
 
@@ -114,16 +115,25 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             long? idRegistroProduccion = null;
             long? idIndiceElectronico = null;
             ExpedienteUnidadLegacyResult? expedienteUnidadResult = null;
+            var perfContext = BuildPerfContext(context);
 
             try
             {
-                connection = await _dbConnectionFactory.GetOpenConnectionAsync(context.DefaultDbAlias);
+                connection = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.openConnection",
+                    perfContext,
+                    () => _dbConnectionFactory.GetOpenConnectionAsync(context.DefaultDbAlias));
                 if (connection.State != ConnectionState.Open)
                 {
                     throw new StorageTransactionException("No se pudo abrir la conexion para StorageTransactionCoordinator");
                 }
 
-                transaction = connection.BeginTransaction(IsolationLevel.Serializable);
+                transaction = StorageStageTimer.Measure(
+                    _logger,
+                    "transaction.begin",
+                    perfContext,
+                    () => connection.BeginTransaction(IsolationLevel.Serializable));
 
                 _logger.LogInformation(
                     "Inicio fase transaccional requestId={RequestId} alias={Alias} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
@@ -132,13 +142,25 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.UsuarioId,
                     context.NombreGabinete);
 
-                reservation = await _identityAllocator.ReserveAsync(context, connection, transaction);
-
-                var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
-                    context.NombreGabinete,
+                reservation = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.identityReserve",
+                    perfContext,
+                    () => _identityAllocator.ReserveAsync(context, connection, transaction));
+                perfContext = perfContext.WithStorageIdentity(
+                    reservation.Identity.IdAlmacen,
                     reservation.Identity.Disco,
-                    connection,
-                    transaction);
+                    reservation.Identity.Carpeta);
+
+                var diskStatus = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.lockDiskQuota",
+                    perfContext,
+                    () => _storageDiskQuotaRepository.LockDiskStatusAsync(
+                        context.NombreGabinete,
+                        reservation.Identity.Disco,
+                        connection,
+                        transaction));
 
                 if (diskStatus == null)
                 {
@@ -156,16 +178,20 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     nuevoNumeroImagenes,
                     reservation.NewFolderPages);
 
-                var rows = await _storageDiskQuotaRepository.UpdateDiskUsageAsync(
-                    new DiskQuotaUpdateModel
-                    {
-                        Disco = reservation.Identity.Disco,
-                        NombreGabinete = context.NombreGabinete,
-                        NuevoNumeroImagenes = nuevoNumeroImagenes,
-                        NuevoNumPagCarp = reservation.NewFolderPages
-                    },
-                    connection,
-                    transaction);
+                var rows = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.updateDiskQuota",
+                    perfContext,
+                    () => _storageDiskQuotaRepository.UpdateDiskUsageAsync(
+                        new DiskQuotaUpdateModel
+                        {
+                            Disco = reservation.Identity.Disco,
+                            NombreGabinete = context.NombreGabinete,
+                            NuevoNumeroImagenes = nuevoNumeroImagenes,
+                            NuevoNumPagCarp = reservation.NewFolderPages
+                        },
+                        connection,
+                        transaction));
 
                 if (rows != 1)
                 {
@@ -181,33 +207,69 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
                 if (_descriptorResolver != null)
                 {
-                    context.ResolvedDescriptors = await _descriptorResolver.ResolveAsync(context, connection, transaction);
+                    context.ResolvedDescriptors = await StorageStageTimer.MeasureAsync(
+                        _logger,
+                        "transaction.resolveDescriptors",
+                        perfContext,
+                        () => _descriptorResolver.ResolveAsync(context, connection, transaction));
                 }
 
-                await InsertGabineteDinamicoAsync(context, reservation, connection, transaction);
+                await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.insertGabinete",
+                    perfContext,
+                    () => InsertGabineteDinamicoAsync(context, reservation, connection, transaction));
 
-                idRegistroProduccion = await TryInsertInventarioAsync(context, reservation, connection, transaction);
-                expedienteUnidadResult = await TryExecuteExpedienteUnidadLegacyAsync(context, connection, transaction);
-                await TryUpdateGabineteMetadataAsync(
-                    context,
-                    reservation,
-                    idRegistroProduccion,
-                    connection,
-                    transaction);
-                await EnsureTipoDocumentoDescriptorFromGabineteAsync(
-                    context,
-                    reservation,
-                    connection,
-                    transaction);
-                idIndiceElectronico = await TryInsertIndiceElectronicoAsync(
-                    context,
-                    reservation,
-                    idRegistroProduccion,
-                    connection,
-                    transaction);
-                workflowLogInserted = await TryInsertWorkflowLogAsync(context, reservation, connection, transaction);
+                idRegistroProduccion = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.insertInventario",
+                    perfContext,
+                    () => TryInsertInventarioAsync(context, reservation, connection, transaction));
+                expedienteUnidadResult = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.expedienteUnidad",
+                    perfContext,
+                    () => TryExecuteExpedienteUnidadLegacyAsync(context, connection, transaction));
+                await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.updateGabineteMetadata",
+                    perfContext,
+                    () => TryUpdateGabineteMetadataAsync(
+                        context,
+                        reservation,
+                        idRegistroProduccion,
+                        connection,
+                        transaction));
+                await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.ensureTipoDocumento",
+                    perfContext,
+                    () => EnsureTipoDocumentoDescriptorFromGabineteAsync(
+                        context,
+                        reservation,
+                        connection,
+                        transaction));
+                idIndiceElectronico = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.indiceElectronico",
+                    perfContext,
+                    () => TryInsertIndiceElectronicoAsync(
+                        context,
+                        reservation,
+                        idRegistroProduccion,
+                        connection,
+                        transaction));
+                workflowLogInserted = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.workflowLog",
+                    perfContext,
+                    () => TryInsertWorkflowLogAsync(context, reservation, connection, transaction));
 
-                transaction.Commit();
+                StorageStageTimer.Measure(
+                    _logger,
+                    "transaction.commit",
+                    perfContext,
+                    transaction.Commit);
                 stopwatch.Stop();
 
                 _logger.LogInformation(
@@ -236,7 +298,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             {
                 try
                 {
-                    transaction?.Rollback();
+                    if (transaction != null)
+                    {
+                        StorageStageTimer.Measure(
+                            _logger,
+                            "transaction.rollback",
+                            perfContext,
+                            transaction.Rollback);
+                    }
                 }
                 catch (Exception rollbackEx)
                 {
@@ -262,6 +331,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
             finally
             {
+                stopwatch.Stop();
+                _logger.LogInformation(
+                    "StoragePerf requestId={RequestId} stage={Stage} durationMs={DurationMs} nombreGabinete={NombreGabinete} usuarioId={UsuarioId} idAlmacen={IdAlmacen} idExpediente={IdExpediente} disco={Disco} carpeta={Carpeta}",
+                    perfContext.RequestId,
+                    "transaction.total",
+                    stopwatch.ElapsedMilliseconds,
+                    perfContext.NombreGabinete,
+                    perfContext.UsuarioId,
+                    perfContext.IdAlmacen,
+                    perfContext.IdExpediente,
+                    perfContext.Disco,
+                    perfContext.Carpeta);
                 transaction?.Dispose();
                 connection?.Dispose();
             }
@@ -605,10 +686,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 throw new StorageTransactionException("Dependencias de naming/ruta fisica no configuradas para indice electronico");
             }
 
-            var expediente = await _expedienteRepository.LockExpedienteAsync(
-                idExpediente.Value,
-                connection,
-                transaction);
+            var expediente = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "transaction.lockExpediente",
+                BuildPerfContext(context).WithStorageIdentity(
+                    reservation.Identity.IdAlmacen,
+                    reservation.Identity.Disco,
+                    reservation.Identity.Carpeta),
+                () => _expedienteRepository.LockExpedienteAsync(
+                    idExpediente.Value,
+                    connection,
+                    transaction));
 
             if (expediente == null)
             {
@@ -868,6 +956,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
 
             return paginas;
+        }
+
+        private static StoragePerfContext BuildPerfContext(StorageContext context)
+        {
+            return new StoragePerfContext
+            {
+                RequestId = context.RequestId,
+                NombreGabinete = context.NombreGabinete,
+                UsuarioId = context.UsuarioId,
+                IdExpediente = context.Command?.Expediente?.IdExpediente
+            };
         }
     }
 }

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Expediente;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente
 {
@@ -49,6 +50,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             }
 
             var plan = _builder.Build(context);
+            var perfContext = new StoragePerfContext
+            {
+                RequestId = context.RequestId,
+                NombreGabinete = context.NombreGabinete,
+                UsuarioId = context.UsuarioId,
+                IdExpediente = plan.IdExpediente
+            };
             if (!plan.TieneExpediente && !plan.TieneUnidadConservacion)
             {
                 return new ExpedienteUnidadLegacyResult
@@ -70,10 +78,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
 
             if (plan.TieneExpediente)
             {
-                var expediente = await _expedienteRepository.LockByIdAsync(
-                    plan.IdExpediente!.Value,
-                    connection,
-                    transaction);
+                var expediente = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.lockExpedienteLegacy",
+                    perfContext,
+                    () => _expedienteRepository.LockByIdAsync(
+                        plan.IdExpediente!.Value,
+                        connection,
+                        transaction));
 
                 if (expediente == null)
                 {
@@ -117,10 +129,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 };
             }
 
-            var unidad = await _unidadRepository.LockByIdAsync(
-                plan.IdUnidadConservacion!.Value,
-                connection,
-                transaction);
+            var unidad = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "transaction.lockUnidadConservacionLegacy",
+                perfContext,
+                () => _unidadRepository.LockByIdAsync(
+                    plan.IdUnidadConservacion!.Value,
+                    connection,
+                    transaction));
 
             if (unidad == null)
             {

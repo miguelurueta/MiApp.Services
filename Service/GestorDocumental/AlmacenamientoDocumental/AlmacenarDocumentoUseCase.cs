@@ -9,6 +9,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
@@ -46,114 +47,79 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
         {
             var requestId = StorageErrorResponseFactory.EnsureRequestId(request?.RequestId);
             var stopwatch = Stopwatch.StartNew();
+            var perfContext = new StoragePerfContext
+            {
+                RequestId = requestId,
+                NombreGabinete = request?.NombreGabinete,
+                UsuarioId = usuarioId,
+                IdExpediente = request?.Expediente?.IdExpediente
+            };
 
             try
             {
-                if (request == null)
-                {
-                    return Validation(StorageErrorCatalog.RequestNull, requestId, "request");
-                }
+                return await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "usecase.total",
+                    perfContext,
+                    async () =>
+                    {
+                        var validation = StorageStageTimer.Measure(
+                            _logger,
+                            "usecase.basicValidation",
+                            perfContext,
+                            () => ValidateRequest(request, defaultDbAlias, usuario, usuarioId, requestId));
+                        if (validation != null)
+                        {
+                            return validation;
+                        }
 
-                if (string.IsNullOrWhiteSpace(defaultDbAlias))
-                {
-                    return Validation(StorageErrorCatalog.AliasRequired, requestId, "defaultDbAlias");
-                }
+                        if (_largeUploadService != null)
+                        {
+                            await StorageStageTimer.MeasureAsync(
+                                _logger,
+                                "usecase.ensureUploadCompleted",
+                                perfContext,
+                                () => _largeUploadService.EnsureCompletedAsync(
+                                    request.RutaTemporalId,
+                                    request.Documentos.Select(d => d.ArchivoTemporalId).ToList(),
+                                    usuarioId));
+                        }
 
-                if (string.IsNullOrWhiteSpace(usuario))
-                {
-                    return Validation(StorageErrorCatalog.UserUnresolved, requestId, "usuario");
-                }
+                        var context = StorageStageTimer.Measure(
+                            _logger,
+                            "usecase.contextBuild",
+                            perfContext,
+                            () => BuildStorageContext(request, defaultDbAlias, usuario, usuarioId, ipTrans, requestId));
 
-                if (usuarioId <= 0)
-                {
-                    return Validation(StorageErrorCatalog.UserUnresolved, requestId, "usuarioId");
-                }
+                        _logger.LogInformation(
+                            "Inicio almacenamiento requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
+                            requestId,
+                            usuarioId,
+                            request.NombreGabinete);
 
-                if (request.Documentos == null || request.Documentos.Count == 0)
-                {
-                    return Validation(StorageErrorCatalog.DocumentosRequired, requestId, "documentos");
-                }
+                        var result = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "usecase.orchestrator",
+                            perfContext,
+                            () => _orchestrator.ExecuteAsync(context));
 
-                if (string.IsNullOrWhiteSpace(request.NombreGabinete))
-                {
-                    return Validation(StorageErrorCatalog.GabineteRequired, requestId, "nombreGabinete");
-                }
+                        var response = new AlmacenarDocumentoResponse
+                        {
+                            IdAlmacen = result.IdAlmacen,
+                            IdRegistroProduccionDocumental = result.IdRegistroProduccionDocumental,
+                            NombreArchivoFinal = result.NombreArchivoFinal,
+                            RequestId = requestId
+                        };
 
-                if (string.IsNullOrWhiteSpace(request.RutaTemporalId))
-                {
-                    return Validation(StorageErrorCatalog.RutaTemporalRequired, requestId, "rutaTemporalId");
-                }
-
-                if (string.IsNullOrWhiteSpace(request.NombreDocumento))
-                {
-                    return Validation(StorageErrorCatalog.StorageValidationFailed, requestId, "nombreDocumento");
-                }
-
-                if (_largeUploadService != null)
-                {
-                    await _largeUploadService.EnsureCompletedAsync(
-                        request.RutaTemporalId,
-                        request.Documentos.Select(d => d.ArchivoTemporalId).ToList(),
-                        usuarioId);
-                }
-
-                var command = new AlmacenarDocumentoCommand
-                {
-                    NombreGabinete = request.NombreGabinete,
-                    RutaTemporalId = request.RutaTemporalId,
-                    NombreDocumento = request.NombreDocumento,
-                    RequestId = requestId,
-                    Documentos = request.Documentos,
-                    CamposIndexacion = request.CamposIndexacion,
-                    Inventario = request.Inventario,
-                    Trd = request.Trd,
-                    Expediente = request.Expediente,
-                    Workflow = request.Workflow,
-                    FullText = request.FullText,
-                    NumeroPaginasDeclaradas = request.NumeroPaginasDeclaradas
-                };
-
-                var context = new StorageContext
-                {
-                    DefaultDbAlias = defaultDbAlias.Trim(),
-                    Usuario = usuario.Trim(),
-                    UsuarioId = usuarioId,
-                    RequestId = requestId,
-                    NombreGabinete = command.NombreGabinete,
-                    RutaTemporalId = command.RutaTemporalId,
-                    NombreDocumento = command.NombreDocumento,
-                    IpTrans = ipTrans,
-                    ArchivosTemporales = command.Documentos
-                        .Select(d => d.ArchivoTemporalId)
-                        .Where(id => !string.IsNullOrWhiteSpace(id))
-                        .ToList(),
-                    Command = command
-                };
-
-                _logger.LogInformation(
-                    "Inicio almacenamiento requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
-                    requestId,
-                    usuarioId,
-                    request.NombreGabinete);
-
-                var result = await _orchestrator.ExecuteAsync(context);
-
-                var response = new AlmacenarDocumentoResponse
-                {
-                    IdAlmacen = result.IdAlmacen,
-                    IdRegistroProduccionDocumental = result.IdRegistroProduccionDocumental,
-                    NombreArchivoFinal = result.NombreArchivoFinal,
-                    RequestId = requestId
-                };
-
-                return new AppResponses<AlmacenarDocumentoResponse?>
-                {
-                    success = true,
-                    message = "OK",
-                    data = response,
-                    meta = new AppMeta { Status = "success", RequestId = requestId },
-                    errors = Array.Empty<object>()
-                };
+                        return new AppResponses<AlmacenarDocumentoResponse?>
+                        {
+                            success = true,
+                            message = "OK",
+                            data = response,
+                            meta = new AppMeta { Status = "success", RequestId = requestId },
+                            errors = Array.Empty<object>()
+                        };
+                    });
             }
             catch (StorageValidationException ex)
             {
@@ -219,6 +185,98 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             string field)
         {
             return StorageErrorResponseFactory.Build<AlmacenarDocumentoResponse>(code, requestId, field);
+        }
+
+        private static AppResponses<AlmacenarDocumentoResponse?>? ValidateRequest(
+            AlmacenarDocumentoRequest request,
+            string defaultDbAlias,
+            string usuario,
+            int usuarioId,
+            string requestId)
+        {
+            if (request == null)
+            {
+                return Validation(StorageErrorCatalog.RequestNull, requestId, "request");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return Validation(StorageErrorCatalog.AliasRequired, requestId, "defaultDbAlias");
+            }
+
+            if (string.IsNullOrWhiteSpace(usuario))
+            {
+                return Validation(StorageErrorCatalog.UserUnresolved, requestId, "usuario");
+            }
+
+            if (usuarioId <= 0)
+            {
+                return Validation(StorageErrorCatalog.UserUnresolved, requestId, "usuarioId");
+            }
+
+            if (request.Documentos == null || request.Documentos.Count == 0)
+            {
+                return Validation(StorageErrorCatalog.DocumentosRequired, requestId, "documentos");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.NombreGabinete))
+            {
+                return Validation(StorageErrorCatalog.GabineteRequired, requestId, "nombreGabinete");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.RutaTemporalId))
+            {
+                return Validation(StorageErrorCatalog.RutaTemporalRequired, requestId, "rutaTemporalId");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.NombreDocumento))
+            {
+                return Validation(StorageErrorCatalog.StorageValidationFailed, requestId, "nombreDocumento");
+            }
+
+            return null;
+        }
+
+        private static StorageContext BuildStorageContext(
+            AlmacenarDocumentoRequest request,
+            string defaultDbAlias,
+            string usuario,
+            int usuarioId,
+            string? ipTrans,
+            string requestId)
+        {
+            var command = new AlmacenarDocumentoCommand
+            {
+                NombreGabinete = request.NombreGabinete,
+                RutaTemporalId = request.RutaTemporalId,
+                NombreDocumento = request.NombreDocumento,
+                RequestId = requestId,
+                Documentos = request.Documentos,
+                CamposIndexacion = request.CamposIndexacion,
+                Inventario = request.Inventario,
+                Trd = request.Trd,
+                Expediente = request.Expediente,
+                Workflow = request.Workflow,
+                FullText = request.FullText,
+                NumeroPaginasDeclaradas = request.NumeroPaginasDeclaradas
+            };
+
+            return new StorageContext
+            {
+                DefaultDbAlias = defaultDbAlias.Trim(),
+                Usuario = usuario.Trim(),
+                UsuarioId = usuarioId,
+                RequestId = requestId,
+                NombreGabinete = command.NombreGabinete,
+                RutaTemporalId = command.RutaTemporalId,
+                NombreDocumento = command.NombreDocumento,
+                IpTrans = ipTrans,
+                ArchivosTemporales = command.Documentos
+                    .Select(d => d.ArchivoTemporalId)
+                    .Where(id => !string.IsNullOrWhiteSpace(id))
+                    .ToList(),
+                Command = command
+            };
         }
 
         private static AppResponses<AlmacenarDocumentoResponse?> Error(

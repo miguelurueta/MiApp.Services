@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Validation
 {
@@ -25,6 +26,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
         {
             var sw = Stopwatch.StartNew();
             var errors = new List<StorageError>();
+            var perfContext = new StoragePerfContext
+            {
+                RequestId = context?.RequestId,
+                NombreGabinete = context?.NombreGabinete,
+                UsuarioId = context?.UsuarioId,
+                IdExpediente = context?.Command?.Expediente?.IdExpediente
+            };
 
             _logger.LogInformation(
                 "Inicio ValidationPipeline requestId={RequestId} usuarioId={UsuarioId} alias={Alias} nombreGabinete={NombreGabinete} tipoAlmacenamiento={TipoAlmacenamiento} cantidadDocumentos={CantidadDocumentos}",
@@ -43,7 +51,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 
             foreach (var validator in _validators)
             {
-                await validator.ValidateAsync(context, errors);
+                await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    $"validation.{validator.GetType().Name}",
+                    perfContext,
+                    () => validator.ValidateAsync(context, errors));
             }
 
             sw.Stop();
@@ -52,6 +64,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 context.RequestId,
                 errors.Count,
                 sw.ElapsedMilliseconds);
+            _logger.LogInformation(
+                "StoragePerf requestId={RequestId} stage={Stage} durationMs={DurationMs} nombreGabinete={NombreGabinete} usuarioId={UsuarioId} idAlmacen={IdAlmacen} idExpediente={IdExpediente} disco={Disco} carpeta={Carpeta}",
+                context.RequestId,
+                "validation.total",
+                sw.ElapsedMilliseconds,
+                context.NombreGabinete,
+                context.UsuarioId,
+                null,
+                context.Command?.Expediente?.IdExpediente,
+                null,
+                null);
 
             return new StorageValidationResult
             {

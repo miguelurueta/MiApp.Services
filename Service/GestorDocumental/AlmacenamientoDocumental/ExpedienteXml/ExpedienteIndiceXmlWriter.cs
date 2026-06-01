@@ -3,6 +3,7 @@ using System.Text;
 using System.Xml;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml
 {
@@ -15,7 +16,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             _logger = logger;
         }
 
-        public async Task<ExpedienteIndiceXmlUpdateResult> UpdateAsync(string rutaArchivoXml, ExpedienteIndiceXmlDocumentModel document)
+        public async Task<ExpedienteIndiceXmlUpdateResult> UpdateAsync(
+            string rutaArchivoXml,
+            ExpedienteIndiceXmlDocumentModel document,
+            StoragePerfContext? perfContext = null)
         {
             if (string.IsNullOrWhiteSpace(rutaArchivoXml))
             {
@@ -40,36 +44,60 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 PreserveWhitespace = false
             };
 
-            xml.Load(fullPath);
+            var effectiveContext = perfContext ?? new StoragePerfContext
+            {
+                IdExpediente = document.IdExpediente
+            };
 
-            var parent = xml.GetElementsByTagName("tipodocumentoFoliado")
-                .OfType<XmlElement>()
-                .FirstOrDefault() ?? xml.DocumentElement;
+            StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.loadXml",
+                effectiveContext,
+                () => xml.Load(fullPath));
+
+            var parent = StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.findParent",
+                effectiveContext,
+                () => xml.GetElementsByTagName("tipodocumentoFoliado")
+                    .OfType<XmlElement>()
+                    .FirstOrDefault() ?? xml.DocumentElement);
 
             if (parent == null)
             {
                 throw new InvalidOperationException("XML índice no tiene nodo raíz válido");
             }
 
-            var ordenDocumento = document.OrdenDocumentoExpediente > 0
-                ? document.OrdenDocumentoExpediente
-                : GetNextOrdenDocumento(parent);
+            var ordenDocumento = StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.nextOrder",
+                effectiveContext,
+                () => document.OrdenDocumentoExpediente > 0
+                    ? document.OrdenDocumentoExpediente
+                    : GetNextOrdenDocumento(parent));
 
             var nodoDocumento = xml.CreateElement("DocumentoIndizado", string.Empty);
 
-            Append(xml, nodoDocumento, "Id", document.IdRegistroProduccionDocumental.ToString(CultureInfo.InvariantCulture));
-            Append(xml, nodoDocumento, "Nombre_Documento", NormalizeFileName(document.NombreDocumento));
-            Append(xml, nodoDocumento, "Tipologia_Documental", document.TipologiaDocumental);
-            Append(xml, nodoDocumento, "Fecha_Incorporacion_Expediente", document.FechaIncorporacionDocumento.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture));
-            Append(xml, nodoDocumento, "Valor_Huella", document.ValorHuella);
-            Append(xml, nodoDocumento, "Funcion_Resumen", document.FuncionResumen);
-            Append(xml, nodoDocumento, "Orden_Documento_Expediente", ordenDocumento.ToString(CultureInfo.InvariantCulture));
-            Append(xml, nodoDocumento, "Pagina_Inicio", document.PaginaInicial.ToString(CultureInfo.InvariantCulture));
-            Append(xml, nodoDocumento, "Pagina_Fin", document.PaginaFinal.ToString(CultureInfo.InvariantCulture));
-            Append(xml, nodoDocumento, "Formato", NormalizeExtension(document.Formato));
-            Append(xml, nodoDocumento, "Tamano", NormalizeTamano(document.Tamano));
+            StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.appendNode",
+                effectiveContext,
+                () =>
+                {
+                    Append(xml, nodoDocumento, "Id", document.IdRegistroProduccionDocumental.ToString(CultureInfo.InvariantCulture));
+                    Append(xml, nodoDocumento, "Nombre_Documento", NormalizeFileName(document.NombreDocumento));
+                    Append(xml, nodoDocumento, "Tipologia_Documental", document.TipologiaDocumental);
+                    Append(xml, nodoDocumento, "Fecha_Incorporacion_Expediente", document.FechaIncorporacionDocumento.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture));
+                    Append(xml, nodoDocumento, "Valor_Huella", document.ValorHuella);
+                    Append(xml, nodoDocumento, "Funcion_Resumen", document.FuncionResumen);
+                    Append(xml, nodoDocumento, "Orden_Documento_Expediente", ordenDocumento.ToString(CultureInfo.InvariantCulture));
+                    Append(xml, nodoDocumento, "Pagina_Inicio", document.PaginaInicial.ToString(CultureInfo.InvariantCulture));
+                    Append(xml, nodoDocumento, "Pagina_Fin", document.PaginaFinal.ToString(CultureInfo.InvariantCulture));
+                    Append(xml, nodoDocumento, "Formato", NormalizeExtension(document.Formato));
+                    Append(xml, nodoDocumento, "Tamano", NormalizeTamano(document.Tamano));
 
-            parent.AppendChild(nodoDocumento);
+                    parent.AppendChild(nodoDocumento);
+                });
 
             var settings = new XmlWriterSettings
             {
@@ -80,27 +108,45 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 NewLineHandling = NewLineHandling.Replace
             };
 
-            using (var writer = XmlWriter.Create(tempPath, settings))
-            {
-                xml.Save(writer);
-            }
+            StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.writeTemp",
+                effectiveContext,
+                () =>
+                {
+                    using (var writer = XmlWriter.Create(tempPath, settings))
+                    {
+                        xml.Save(writer);
+                    }
+                });
 
             if (File.Exists(backupPath))
             {
                 File.Delete(backupPath);
             }
 
-            File.Replace(tempPath, fullPath, backupPath, ignoreMetadataErrors: true);
+            StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.replaceFile",
+                effectiveContext,
+                () => File.Replace(tempPath, fullPath, backupPath, ignoreMetadataErrors: true));
 
             if (File.Exists(tempPath))
             {
                 File.Delete(tempPath);
             }
 
-            if (File.Exists(backupPath))
-            {
-                File.Delete(backupPath);
-            }
+            StorageStageTimer.Measure(
+                _logger,
+                "xmlIndice.deleteBackup",
+                effectiveContext,
+                () =>
+                {
+                    if (File.Exists(backupPath))
+                    {
+                        File.Delete(backupPath);
+                    }
+                });
 
             _logger.LogInformation(
                 "XML índice expediente actualizado idExpediente={IdExpediente} idRegistro={IdRegistro}",

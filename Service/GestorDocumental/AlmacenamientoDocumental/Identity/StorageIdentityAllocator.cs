@@ -4,6 +4,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Disk;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.SystemStorage;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity
 {
@@ -78,11 +79,22 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 context.DefaultDbAlias,
                 context.UsuarioId,
                 context.NombreGabinete);
+            var perfContext = new StoragePerfContext
+            {
+                RequestId = context.RequestId,
+                NombreGabinete = context.NombreGabinete,
+                UsuarioId = context.UsuarioId,
+                IdExpediente = context.Command?.Expediente?.IdExpediente
+            };
             ///// Se bloquea el registro de system1 para el gabinete, obteniendo la informacion necesaria para calcular la reserva
-            var systemRow = await _systemStorageRepository.LockByGabineteAsync(
-                context.NombreGabinete,
-                connection,
-                transaction);
+            var systemRow = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "transaction.lockSystem1",
+                perfContext,
+                () => _systemStorageRepository.LockByGabineteAsync(
+                    context.NombreGabinete,
+                    connection,
+                    transaction));
 
             if (systemRow == null)
             {
@@ -99,11 +111,19 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
             
             var reservation = _identityPolicy.Calculate(systemRow, paginasDocumento);
 
-            var diskStatus = await _storageDiskQuotaRepository.LockDiskStatusAsync(
-                context.NombreGabinete,
+            var identityPerfContext = perfContext.WithStorageIdentity(
+                reservation.Identity.IdAlmacen,
                 reservation.Identity.Disco,
-                connection,
-                transaction);
+                reservation.Identity.Carpeta);
+            var diskStatus = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "transaction.lockDiskQuota",
+                identityPerfContext,
+                () => _storageDiskQuotaRepository.LockDiskStatusAsync(
+                    context.NombreGabinete,
+                    reservation.Identity.Disco,
+                    connection,
+                    transaction));
             ///// Se valida que el disco tenga capacidad disponible para la reserva, lanzando una excepcion si no es asi
             _storageDiskQuotaPolicy.ValidateDiskAvailable(diskStatus, systemRow.TamDisc);
 
@@ -114,11 +134,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 systemRow.TamDisc,
                 diskStatus?.NumeroImagenes);
 
-            var rows = await _systemStorageRepository.UpdateReservationAsync(
-                context.NombreGabinete,
-                reservation,
-                connection,
-                transaction);
+            var rows = await StorageStageTimer.MeasureAsync(
+                _logger,
+                "transaction.updateSystem1",
+                identityPerfContext,
+                () => _systemStorageRepository.UpdateReservationAsync(
+                    context.NombreGabinete,
+                    reservation,
+                    connection,
+                    transaction));
 
             if (rows != 1)
             {

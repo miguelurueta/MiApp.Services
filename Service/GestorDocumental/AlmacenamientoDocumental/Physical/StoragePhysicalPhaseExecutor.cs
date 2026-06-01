@@ -7,6 +7,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.ExpedienteXm
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Builders;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical
 {
@@ -41,45 +42,87 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
         public async Task<StoragePhysicalStatusModel> ExecuteAsync(StorageContext context, StorageTransactionResult transactionResult)
         {
             var compensationPlan = new StorageCompensationPlan();
+            var identity = transactionResult.IdentityReservation.Identity;
+            var perfContext = new StoragePerfContext
+            {
+                RequestId = context.RequestId,
+                NombreGabinete = context.NombreGabinete,
+                UsuarioId = context.UsuarioId,
+                IdAlmacen = identity.IdAlmacen,
+                IdExpediente = context.Command?.Expediente?.IdExpediente,
+                Disco = identity.Disco.ToString(),
+                Carpeta = identity.Carpeta.ToString()
+            };
 
             try
             {
-                _logger.LogInformation("inicio fase fisica requestId={RequestId}", context.RequestId);
+                return await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "physical.total",
+                    perfContext,
+                    async () =>
+                    {
+                        _logger.LogInformation("inicio fase fisica requestId={RequestId}", context.RequestId);
 
-                var filePlan = await _storagePlanBuilder.BuildFilePlanAsync(context, transactionResult);
-                var primaryFile = await _storageFileWriter.CopyAsync(filePlan, compensationPlan, context.RequestId);
+                        var filePlan = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "physical.buildFilePlan",
+                            perfContext,
+                            () => _storagePlanBuilder.BuildFilePlanAsync(context, transactionResult));
+                        var primaryFile = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "physical.copyFile",
+                            perfContext,
+                            () => _storageFileWriter.CopyAsync(filePlan, compensationPlan, context.RequestId));
 
-                var xmlModel = _storageXmlBuilder.BuildXmlModel(context, transactionResult);
-                await _storageXmlWriter.WriteAsync(filePlan, xmlModel, compensationPlan, context.RequestId);
+                        var xmlModel = StorageStageTimer.Measure(
+                            _logger,
+                            "physical.buildXml",
+                            perfContext,
+                            () => _storageXmlBuilder.BuildXmlModel(context, transactionResult));
+                        await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "physical.writeXml",
+                            perfContext,
+                            () => _storageXmlWriter.WriteAsync(filePlan, xmlModel, compensationPlan, context.RequestId));
 
-                var expedienteIndiceXmlResult = await TryUpdateExpedienteIndiceXmlAsync(
-                    context,
-                    transactionResult,
-                    filePlan,
-                    compensationPlan);
+                        var expedienteIndiceXmlResult = await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "physical.updateExpedienteXml",
+                            perfContext,
+                            () => TryUpdateExpedienteIndiceXmlAsync(
+                                context,
+                                transactionResult,
+                                filePlan,
+                                compensationPlan));
 
-                _logger.LogInformation(
-                    "fase fisica completada requestId={RequestId} idAlmacen={IdAlmacen}",
-                    context.RequestId,
-                    transactionResult.IdentityReservation.Identity.IdAlmacen);
+                        _logger.LogInformation(
+                            "fase fisica completada requestId={RequestId} idAlmacen={IdAlmacen}",
+                            context.RequestId,
+                            transactionResult.IdentityReservation.Identity.IdAlmacen);
 
-                return new StoragePhysicalStatusModel
-                {
-                    RequestId = context.RequestId,
-                    IdAlmacen = transactionResult.IdentityReservation.Identity.IdAlmacen,
-                    NombreArchivoFinal = Path.GetFileName(primaryFile),
-                    Estado = StorageDocumentState.Completed,
-                    ErrorMessage = null,
-                    FechaActualizacion = DateTime.UtcNow,
-                    ExpedienteIndiceXmlResult = expedienteIndiceXmlResult,
-                    InconsistenciaPostCommit = expedienteIndiceXmlResult?.Estado == "POST_COMMIT_INCONSISTENCY"
-                        ? "Fallo actualización XML índice expediente. Requiere reconciliación."
-                        : null
-                };
+                        return new StoragePhysicalStatusModel
+                        {
+                            RequestId = context.RequestId,
+                            IdAlmacen = transactionResult.IdentityReservation.Identity.IdAlmacen,
+                            NombreArchivoFinal = Path.GetFileName(primaryFile),
+                            Estado = StorageDocumentState.Completed,
+                            ErrorMessage = null,
+                            FechaActualizacion = DateTime.UtcNow,
+                            ExpedienteIndiceXmlResult = expedienteIndiceXmlResult,
+                            InconsistenciaPostCommit = expedienteIndiceXmlResult?.Estado == "POST_COMMIT_INCONSISTENCY"
+                                ? "Fallo actualización XML índice expediente. Requiere reconciliación."
+                                : null
+                        };
+                    });
             }
             catch (Exception ex)
             {
-                await _compensationManager.ExecuteAsync(compensationPlan, context.RequestId);
+                await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "physical.compensation",
+                    perfContext,
+                    () => _compensationManager.ExecuteAsync(compensationPlan, context.RequestId));
                 _logger.LogError(ex, "error fase fisica requestId={RequestId}", context.RequestId);
 
                 throw ex as StoragePhysicalException
