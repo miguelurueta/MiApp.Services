@@ -81,7 +81,13 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                 LastOperation = snapshot.LastOperation,
                 HasSharedDocumentRelation = sharedState.HasRelation,
                 SharedDocumentRecordId = sharedState.SharedRecordId,
-                IsSharedDocumentRecordActive = sharedState.IsActiveSharedRecord
+                IsSharedDocumentRecordActive = sharedState.IsActiveSharedRecord,
+                HasProduccionRecord = snapshot.HasProduccionRecord,
+                ProduccionRecordId = snapshot.ProduccionRecordId,
+                HasRadicadoRelacion = snapshot.HasRadicadoRelacion,
+                RadicadoRelacionado = snapshot.RadicadoRelacionado,
+                WorkflowRelationState = snapshot.WorkflowRelationState,
+                WorkflowReplacementUpdate = snapshot.WorkflowReplacementUpdate
             };
         }
     }

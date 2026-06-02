@@ -51,9 +51,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento
                     NombreGabinete = request.NombreGabinete?.Trim() ?? string.Empty,
                     SourceModule = request.SourceModule?.Trim() ?? string.Empty,
                     DefaultDbAlias = request.DefaultDbAlias?.Trim() ?? string.Empty,
+                    WorkflowDbAlias = request.WorkflowDbAlias?.Trim() ?? string.Empty,
                     UsuarioId = request.UsuarioId,
                     RequestId = requestId,
-                    IpAddress = request.IpAddress?.Trim() ?? string.Empty
+                    IpAddress = request.IpAddress?.Trim() ?? string.Empty,
+                    UsuarioLogin = request.UsuarioLogin?.Trim().ToUpperInvariant() ?? string.Empty
                 };
 
                 var restrictionResult = await _restrictionPipeline.EvaluateAsync(restrictionContext);
