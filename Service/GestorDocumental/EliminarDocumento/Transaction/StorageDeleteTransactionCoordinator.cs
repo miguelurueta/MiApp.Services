@@ -237,16 +237,25 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 
                             var nuevoOrdenIndice = Math.Max(0, expediente.OrdenIndice - 1);
                             var nuevaUltimaPaginaIndice = Math.Max(0, expediente.UltimaPaginaIndice - paginasLiberadas);
-                            var nuevoNumeroFoliosContenidos = expediente.NumeroFoliosContenidos - paginasLiberadas;
-                            var nuevoFoliosElectronicosExpediente = expediente.NumeroElectronicoContenido - paginasLiberadas;
+                            var numeroFoliosContenidosCalculado = expediente.NumeroFoliosContenidos - paginasLiberadas;
+                            var foliosElectronicosCalculado = expediente.NumeroElectronicoContenido - paginasLiberadas;
 
-                            if (nuevoNumeroFoliosContenidos < 0 || nuevoFoliosElectronicosExpediente < 0)
+                            if (numeroFoliosContenidosCalculado < 0 || foliosElectronicosCalculado < 0)
                             {
-                                transaction.Rollback();
-                                return StorageDeleteTransactionResult.Fail(
-                                    "DELETE_DB_INCONSISTENT_STATE",
-                                    "Los folios del expediente no pueden quedar negativos");
+                                _logger.LogWarning(
+                                    "Delete expediente folios clamped to zero requestId={RequestId} idAlmacen={IdAlmacen} idExpediente={IdExpediente} paginasLiberadas={PaginasLiberadas} numeroFoliosContenidosActual={NumeroFoliosContenidosActual} numeroElectronicoContenidoActual={NumeroElectronicoContenidoActual} numeroFoliosContenidosCalculado={NumeroFoliosContenidosCalculado} foliosElectronicosCalculado={FoliosElectronicosCalculado}",
+                                    requestId,
+                                    snapshot.IdAlmacen,
+                                    expediente.IdExpediente,
+                                    paginasLiberadas,
+                                    expediente.NumeroFoliosContenidos,
+                                    expediente.NumeroElectronicoContenido,
+                                    numeroFoliosContenidosCalculado,
+                                    foliosElectronicosCalculado);
                             }
+
+                            var nuevoNumeroFoliosContenidos = Math.Max(0, numeroFoliosContenidosCalculado);
+                            var nuevoFoliosElectronicosExpediente = Math.Max(0, foliosElectronicosCalculado);
 
                             expedienteIndiceRows = await _writeRepository.UpdateExpedienteIndiceAfterDeleteAsync(
                                 expediente,
