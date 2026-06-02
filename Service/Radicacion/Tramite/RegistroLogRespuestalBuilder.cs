@@ -1,3 +1,5 @@
+using MiApp.Models.Models.GestorDocumental.Common.Audit;
+
 namespace MiApp.Repository.Repositorio.Radicador.Tramite
 {
     public interface IRegistroLogRespuestalBuilder
@@ -24,6 +26,7 @@ namespace MiApp.Repository.Repositorio.Radicador.Tramite
             try
             {
                 var now = DateTime.UtcNow;
+                var moduloOficial = ResolveModuloRadicacion(moduloRegistro);
                 var campos = new List<RegistroLogRespuestalCampo>
                 {
                     new(idRespuesta, "id_respuesta", "id_respuesta_radicado"),
@@ -32,7 +35,7 @@ namespace MiApp.Repository.Repositorio.Radicador.Tramite
                     new(now, "DATE_TRANS", "date_trans"),
                     new(now.ToString("HH:mm:ss"), "HORA_REGISTRO", "hora_registro"),
                     new(ipUsuario, "IP_TRANS", "ip_trans", "ip_usuario"),
-                    new(moduloRegistro, "MODULO_REGISTRO", "modulo_registro"),
+                    new(moduloOficial, "MODULO_REGISTRO", "modulo_registro"),
                     new(userOper, "USER_OPER", "user_oper", "usuario_oper"),
                     new("Registro inicial de respuesta", "desc_operacion", "descripcion", "observacion"),
                     new(now, "fecha_operacion_utc", "fecha_operacion", "fecha_registro")
@@ -44,6 +47,22 @@ namespace MiApp.Repository.Repositorio.Radicador.Tramite
             {
                 throw new InvalidOperationException($"RegistroLogRespuestalBuilder.Build fallo: {ex.Message}", ex);
             }
+        }
+
+        private static string ResolveModuloRadicacion(string? moduloRegistro)
+        {
+            if (string.IsNullOrWhiteSpace(moduloRegistro))
+            {
+                return AuditModuleCatalog.Radicacion;
+            }
+
+            if (!AuditModuleCatalog.TryNormalize(moduloRegistro, out var normalized) ||
+                !string.Equals(normalized, AuditModuleCatalog.Radicacion, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"ModuloRegistro invalido para radicacion: {moduloRegistro.Trim()}");
+            }
+
+            return normalized;
         }
     }
 

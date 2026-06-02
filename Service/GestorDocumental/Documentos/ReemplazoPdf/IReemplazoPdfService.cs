@@ -120,6 +120,22 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
                     return Validation("idRutaWorkflow", "IdRutaWorkflow inválido");
                 }
 
+                var moduloRegistro = AuditModuleCatalog.Docuarchi;
+                if (!string.IsNullOrWhiteSpace(request.ModuloRegistro))
+                {
+                    if (!AuditModuleCatalog.TryNormalize(request.ModuloRegistro, out moduloRegistro))
+                    {
+                        _logger.LogWarning(
+                            "Reemplazo PDF ModuloRegistro invalido requestId={RequestId} gabinete={Gabinete} idDocumento={IdDocumento} moduloRegistroOriginal={ModuloRegistroOriginal}",
+                            requestId,
+                            request.NombreGabinete,
+                            request.IdDocumento,
+                            request.ModuloRegistro);
+
+                        return Validation("ModuloRegistro", "ModuloRegistro invalido");
+                    }
+                }
+
                 var nombreGabinete = request.NombreGabinete.Trim();
                 await _largeUploadService.EnsureCompletedAsync(
                     request.RutaTemporalId.Trim(),
@@ -245,9 +261,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
                         UserOper = usuario.Trim(),
                         DateTrans = DateTime.UtcNow.Date,
                         RutDocu = targetFile.Replace('\\', '/'),
-                        ModuloRegistro = string.IsNullOrWhiteSpace(request.ModuloRegistro)
-                            ? "DOCUARCHI"
-                            : request.ModuloRegistro.Trim(),
+                        ModuloRegistro = moduloRegistro,
                         Gabinete = nombreGabinete,
                         Campos = camposJson,
                         IpTrans = ipTrans ?? string.Empty,

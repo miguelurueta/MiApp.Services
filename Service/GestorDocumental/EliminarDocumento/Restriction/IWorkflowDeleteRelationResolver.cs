@@ -61,9 +61,10 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                         context.DefaultDbAlias)
                     : WorkflowDeleteRelationState.NoTask();
 
+                DeleteSourceModuleCatalog.TryNormalize(context.SourceModule, out var sourceModule);
                 if (!state.IsPrincipalDocument ||
                     !state.HasReplacementCandidate ||
-                    !string.Equals(context.SourceModule, DeleteSourceModuleCatalog.Workflow, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(sourceModule, DeleteSourceModuleCatalog.Workflow, StringComparison.OrdinalIgnoreCase))
                 {
                     return state;
                 }
