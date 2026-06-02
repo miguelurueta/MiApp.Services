@@ -85,7 +85,9 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                 HasProduccionRecord = state.HasProduccionRecord,
                 ProduccionRecordId = state.ProduccionRecordId,
                 HasRadicadoRelacion = state.HasRadicadoRelacion,
-                RadicadoRelacionado = state.RadicadoRelacionado
+                RadicadoRelacionado = state.RadicadoRelacionado,
+                WorkflowRelationState = snapshot.WorkflowRelationState,
+                WorkflowReplacementUpdate = snapshot.WorkflowReplacementUpdate
             };
         }
     }

@@ -73,11 +73,6 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
             StorageDeleteRestrictionContext context,
             CancellationToken cancellationToken)
         {
-            if (context.Snapshot?.IdTareaWorkflow > 0)
-            {
-                return StorageDeleteRuleResultFactory.Allow();
-            }
-
             var nombreGabinete = context.Snapshot?.NombreGabinete?.Trim();
             if (string.IsNullOrWhiteSpace(nombreGabinete))
             {

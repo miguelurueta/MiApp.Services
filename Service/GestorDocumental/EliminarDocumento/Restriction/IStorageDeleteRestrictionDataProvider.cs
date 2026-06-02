@@ -72,6 +72,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
         private readonly IRelacionUsuGrupR _relacionUsuGrupR;
         private readonly IReemplazoPdfDocumentLocationRepository _locationRepository;
         private readonly IFirmaElectronicaDocumentoService _firmaService;
+        private readonly IWorkflowDeleteRelationResolver _workflowRelationResolver;
         private readonly ICurrentUserService _currentUserService;
         private readonly ILogger<StorageDeleteRestrictionDataProvider> _logger;
 
@@ -80,6 +81,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             IRelacionUsuGrupR relacionUsuGrupR,
             IReemplazoPdfDocumentLocationRepository locationRepository,
             IFirmaElectronicaDocumentoService firmaService,
+            IWorkflowDeleteRelationResolver workflowRelationResolver,
             ICurrentUserService currentUserService,
             ILogger<StorageDeleteRestrictionDataProvider> logger)
         {
@@ -87,6 +89,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
             _relacionUsuGrupR = relacionUsuGrupR;
             _locationRepository = locationRepository;
             _firmaService = firmaService;
+            _workflowRelationResolver = workflowRelationResolver;
             _currentUserService = currentUserService;
             _logger = logger;
         }
@@ -128,6 +131,13 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                 gabinete,
                 context.DefaultDbAlias);
 
+            var workflowLookup = lookup?.IdTareaWorkflow > 0
+                ? lookup
+                : await _lookupRepository.GetLatestWorkflowLogByIdAndGabineteAsync(
+                    context.IdAlmacen,
+                    gabinete,
+                    context.DefaultDbAlias);
+
             var expedienteState = await _lookupRepository.ResolveExpedienteStateByDocumentAsync(
                 context.IdAlmacen,
                 gabinete,
@@ -160,6 +170,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                 gabinete,
                 context.DefaultDbAlias);
 
+            var workflowRelationState = await _workflowRelationResolver.ResolveAsync(
+                context,
+                workflowLookup,
+                cancellationToken);
+
             var firmaResult = await _firmaService.GetFirmaElectronicaDocumentoAsync(
                 context.IdAlmacen,
                 gabinete,
@@ -177,14 +192,17 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction
                 Carpeta = location.Carpeta,
                 Paginas = location.Paginas,
                 TipoDocumentoEstado = location.TipoDocumentoEstado,
+                TipoDocumento = location.TipoDocumento,
                 UsuarioPropietario = lookup?.UsuarioPropietario,
-                IdTareaWorkflow = lookup?.IdTareaWorkflow ?? 0,
-                IdRutaWorkflow = lookup?.IdRutaWorkflow ?? 0,
+                IdTareaWorkflow = workflowLookup?.IdTareaWorkflow ?? 0,
+                IdRutaWorkflow = workflowLookup?.IdRutaWorkflow ?? 0,
                 HasExpedienteLink = expedienteState.HasExpedienteLink,
                 IsExpedienteClosed = expedienteState.IsExpedienteClosed,
                 SignedVersionsCount = signedVersions,
                 IsSignedDocument = firmaResult.data?.FirmadoElectronico == true,
-                LastOperation = lookup?.LastOperation
+                LastOperation = lookup?.LastOperation,
+                WorkflowRelationState = workflowRelationState,
+                WorkflowReplacementUpdate = workflowRelationState.ReplacementUpdate
             };
         }
 

@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.EliminarDocumento;
 using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Repository.Repositorio.GestorDocumental.EliminarDocumento;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 
 namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 {
@@ -14,15 +18,24 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
     {
         private readonly IDbConnectionFactory _dbConnectionFactory;
         private readonly IStorageDeleteWriteRepository _writeRepository;
+        private readonly IWorkflowDeleteRelationRepository _workflowRelationRepository;
+        private readonly IStorageRouteRepository _routeRepository;
+        private readonly IStorageFolderLegacyPolicy _folderPolicy;
         private readonly ILogger<StorageDeleteTransactionCoordinator> _logger;
 
         public StorageDeleteTransactionCoordinator(
             IDbConnectionFactory dbConnectionFactory,
             IStorageDeleteWriteRepository writeRepository,
+            IWorkflowDeleteRelationRepository workflowRelationRepository,
+            IStorageRouteRepository routeRepository,
+            IStorageFolderLegacyPolicy folderPolicy,
             ILogger<StorageDeleteTransactionCoordinator> logger)
         {
             _dbConnectionFactory = dbConnectionFactory;
             _writeRepository = writeRepository;
+            _workflowRelationRepository = workflowRelationRepository;
+            _routeRepository = routeRepository;
+            _folderPolicy = folderPolicy;
             _logger = logger;
         }
 
@@ -53,6 +66,8 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 
             IDbConnection? connection = null;
             IDbTransaction? transaction = null;
+            IDbConnection? workflowConnection = null;
+            IDbTransaction? workflowTransaction = null;
             var requestId = context.RequestId;
             var snapshot = context.Snapshot;
 
@@ -167,9 +182,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                 var expedienteIndiceRows = 0;
                 var expedienteFoliosRows = 0;
                 var unidadFoliosRows = 0;
+                var workflowReplacementRows = 0;
                 int? expedienteId = null;
                 int? unidadConservacionId = null;
                 int? tipoUnidadConservacion = null;
+                StorageDeleteInventarioLinkRow? inventarioLinkForAudit = null;
 
                 if (snapshot.HasProduccionRecord && snapshot.ProduccionRecordId > 0)
                 {
@@ -180,6 +197,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 
                     if (inventarioLink != null)
                     {
+                        inventarioLinkForAudit = inventarioLink;
                         expedienteId = inventarioLink.IdExpediente;
                         unidadConservacionId = inventarioLink.IdUnidadConservacion;
                         tipoUnidadConservacion = inventarioLink.IdTipoUnidadConservacion;
@@ -324,6 +342,59 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     }
                 }
 
+                if (snapshot.WorkflowReplacementUpdate != null)
+                {
+                    if (string.IsNullOrWhiteSpace(snapshot.WorkflowReplacementUpdate.WorkflowDbAlias))
+                    {
+                        transaction.Rollback();
+                        return StorageDeleteTransactionResult.Fail(
+                            "DELETE_DB_INCONSISTENT_STATE",
+                            "WorkflowDbAlias requerido para actualizar relación workflow");
+                    }
+
+                    workflowConnection = await _dbConnectionFactory.GetOpenConnectionAsync(
+                        snapshot.WorkflowReplacementUpdate.WorkflowDbAlias);
+
+                    if (workflowConnection.State != ConnectionState.Open)
+                    {
+                        transaction.Rollback();
+                        return StorageDeleteTransactionResult.Fail(
+                            "DELETE_DB_LOCK_FAILED",
+                            "No fue posible abrir conexión workflow para transacción DB");
+                    }
+
+                    workflowTransaction = workflowConnection.BeginTransaction(IsolationLevel.Serializable);
+
+                    workflowReplacementRows = await _workflowRelationRepository.UpdateWorkflowReplacementAsync(
+                        snapshot.WorkflowReplacementUpdate,
+                        workflowConnection,
+                        workflowTransaction);
+
+                    if (workflowReplacementRows != 1)
+                    {
+                        TryRollback(workflowTransaction, requestId);
+                        transaction.Rollback();
+                        return StorageDeleteTransactionResult.Fail(
+                            "DELETE_DB_CONCURRENCY_CONFLICT",
+                            "No se actualizó exactamente una fila de relación workflow");
+                    }
+
+                    _logger.LogInformation(
+                        "Delete workflow replacement updated requestId={RequestId} idAlmacen={IdAlmacen} replacementId={ReplacementId} idTareaWorkflow={IdTareaWorkflow}",
+                        requestId,
+                        snapshot.IdAlmacen,
+                        snapshot.WorkflowReplacementUpdate.ReplacementDocumentId,
+                        snapshot.WorkflowReplacementUpdate.IdTareaWorkflow);
+                }
+
+                context.DeleteAuditRutDocu = await ResolveDeleteAuditRutDocuAsync(
+                    context,
+                    lockedDocument,
+                    cancellationToken);
+                context.DeleteAuditTipologiaDocumental = ResolveDeleteAuditTipologiaDocumental(
+                    snapshot,
+                    inventarioLinkForAudit);
+
                 var logRows = await _writeRepository.InsertDeleteLogAsync(
                     snapshot,
                     context,
@@ -333,6 +404,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 
                 if (logRows != 1)
                 {
+                    TryRollback(workflowTransaction, requestId);
                     transaction.Rollback();
                     return StorageDeleteTransactionResult.Fail(
                         "DELETE_DB_MUTATION_FAILED",
@@ -340,6 +412,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                 }
 
                 transaction.Commit();
+                workflowTransaction?.Commit();
 
                 _logger.LogInformation(
                     "Delete DB transaction committed requestId={RequestId} idAlmacen={IdAlmacen} gabinete={Gabinete}",
@@ -371,8 +444,10 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                         ["update_expediente_indice"] = expedienteIndiceRows,
                         ["update_expediente_folios"] = expedienteFoliosRows,
                         ["update_unidad_folios"] = unidadFoliosRows,
+                        ["update_workflow_replacement"] = workflowReplacementRows,
                         ["insert_log"] = logRows
                     },
+                    WorkflowReplacementDocumentId = snapshot.WorkflowReplacementUpdate?.ReplacementDocumentId,
                     InventarioRecordId = snapshot.HasProduccionRecord && snapshot.ProduccionRecordId > 0
                         ? snapshot.ProduccionRecordId
                         : null,
@@ -383,6 +458,8 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
             }
             catch (Exception ex)
             {
+                TryRollback(workflowTransaction, requestId);
+
                 if (!TryRollback(transaction, requestId))
                 {
                     return StorageDeleteTransactionResult.Fail(
@@ -403,9 +480,66 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
             }
             finally
             {
+                workflowTransaction?.Dispose();
+                workflowConnection?.Dispose();
                 transaction?.Dispose();
                 connection?.Dispose();
             }
+        }
+
+        private async Task<string> ResolveDeleteAuditRutDocuAsync(
+            StorageDeleteRestrictionContext context,
+            StorageDeleteLockedDocumentRow lockedDocument,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                var route = await _routeRepository.GetRouteAsync(context.NombreGabinete, context.DefaultDbAlias);
+                if (route == null || string.IsNullOrWhiteSpace(route.RutaAlmacenamiento))
+                {
+                    return string.Empty;
+                }
+
+                var gabinete = context.NombreGabinete.Trim().ToUpperInvariant();
+                var folder = _folderPolicy.ResolveFolder(
+                    route.RutaAlmacenamiento,
+                    gabinete,
+                    lockedDocument.Disco,
+                    lockedDocument.Carpeta);
+
+                var fileName = $"DIG{lockedDocument.IdAlmacen.ToString("D8", CultureInfo.InvariantCulture)}.PDF";
+                return Path.Combine(folder.RutaFinal, fileName)
+                    .Replace('\\', '/');
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Delete audit RUT_DOCU physical path could not be resolved requestId={RequestId} idAlmacen={IdAlmacen} gabinete={Gabinete}",
+                    context.RequestId,
+                    context.IdAlmacen,
+                    context.NombreGabinete);
+                return string.Empty;
+            }
+        }
+
+        private static string ResolveDeleteAuditTipologiaDocumental(
+            StorageDeleteSnapshot snapshot,
+            StorageDeleteInventarioLinkRow? inventarioLink)
+        {
+            if (!string.IsNullOrWhiteSpace(inventarioLink?.DescripcionTipoDocumento))
+            {
+                return inventarioLink.DescripcionTipoDocumento.Trim();
+            }
+
+            if (inventarioLink?.IdTipoDocumento.HasValue == true && inventarioLink.IdTipoDocumento.Value > 0)
+            {
+                return inventarioLink.IdTipoDocumento.Value.ToString(CultureInfo.InvariantCulture);
+            }
+
+            return snapshot.TipoDocumento?.Trim() ?? string.Empty;
         }
 
         private bool TryRollback(IDbTransaction? transaction, string requestId)
