@@ -202,7 +202,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                         unidadConservacionId = inventarioLink.IdUnidadConservacion;
                         tipoUnidadConservacion = inventarioLink.IdTipoUnidadConservacion;
 
-                        inventarioRows = await _writeRepository.AnnulInventarioAsync(
+                        inventarioRows = await _writeRepository.DeleteProduccionDocumentalAsync(
                             snapshot.ProduccionRecordId,
                             connection,
                             transaction);
@@ -212,7 +212,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                             transaction.Rollback();
                             return StorageDeleteTransactionResult.Fail(
                                 "DELETE_DB_CONCURRENCY_CONFLICT",
-                                "No se actualizó exactamente una fila de inventario documental");
+                                "No se eliminó exactamente una fila de producción documental");
                         }
 
                         indiceRows = await _writeRepository.DeleteIndiceElectronicoByInventarioAsync(
