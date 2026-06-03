@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -38,6 +39,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             foreach (var dir in Directory.EnumerateDirectories(root))
             {
                 var info = new DirectoryInfo(dir);
+                if (!info.Name.StartsWith("usr_", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (now - info.LastWriteTimeUtc > ttl)
                 {
                     try
@@ -52,7 +58,47 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
                 }
             }
 
+            removed += CleanupExpiredPreparedPdfs(root, ttl, now);
             return Task.FromResult(removed);
+        }
+
+        private int CleanupExpiredPreparedPdfs(string root, TimeSpan ttl, DateTime now)
+        {
+            var preparedRoot = Path.Combine(root, "replacement-prepared");
+            if (!Directory.Exists(preparedRoot))
+            {
+                return 0;
+            }
+
+            var removed = 0;
+            foreach (var requestDir in Directory
+                .EnumerateDirectories(preparedRoot, "*", SearchOption.AllDirectories)
+                .OrderByDescending(x => x.Length)
+                .ToArray())
+            {
+                var info = new DirectoryInfo(requestDir);
+                if (!LooksLikeRequestId(info.Name) || now - info.LastWriteTimeUtc <= ttl)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    Directory.Delete(requestDir, true);
+                    removed++;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "No fue posible limpiar PDF preparado temporal {Dir}", requestDir);
+                }
+            }
+
+            return removed;
+        }
+
+        private static bool LooksLikeRequestId(string value)
+        {
+            return value.Length == 32 && value.All(Uri.IsHexDigit);
         }
     }
 }
