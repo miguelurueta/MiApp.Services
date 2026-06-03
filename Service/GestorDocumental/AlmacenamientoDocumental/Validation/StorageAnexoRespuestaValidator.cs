@@ -63,7 +63,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             }
 
             ValidateRequiredText(errors, nombreGabinete, nameof(nombreGabinete), MaxNombreGabineteLength);
-            ValidateRequiredText(errors, nombreArchivo, nameof(nombreArchivo), MaxNombreArchivoLength);
+            ValidateRequiredText(errors, nombreArchivo, nameof(nombreArchivo));
 
             var effectiveNombreArchivo = nombreArchivo?.Trim();
             if (!string.IsNullOrWhiteSpace(effectiveNombreArchivo)
@@ -127,7 +127,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             ICollection<StorageError> errors,
             string? value,
             string field,
-            int maxLength)
+            int? maxLength = null)
         {
             var effective = value?.Trim();
             if (string.IsNullOrWhiteSpace(effective))
@@ -136,9 +136,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 return;
             }
 
-            if (effective.Length > maxLength)
+            if (maxLength.HasValue && effective.Length > maxLength.Value)
             {
-                AddInvalid(errors, $"{field} supera la longitud maxima de {maxLength}");
+                AddInvalid(errors, $"{field} supera la longitud maxima de {maxLength.Value}");
             }
         }
 

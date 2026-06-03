@@ -18,23 +18,28 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
     {
         private readonly IDocumentStorageOrchestrator _orchestrator;
         private readonly IStorageLargeUploadService? _largeUploadService;
+        private readonly IStorageAnexoRespuestaErrorFactory? _anexoRespuestaErrorFactory;
         private readonly ILogger<AlmacenarDocumentoUseCase> _logger;
 
         public AlmacenarDocumentoUseCase(
             IDocumentStorageOrchestrator orchestrator,
             IStorageLargeUploadService largeUploadService,
-            ILogger<AlmacenarDocumentoUseCase> logger)
+            ILogger<AlmacenarDocumentoUseCase> logger,
+            IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null)
         {
             _orchestrator = orchestrator;
             _largeUploadService = largeUploadService;
+            _anexoRespuestaErrorFactory = anexoRespuestaErrorFactory;
             _logger = logger;
         }
 
         public AlmacenarDocumentoUseCase(
             IDocumentStorageOrchestrator orchestrator,
-            ILogger<AlmacenarDocumentoUseCase> logger)
+            ILogger<AlmacenarDocumentoUseCase> logger,
+            IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null)
         {
             _orchestrator = orchestrator;
+            _anexoRespuestaErrorFactory = anexoRespuestaErrorFactory;
             _logger = logger;
         }
 
@@ -139,6 +144,25 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
             catch (StorageTransactionException ex)
             {
+                var anexoErrorCode = ResolveAnexoRespuestaErrorCode(ex);
+                if (!string.IsNullOrWhiteSpace(anexoErrorCode) && _anexoRespuestaErrorFactory != null)
+                {
+                    LogStorageError(
+                        ex,
+                        requestId,
+                        usuarioId,
+                        request?.NombreGabinete,
+                        StorageErrorCatalog.TransactionFailed,
+                        StorageAnexoRespuestaErrorCatalog.Resolve(anexoErrorCode).MetaStatus,
+                        stopwatch.ElapsedMilliseconds);
+
+                    return _anexoRespuestaErrorFactory.Build<AlmacenarDocumentoResponse>(
+                        anexoErrorCode,
+                        requestId,
+                        "anexoRespuesta",
+                        ex.Message);
+                }
+
                 LogStorageError(
                     ex,
                     requestId,
@@ -257,6 +281,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 Trd = request.Trd,
                 Expediente = request.Expediente,
                 Workflow = request.Workflow,
+                AnexoRespuesta = request.AnexoRespuesta,
                 FullText = request.FullText,
                 NumeroPaginasDeclaradas = request.NumeroPaginasDeclaradas
             };
@@ -326,6 +351,23 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             return status.Equals("Failed", StringComparison.OrdinalIgnoreCase)
                 ? StorageErrorCatalog.CompensationFailed
                 : StorageErrorCatalog.CompensationPersisted;
+        }
+
+        private static string? ResolveAnexoRespuestaErrorCode(Exception exception)
+        {
+            var current = exception;
+            while (current != null)
+            {
+                var code = current.Data["StorageAnexoRespuestaErrorCode"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(code))
+                {
+                    return code;
+                }
+
+                current = current.InnerException;
+            }
+
+            return null;
         }
     }
 }
