@@ -46,7 +46,8 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                 return StorageDeleteRuleResultFactory.Allow();
             }
 
-            if (!string.Equals(context.SourceModule, DeleteSourceModuleCatalog.Workflow, StringComparison.OrdinalIgnoreCase))
+            DeleteSourceModuleCatalog.TryNormalize(context.SourceModule, out var sourceModule);
+            if (!string.Equals(sourceModule, DeleteSourceModuleCatalog.Workflow, StringComparison.OrdinalIgnoreCase))
             {
                 var nombreGabinete = string.IsNullOrWhiteSpace(context.Snapshot.NombreGabinete)
                     ? context.NombreGabinete?.Trim() ?? string.Empty

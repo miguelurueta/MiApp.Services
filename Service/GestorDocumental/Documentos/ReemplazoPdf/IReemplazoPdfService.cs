@@ -34,7 +34,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
         private readonly IStorageFolderLegacyPolicy _folderPolicy;
         private readonly IReemplazoPdfDocumentLocationRepository _locationRepository;
         private readonly IFirmaElectronicaDocumentoService _firmaElectronicaDocumentoService;
-        private readonly ILogDocuarchiRepository _replacementLogRepository;
+        private readonly IReemplazoPdfStorageReplacementExecutor _storageReplacementExecutor;
         private readonly ILogger<ReemplazoPdfService> _logger;
 
         public ReemplazoPdfService(
@@ -45,7 +45,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
             IStorageFolderLegacyPolicy folderPolicy,
             IReemplazoPdfDocumentLocationRepository locationRepository,
             IFirmaElectronicaDocumentoService firmaElectronicaDocumentoService,
-            ILogDocuarchiRepository replacementLogRepository,
+            IReemplazoPdfStorageReplacementExecutor storageReplacementExecutor,
             ILogger<ReemplazoPdfService> logger)
         {
             _largeUploadService = largeUploadService;
@@ -55,7 +55,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
             _folderPolicy = folderPolicy;
             _locationRepository = locationRepository;
             _firmaElectronicaDocumentoService = firmaElectronicaDocumentoService;
-            _replacementLogRepository = replacementLogRepository;
+            _storageReplacementExecutor = storageReplacementExecutor;
             _logger = logger;
         }
 
@@ -118,6 +118,22 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
                 if (request.IdRutaWorkflow.HasValue && request.IdRutaWorkflow.Value < 0)
                 {
                     return Validation("idRutaWorkflow", "IdRutaWorkflow inválido");
+                }
+
+                var moduloRegistro = AuditModuleCatalog.Docuarchi;
+                if (!string.IsNullOrWhiteSpace(request.ModuloRegistro))
+                {
+                    if (!AuditModuleCatalog.TryNormalize(request.ModuloRegistro, out moduloRegistro))
+                    {
+                        _logger.LogWarning(
+                            "Reemplazo PDF ModuloRegistro invalido requestId={RequestId} gabinete={Gabinete} idDocumento={IdDocumento} moduloRegistroOriginal={ModuloRegistroOriginal}",
+                            requestId,
+                            request.NombreGabinete,
+                            request.IdDocumento,
+                            request.ModuloRegistro);
+
+                        return Validation("ModuloRegistro", "ModuloRegistro invalido");
+                    }
                 }
 
                 var nombreGabinete = request.NombreGabinete.Trim();
@@ -204,76 +220,72 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
                     return Validation("storage", "No se encontró archivo final DIG del documento");
                 }
 
-                var originalSize = new FileInfo(targetFile).Length;
-                var newSize = new FileInfo(archivoTemporalPath).Length;
-                var originalHash = await ComputeSha256Async(targetFile);
-                var newHash = await ComputeSha256Async(archivoTemporalPath);
-
-                var backupPath = BuildBackupPath(nombreGabinete, request.IdDocumento, Path.GetFileName(targetFile));
-                Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
-                File.Copy(targetFile, backupPath, overwrite: false);
-
-                File.Copy(archivoTemporalPath, targetFile, overwrite: true);
-
-                var replacedHash = await ComputeSha256Async(targetFile);
-                if (!string.Equals(replacedHash, newHash, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("Hash del archivo reemplazado no coincide con el temporal");
-                }
-
-                var camposJson = JsonSerializer.Serialize(new
-                {
-                    idDocumento = request.IdDocumento,
-                    rutaTemporalId = request.RutaTemporalId.Trim(),
-                    archivoTemporalId = request.ArchivoTemporalId.Trim(),
-                    rutaArchivoOriginal = targetFile.Replace('\\', '/'),
-                    rutaRespaldo = backupPath.Replace('\\', '/'),
-                    hashAnterior = originalHash,
-                    hashNuevo = newHash,
-                    tamanoAnterior = originalSize,
-                    tamanoNuevo = newSize,
-                    motivo = request.Motivo?.Trim()
-                });
-
-                await _replacementLogRepository.InsertAsync(
-                    new LogDocuarchiEntryModel
+                var replacement = await _storageReplacementExecutor.ExecuteAsync(
+                    new ReemplazoPdfStorageReplacementCommand
                     {
-                        IdTran = request.IdDocumento,
-                        DescOp = string.IsNullOrWhiteSpace(request.DescOp)
-                            ? "REEMPLAZO_PDF_STORAGE_ENGINE"
-                            : request.DescOp.Trim(),
-                        UserOper = usuario.Trim(),
-                        DateTrans = DateTime.UtcNow.Date,
-                        RutDocu = targetFile.Replace('\\', '/'),
-                        ModuloRegistro = string.IsNullOrWhiteSpace(request.ModuloRegistro)
-                            ? "DOCUARCHI"
-                            : request.ModuloRegistro.Trim(),
-                        Gabinete = nombreGabinete,
-                        Campos = camposJson,
-                        IpTrans = ipTrans ?? string.Empty,
-                        HoraRegistro = DateTime.UtcNow.ToString("HH:mm:ss"),
-                        Radicado = string.IsNullOrWhiteSpace(request.Radicado)
-                            ? null
-                            : request.Radicado.Trim(),
-                        IdTareaWorkflow = request.IdTareaWorkflow ?? 0,
-                        IdRutaWorkflow = request.IdRutaWorkflow ?? 0,
-                        UserPropietario = usuario.Trim(),
-                        TipologiaDocumental = string.IsNullOrWhiteSpace(request.TipologiaDocumental)
-                            ? location.TipoDocumento
-                            : request.TipologiaDocumental.Trim()
-                    },
-                    defaultDbAlias.Trim());
+                        TargetFile = targetFile,
+                        ReplacementPdfPath = archivoTemporalPath,
+                        NombreGabinete = nombreGabinete,
+                        IdDocumento = request.IdDocumento,
+                        RequestId = requestId,
+                        DefaultDbAlias = defaultDbAlias.Trim(),
+                        OperationName = "REEMPLAZO_DOCUMENTO_PDF",
+                        HashMismatchMessage = "Hash del archivo reemplazado no coincide con el temporal",
+                        BuildLogEntry = result =>
+                        {
+                            var camposJson = JsonSerializer.Serialize(new
+                            {
+                                idDocumento = request.IdDocumento,
+                                rutaTemporalId = request.RutaTemporalId.Trim(),
+                                archivoTemporalId = request.ArchivoTemporalId.Trim(),
+                                rutaArchivoOriginal = result.RutaArchivoFinal,
+                                rutaRespaldo = result.RutaRespaldo,
+                                hashAnterior = result.HashAnteriorSha256,
+                                hashNuevo = result.HashNuevoSha256,
+                                tamanoAnterior = result.TamanoAnteriorBytes,
+                                tamanoNuevo = result.TamanoNuevoBytes,
+                                motivo = request.Motivo?.Trim()
+                            });
+
+                            return new LogDocuarchiEntryModel
+                            {
+                                IdTran = request.IdDocumento,
+                                DescOp = string.IsNullOrWhiteSpace(request.DescOp)
+                                    ? "REEMPLAZO_PDF_STORAGE_ENGINE"
+                                    : request.DescOp.Trim(),
+                                UserOper = usuario.Trim(),
+                                DateTrans = DateTime.UtcNow.Date,
+                                RutDocu = result.RutaArchivoFinal,
+                                ModuloRegistro = moduloRegistro,
+                                Gabinete = nombreGabinete,
+                                Campos = camposJson,
+                                IpTrans = ipTrans ?? string.Empty,
+                                HoraRegistro = DateTime.UtcNow.ToString("HH:mm:ss"),
+                                Radicado = string.IsNullOrWhiteSpace(request.Radicado)
+                                    ? null
+                                    : request.Radicado.Trim(),
+                                IdTareaWorkflow = request.IdTareaWorkflow ?? 0,
+                                IdRutaWorkflow = request.IdRutaWorkflow ?? 0,
+                                UserPropietario = usuario.Trim(),
+                                TipologiaDocumental = string.IsNullOrWhiteSpace(request.TipologiaDocumental)
+                                    ? location.TipoDocumento
+                                    : request.TipologiaDocumental.Trim()
+                            };
+                        }
+                    });
+
+                await CleanupConsumedTemporaryAsync(request.RutaTemporalId, request.ArchivoTemporalId, usuarioId, requestId);
 
                 var response = new ReemplazarDocumentoPdfResponse
                 {
                     IdDocumento = request.IdDocumento,
                     NombreGabinete = nombreGabinete,
-                    RutaArchivoFinal = targetFile.Replace('\\', '/'),
-                    RutaRespaldo = backupPath.Replace('\\', '/'),
-                    TamanoAnteriorBytes = originalSize,
-                    TamanoNuevoBytes = newSize,
-                    HashAnteriorSha256 = originalHash,
-                    HashNuevoSha256 = newHash,
+                    RutaArchivoFinal = replacement.RutaArchivoFinal,
+                    RutaRespaldo = replacement.RutaRespaldo,
+                    TamanoAnteriorBytes = replacement.TamanoAnteriorBytes,
+                    TamanoNuevoBytes = replacement.TamanoNuevoBytes,
+                    HashAnteriorSha256 = replacement.HashAnteriorSha256,
+                    HashNuevoSha256 = replacement.HashNuevoSha256,
                     RequestId = requestId
                 };
 
@@ -303,29 +315,44 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
             }
         }
 
-        private string BuildBackupPath(string nombreGabinete, long idDocumento, string fileName)
+        private string BuildBackupPath(string nombreGabinete, long idDocumento, string fileName, string requestId)
         {
             try
             {
                 var tempRoot = _uploadPathResolver.GetTempRoot();
-                var backupDir = Path.Combine(
+                return ReplacementBackupPathBuilder.Build(
                     tempRoot,
-                    "replacement-versions",
                     nombreGabinete,
-                    idDocumento.ToString(),
-                    DateTime.UtcNow.ToString("yyyyMMddHHmmss"));
-
-                var fullBackupDir = Path.GetFullPath(backupDir);
-                EnsureUnderRoot(fullBackupDir, tempRoot);
-
-                var backupFile = Path.Combine(fullBackupDir, fileName);
-                var fullBackupFile = Path.GetFullPath(backupFile);
-                EnsureUnderRoot(fullBackupFile, tempRoot);
-                return fullBackupFile;
+                    idDocumento,
+                    fileName,
+                    requestId,
+                    DateTime.UtcNow);
             }
             catch (Exception ex)
             {
                 throw new InvalidOperationException($"BuildBackupPath error: {ex.Message}", ex);
+            }
+        }
+
+        private async Task CleanupConsumedTemporaryAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId, string requestId)
+        {
+            try
+            {
+                await _largeUploadService.DeleteCompletedAsync(rutaTemporalId.Trim(), archivoTemporalId.Trim(), usuarioId);
+                _logger.LogInformation(
+                    "Temporal reemplazo PDF eliminado requestId={RequestId} rutaTemporalId={RutaTemporalId} archivoTemporalId={ArchivoTemporalId}",
+                    requestId,
+                    rutaTemporalId,
+                    archivoTemporalId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "No fue posible eliminar temporal consumido de reemplazo PDF requestId={RequestId} rutaTemporalId={RutaTemporalId} archivoTemporalId={ArchivoTemporalId}",
+                    requestId,
+                    rutaTemporalId,
+                    archivoTemporalId);
             }
         }
 

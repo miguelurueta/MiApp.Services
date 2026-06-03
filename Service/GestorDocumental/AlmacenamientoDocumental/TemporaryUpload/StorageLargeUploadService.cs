@@ -220,6 +220,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             await _sessionStore.DeleteAsync(rutaTemporalId);
         }
 
+        public async Task DeleteCompletedAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId)
+        {
+            var metadata = await GetOwnedSessionOrThrow(rutaTemporalId, archivoTemporalId, usuarioId);
+            if (!string.Equals(metadata.Estado, StorageTemporaryUploadState.Completed, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("UPLOAD_NOT_COMPLETED");
+            }
+
+            await _sessionStore.DeleteAsync(rutaTemporalId);
+        }
+
         public async Task EnsureCompletedAsync(string rutaTemporalId, IReadOnlyList<string> archivoTemporalIds, int usuarioId)
         {
             if (archivoTemporalIds == null || archivoTemporalIds.Count == 0)

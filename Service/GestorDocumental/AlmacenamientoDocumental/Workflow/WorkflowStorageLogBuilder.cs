@@ -1,6 +1,7 @@
 using System.IO;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
+using MiApp.Models.Models.GestorDocumental.Common.Audit;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workflow
 {
@@ -59,7 +60,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workf
                 UserOper = context.Usuario,
                 DateTrans = now.Date,
                 RutDocu = rutaDocumento,
-                ModuloRegistro = "WORKFLOW",
+                ModuloRegistro = AuditModuleCatalog.Workflow,
                 Gabinete = context.Command.NombreGabinete,
                 Campos = campos,
                 IpTrans = context.IpTrans ?? string.Empty,

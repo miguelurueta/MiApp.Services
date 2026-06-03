@@ -20,6 +20,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
         Task<StorageUploadStatusResult> GetStatusAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId);
         Task CompleteAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId);
         Task CancelAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId);
+        Task DeleteCompletedAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId);
         Task EnsureCompletedAsync(string rutaTemporalId, IReadOnlyList<string> archivoTemporalIds, int usuarioId);
     }
 }
