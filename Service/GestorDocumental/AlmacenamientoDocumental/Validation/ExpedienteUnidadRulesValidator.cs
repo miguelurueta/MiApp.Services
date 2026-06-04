@@ -34,22 +34,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             var expediente = context.Command.Expediente;
             if (expediente == null)
             {
-                AddError(errors, "EXP_UNI_REQUIRED", "Expediente o unidad de conservacion requerida por configuracion del gabinete");
                 return;
             }
 
             var tieneExpediente = expediente.IdExpediente.HasValue && expediente.IdExpediente.Value > 0;
             var tieneUnidad = expediente.IdUnidadConservacion.HasValue && expediente.IdUnidadConservacion.Value > 0;
-
-            if (!tieneExpediente && !tieneUnidad)
-            {
-                AddError(errors, "EXP_UNI_REQUIRED", "Debe informar expediente o unidad de conservacion");
-            }
-
-            if (tieneExpediente && tieneUnidad)
-            {
-                AddError(errors, "EXP_UNI_AMBIGUO", "No se permite expediente y unidad de conservación simultáneamente");
-            }
 
             if (expediente.IdExpediente.HasValue && expediente.IdExpediente.Value <= 0)
             {
@@ -59,6 +48,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             if (expediente.IdUnidadConservacion.HasValue && expediente.IdUnidadConservacion.Value <= 0)
             {
                 AddError(errors, "EXP_UNI_INVALID", "IdUnidadConservacion invalido");
+            }
+
+            if (expediente.IdTipoUnidadDocumental.HasValue && expediente.IdTipoUnidadDocumental.Value <= 0)
+            {
+                AddError(errors, "EXP_UNI_INVALID", "IdTipoUnidadDocumental invalido");
             }
 
             if (tieneExpediente && (!expediente.IdClaseDocumento.HasValue || expediente.IdClaseDocumento.Value <= 0))

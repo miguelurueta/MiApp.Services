@@ -16,13 +16,17 @@ using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Gab
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.GabineteMetadata;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
+using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Descriptors;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Validation;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workflow;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Transaction
@@ -33,6 +37,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         {
             "ID", "DISC", "PAG", "DBT", "IDEX", "USER", "DATE1", "TIME1"
         };
+        private const int MaxAnexoRespuestaNombreArchivoLength = 120;
 
         private readonly IDbConnectionFactory _dbConnectionFactory;
         private readonly IStorageIdentityAllocator _identityAllocator;
@@ -51,6 +56,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         private readonly IIndiceElectronicoCalculator? _indiceElectronicoCalculator;
         private readonly IIndiceElectronicoBuilder? _indiceElectronicoBuilder;
         private readonly IIndiceElectronicoRepository? _indiceElectronicoRepository;
+        private readonly IRespuestaRadicadoAnexoWriteRepository? _respuestaRadicadoAnexoWriteRepository;
+        private readonly IStorageAnexoRespuestaValidator? _anexoRespuestaValidator;
+        private readonly IStorageAnexoRespuestaErrorFactory? _anexoRespuestaErrorFactory;
+        private readonly IStorageAnexoRespuestaMutationReportBuilder? _anexoRespuestaMutationReportBuilder;
         private readonly ILogger<StorageTransactionCoordinator> _logger;
 
         public StorageTransactionCoordinator(
@@ -71,7 +80,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IExpedienteRepository? expedienteRepository = null,
             IIndiceElectronicoCalculator? indiceElectronicoCalculator = null,
             IIndiceElectronicoBuilder? indiceElectronicoBuilder = null,
-            IIndiceElectronicoRepository? indiceElectronicoRepository = null)
+            IIndiceElectronicoRepository? indiceElectronicoRepository = null,
+            IRespuestaRadicadoAnexoWriteRepository? respuestaRadicadoAnexoWriteRepository = null,
+            IStorageAnexoRespuestaValidator? anexoRespuestaValidator = null,
+            IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null,
+            IStorageAnexoRespuestaMutationReportBuilder? anexoRespuestaMutationReportBuilder = null)
         {
             _dbConnectionFactory = dbConnectionFactory;
             _identityAllocator = identityAllocator;
@@ -91,6 +104,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _indiceElectronicoCalculator = indiceElectronicoCalculator;
             _indiceElectronicoBuilder = indiceElectronicoBuilder;
             _indiceElectronicoRepository = indiceElectronicoRepository;
+            _respuestaRadicadoAnexoWriteRepository = respuestaRadicadoAnexoWriteRepository;
+            _anexoRespuestaValidator = anexoRespuestaValidator;
+            _anexoRespuestaErrorFactory = anexoRespuestaErrorFactory;
+            _anexoRespuestaMutationReportBuilder = anexoRespuestaMutationReportBuilder;
         }
 
         public async Task<StorageTransactionResult> ExecuteAsync(
@@ -125,6 +142,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var workflowLogInserted = false;
             long? idRegistroProduccion = null;
             long? idIndiceElectronico = null;
+            StorageAnexoRespuestaMutationReport? anexoRespuestaMutationReport = null;
             ExpedienteUnidadLegacyResult? expedienteUnidadResult = null;
             var perfContext = BuildPerfContext(context).WithStorageIdentity(
                 reservation.Identity.IdAlmacen,
@@ -222,6 +240,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     "transaction.workflowLog",
                     perfContext,
                     () => TryInsertWorkflowLogAsync(context, reservation, connection, transaction));
+                anexoRespuestaMutationReport = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.anexoRespuesta",
+                    perfContext,
+                    () => TryInsertAnexoRespuestaAsync(context, reservation, connection, transaction));
 
                 StorageStageTimer.Measure(
                     _logger,
@@ -231,11 +254,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 stopwatch.Stop();
 
                 _logger.LogInformation(
-                    "Fin fase transaccional requestId={RequestId} idAlmacen={IdAlmacen} idRegistroProduccion={IdRegistroProduccion} idIndiceElectronico={IdIndiceElectronico} duracionMs={DuracionMs}",
+                    "Fin fase transaccional requestId={RequestId} idAlmacen={IdAlmacen} idRegistroProduccion={IdRegistroProduccion} idIndiceElectronico={IdIndiceElectronico} anexoRelationCreated={AnexoRelationCreated} duracionMs={DuracionMs}",
                     context.RequestId,
                     reservation.Identity.IdAlmacen,
                     idRegistroProduccion,
                     idIndiceElectronico,
+                    anexoRespuestaMutationReport?.AnexoRespuestaCreated ?? false,
                     stopwatch.ElapsedMilliseconds);
 
                 return new StorageTransactionResult
@@ -249,7 +273,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     DuracionMs = stopwatch.ElapsedMilliseconds,
                     DiskUsageUpdated = diskUsageUpdated,
                     WorkflowLogInserted = workflowLogInserted,
-                    ExpedienteUnidadResult = expedienteUnidadResult
+                    ExpedienteUnidadResult = expedienteUnidadResult,
+                    AnexoRespuestaMutationReport = anexoRespuestaMutationReport
                 };
             }
             catch (Exception ex)
@@ -263,6 +288,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                             "transaction.rollback",
                             perfContext,
                             transaction.Rollback);
+                        LogAnexoRespuestaRollback(context, reservation, ex, anexoRespuestaMutationReport, stopwatch.ElapsedMilliseconds);
                     }
                 }
                 catch (Exception rollbackEx)
@@ -304,6 +330,328 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 transaction?.Dispose();
                 connection?.Dispose();
             }
+        }
+
+        private async Task<StorageAnexoRespuestaMutationReport?> TryInsertAnexoRespuestaAsync(
+            StorageContext context,
+            StorageIdentityReservationResult reservation,
+            IDbConnection connection,
+            IDbTransaction transaction)
+        {
+            var anexoRespuesta = context.Command?.AnexoRespuesta;
+            if (anexoRespuesta == null)
+            {
+                return null;
+            }
+
+            var anexoStopwatch = Stopwatch.StartNew();
+            var idAlmacen = reservation.Identity.IdAlmacen;
+            var nombreArchivo = ResolveAnexoRespuestaNombreArchivo(context);
+            var nombreArchivoOriginal = anexoRespuesta.NombreArchivo?.Trim();
+            if (!string.IsNullOrWhiteSpace(nombreArchivoOriginal)
+                && nombreArchivoOriginal.Length > MaxAnexoRespuestaNombreArchivoLength)
+            {
+                _logger.LogWarning(
+                    "anexo respuesta nombreArchivo truncado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} originalLength={OriginalLength} persistedLength={PersistedLength} mutationStep={MutationStep}",
+                    context.RequestId,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    anexoRespuesta.IdRespuestaRadicado,
+                    nombreArchivoOriginal.Length,
+                    nombreArchivo.Length,
+                    "filename_truncated");
+            }
+
+            _logger.LogInformation(
+                "anexo respuesta detectado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} usuarioId={UsuarioId} mutationStep={MutationStep}",
+                context.RequestId,
+                idAlmacen,
+                context.NombreGabinete,
+                anexoRespuesta.IdRespuestaRadicado,
+                nombreArchivo,
+                context.UsuarioId,
+                "detected");
+
+            if (_respuestaRadicadoAnexoWriteRepository == null
+                || _anexoRespuestaValidator == null
+                || _anexoRespuestaErrorFactory == null
+                || _anexoRespuestaMutationReportBuilder == null)
+            {
+                throw BuildAnexoRespuestaException(
+                    StorageAnexoRespuestaErrorCatalog.Unexpected,
+                    "Dependencias de anexo respuesta no configuradas");
+            }
+
+            var validationErrors = _anexoRespuestaValidator.ValidatePayload(
+                anexoRespuesta,
+                idAlmacen,
+                context.NombreGabinete,
+                nombreArchivo);
+            if (validationErrors.Count > 0)
+            {
+                var detail = string.Join(" | ", validationErrors.Select(x => x.Message));
+                _logger.LogWarning(
+                    "anexo respuesta validacion fallo requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} errorCode={ErrorCode} detail={Detail} mutationStep={MutationStep}",
+                    context.RequestId,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    anexoRespuesta.IdRespuestaRadicado,
+                    StorageAnexoRespuestaErrorCatalog.Invalid,
+                    detail,
+                    "payload_validation");
+                throw BuildAnexoRespuestaException(StorageAnexoRespuestaErrorCatalog.Invalid, detail);
+            }
+
+            var sourceColumns = await _respuestaRadicadoAnexoWriteRepository.ValidateSourceOfTruthAsync(connection, transaction);
+            var sourceErrors = _anexoRespuestaValidator.ValidateSourceOfTruth(sourceColumns);
+            if (sourceErrors.Count > 0)
+            {
+                var detail = string.Join(" | ", sourceErrors.Select(x => x.Message));
+                _logger.LogWarning(
+                    "anexo respuesta source-of-truth mismatch requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} errorCode={ErrorCode} detail={Detail} mutationStep={MutationStep}",
+                    context.RequestId,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    anexoRespuesta.IdRespuestaRadicado,
+                    StorageAnexoRespuestaErrorCatalog.Invalid,
+                    detail,
+                    "source_of_truth_validation");
+                throw BuildAnexoRespuestaException(StorageAnexoRespuestaErrorCatalog.Invalid, detail);
+            }
+
+            var parent = await _respuestaRadicadoAnexoWriteRepository.ValidateRespuestaRadicadoAsync(
+                anexoRespuesta.IdRespuestaRadicado,
+                connection,
+                transaction);
+            var parentError = _anexoRespuestaValidator.ValidateParent(parent);
+            if (parentError != null)
+            {
+                _logger.LogWarning(
+                    "anexo respuesta padre invalido requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} errorCode={ErrorCode} mutationStep={MutationStep}",
+                    context.RequestId,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    anexoRespuesta.IdRespuestaRadicado,
+                    parentError.Code,
+                    "parent_validation");
+                throw BuildAnexoRespuestaException(parentError.Code, parentError.Message);
+            }
+
+            _logger.LogInformation(
+                "anexo respuesta validacion OK requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} usuarioId={UsuarioId} mutationStep={MutationStep}",
+                context.RequestId,
+                idAlmacen,
+                context.NombreGabinete,
+                anexoRespuesta.IdRespuestaRadicado,
+                nombreArchivo,
+                context.UsuarioId,
+                "validation_ok");
+
+            var existing = await _respuestaRadicadoAnexoWriteRepository.ExistsAnexoRespuestaAsync(
+                anexoRespuesta.IdRespuestaRadicado,
+                idAlmacen,
+                context.NombreGabinete,
+                connection,
+                transaction);
+            if (existing != null)
+            {
+                var duplicateReport = _anexoRespuestaMutationReportBuilder.Build(
+                    context.RequestId,
+                    anexoRespuesta.IdRespuestaRadicado,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    nombreArchivo,
+                    rowsAffected: 0,
+                    anexoRespuestaCreated: false,
+                    rollbackExecuted: false,
+                    duplicateDetected: true,
+                    mutationStep: "duplicate",
+                    durationMs: anexoStopwatch.ElapsedMilliseconds);
+
+                _logger.LogWarning(
+                    "anexo respuesta duplicado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} duplicateId={DuplicateId} anexoRelationDuplicated={AnexoRelationDuplicated} durationMs={DurationMs} mutationStep={MutationStep}",
+                    duplicateReport.RequestId,
+                    duplicateReport.IdAlmacen,
+                    duplicateReport.NombreGabinete,
+                    duplicateReport.IdRespuestaRadicado,
+                    duplicateReport.NombreArchivo,
+                    existing.IdAnexoRespuesta,
+                    duplicateReport.DuplicateDetected,
+                    duplicateReport.DurationMs,
+                    duplicateReport.MutationStep);
+                throw BuildAnexoRespuestaException(
+                    StorageAnexoRespuestaErrorCatalog.Duplicated,
+                    "Relacion ya existente para respuesta, almacenamiento y gabinete",
+                    duplicateReport);
+            }
+
+            _logger.LogInformation(
+                "anexo respuesta insert iniciado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} usuarioId={UsuarioId} mutationStep={MutationStep}",
+                context.RequestId,
+                idAlmacen,
+                context.NombreGabinete,
+                anexoRespuesta.IdRespuestaRadicado,
+                nombreArchivo,
+                context.UsuarioId,
+                "insert_start");
+
+            try
+            {
+                var idAnexoRespuesta = await _respuestaRadicadoAnexoWriteRepository.InsertAnexoRespuestaAsync(
+                    anexoRespuesta.IdRespuestaRadicado,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    nombreArchivo,
+                    connection,
+                    transaction,
+                    context.Usuario);
+                var report = _anexoRespuestaMutationReportBuilder.Build(
+                    context.RequestId,
+                    anexoRespuesta.IdRespuestaRadicado,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    nombreArchivo,
+                    rowsAffected: idAnexoRespuesta > 0 ? 1 : 0,
+                    anexoRespuestaCreated: idAnexoRespuesta > 0,
+                    rollbackExecuted: false,
+                    duplicateDetected: false,
+                    mutationStep: "insert_completed",
+                    durationMs: anexoStopwatch.ElapsedMilliseconds);
+
+                if (!report.AnexoRespuestaCreated)
+                {
+                    throw BuildAnexoRespuestaException(
+                        StorageAnexoRespuestaErrorCatalog.InsertFailed,
+                        "Insert no retorno id_anexo_respuesta valido",
+                        report);
+                }
+
+                _logger.LogInformation(
+                    "anexo respuesta insert completado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} rowsAffected={RowsAffected} anexoRelationCreated={AnexoRelationCreated} durationMs={DurationMs} mutationStep={MutationStep}",
+                    report.RequestId,
+                    report.IdAlmacen,
+                    report.NombreGabinete,
+                    report.IdRespuestaRadicado,
+                    report.NombreArchivo,
+                    report.RowsAffected,
+                    report.AnexoRespuestaCreated,
+                    report.DurationMs,
+                    report.MutationStep);
+
+                return report;
+            }
+            catch (StorageTransactionException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var errorCode = IsForeignKeyError(ex)
+                    ? StorageAnexoRespuestaErrorCatalog.FkInvalid
+                    : StorageAnexoRespuestaErrorCatalog.InsertFailed;
+
+                _logger.LogError(
+                    ex,
+                    "anexo respuesta insert fallo requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} errorCode={ErrorCode} durationMs={DurationMs} mutationStep={MutationStep}",
+                    context.RequestId,
+                    idAlmacen,
+                    context.NombreGabinete,
+                    anexoRespuesta.IdRespuestaRadicado,
+                    nombreArchivo,
+                    errorCode,
+                    anexoStopwatch.ElapsedMilliseconds,
+                    "insert_failed");
+                throw BuildAnexoRespuestaException(errorCode, ex.Message, innerException: ex);
+            }
+        }
+
+        private static string ResolveAnexoRespuestaNombreArchivo(StorageContext context)
+        {
+            var requestName = context.Command?.AnexoRespuesta?.NombreArchivo;
+            if (!string.IsNullOrWhiteSpace(requestName))
+            {
+                var normalized = requestName.Trim();
+                return normalized.Length <= MaxAnexoRespuestaNombreArchivoLength
+                    ? normalized
+                    : normalized.Substring(0, MaxAnexoRespuestaNombreArchivoLength);
+            }
+
+            throw BuildAnexoRespuestaException(
+                StorageAnexoRespuestaErrorCatalog.Invalid,
+                "AnexoRespuesta.NombreArchivo es requerido y debe venir desde el frontend");
+        }
+
+        private void LogAnexoRespuestaRollback(
+            StorageContext context,
+            StorageIdentityReservationResult reservation,
+            Exception exception,
+            StorageAnexoRespuestaMutationReport? report,
+            long durationMs)
+        {
+            var errorCode = ResolveAnexoRespuestaErrorCode(exception);
+            if (string.IsNullOrWhiteSpace(errorCode))
+            {
+                return;
+            }
+
+            _logger.LogError(
+                exception,
+                "anexo respuesta rollback ejecutado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} errorCode={ErrorCode} rollbackExecuted={RollbackExecuted} anexoRelationCreated={AnexoRelationCreated} anexoRelationDuplicated={AnexoRelationDuplicated} durationMs={DurationMs} mutationStep={MutationStep}",
+                context.RequestId,
+                reservation.Identity.IdAlmacen,
+                context.NombreGabinete,
+                context.Command?.AnexoRespuesta?.IdRespuestaRadicado,
+                report?.NombreArchivo ?? context.Command?.AnexoRespuesta?.NombreArchivo,
+                errorCode,
+                true,
+                report?.AnexoRespuestaCreated ?? false,
+                report?.DuplicateDetected ?? false,
+                durationMs,
+                "rollback");
+        }
+
+        private static StorageTransactionException BuildAnexoRespuestaException(
+            string code,
+            string detail,
+            StorageAnexoRespuestaMutationReport? report = null,
+            Exception? innerException = null)
+        {
+            var message = $"{StorageAnexoRespuestaErrorCatalog.Resolve(code).TechnicalMessage}: {StorageErrorResponseFactory.Sanitize(detail)}";
+            var exception = innerException == null
+                ? new StorageTransactionException(message)
+                : new StorageTransactionException(message, innerException);
+            exception.Data["StorageAnexoRespuestaErrorCode"] = code;
+            if (report != null)
+            {
+                exception.Data["StorageAnexoRespuestaMutationReport"] = report;
+            }
+
+            return exception;
+        }
+
+        private static string? ResolveAnexoRespuestaErrorCode(Exception exception)
+        {
+            var current = exception;
+            while (current != null)
+            {
+                var code = current.Data["StorageAnexoRespuestaErrorCode"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(code))
+                {
+                    return code;
+                }
+
+                current = current.InnerException;
+            }
+
+            return null;
+        }
+
+        private static bool IsForeignKeyError(Exception exception)
+        {
+            var message = exception.ToString();
+            return message.Contains("foreign key", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("constraint", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("1452", StringComparison.OrdinalIgnoreCase);
         }
 
         private async Task InsertGabineteDinamicoAsync(
@@ -457,6 +805,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             AddIfAllowed(values, allowedColumns, "NOMBRESERIE", descriptors?.NombreSerie ?? trd?.NombreSerie);
             AddIfAllowed(values, allowedColumns, "NOMBRESUBSERIE", descriptors?.NombreSubSerie ?? trd?.NombreSubSerie);
             AddIfAllowed(values, allowedColumns, "TIPODOCUMENTO", descriptors?.TipoDocumento ?? trd?.NombreTipoDocumento);
+            AddIfAllowed(values, allowedColumns, "EXPEDIENTE", descriptors?.NombreExpediente ?? expediente?.NombreExpediente);
             AddIfAllowed(values, allowedColumns, "UNIDADCONSERVA", descriptors?.UnidadConserva ?? expediente?.NombreUnidadConservacion);
             AddIfAllowed(values, allowedColumns, "CLASEDOCUMENTO", descriptors?.ClaseDocumento ?? expediente?.ClaseDocumento);
 
@@ -590,6 +939,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
 
             var expediente = context.Command?.Expediente;
+            if (expediente?.IdTipoUnidadDocumental > 0)
+            {
+                return expediente.IdTipoUnidadDocumental;
+            }
+
             if (expediente?.IdExpediente > 0)
             {
                 return 2;

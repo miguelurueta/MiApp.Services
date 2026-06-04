@@ -209,6 +209,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             metadata.CompletedAtUtc = DateTime.UtcNow;
             metadata.UpdatedAtUtc = metadata.CompletedAtUtc.Value;
             await _sessionStore.SaveAsync(metadata);
+            CleanupCompletedChunks(rutaTemporalId);
         }
 
         public async Task CancelAsync(string rutaTemporalId, string archivoTemporalId, int usuarioId)
@@ -286,6 +287,30 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             }
 
             return total;
+        }
+
+        private void CleanupCompletedChunks(string rutaTemporalId)
+        {
+            try
+            {
+                var firstChunkPath = _pathResolver.GetChunkPath(rutaTemporalId, 0);
+                var chunksDir = Path.GetDirectoryName(firstChunkPath);
+                if (!string.IsNullOrWhiteSpace(chunksDir) && Directory.Exists(chunksDir))
+                {
+                    Directory.Delete(chunksDir, true);
+                    _logger.LogInformation(
+                        "chunks temporales limpiados rutaTemporalId={RutaTemporalId} chunksDir={ChunksDir}",
+                        rutaTemporalId,
+                        chunksDir);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "No fue posible limpiar chunks completados rutaTemporalId={RutaTemporalId}",
+                    rutaTemporalId);
+            }
         }
 
         private static string ToHex(byte[] bytes)

@@ -8,6 +8,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Builders;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.ExpedienteXml;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
 
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical
 {
@@ -19,6 +20,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
         private readonly IStorageXmlWriter _storageXmlWriter;
         private readonly IStorageCompensationManager _compensationManager;
         private readonly IExpedienteIndiceXmlService? _expedienteIndiceXmlService;
+        private readonly IStorageLargeUploadService? _largeUploadService;
         private readonly ILogger<StoragePhysicalPhaseExecutor> _logger;
 
         public StoragePhysicalPhaseExecutor(
@@ -28,7 +30,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             IStorageXmlWriter storageXmlWriter,
             IStorageCompensationManager compensationManager,
             ILogger<StoragePhysicalPhaseExecutor> logger,
-            IExpedienteIndiceXmlService? expedienteIndiceXmlService = null)
+            IExpedienteIndiceXmlService? expedienteIndiceXmlService = null,
+            IStorageLargeUploadService? largeUploadService = null)
         {
             _storagePlanBuilder = storagePlanBuilder;
             _storageXmlBuilder = storageXmlBuilder;
@@ -37,6 +40,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             _compensationManager = compensationManager;
             _logger = logger;
             _expedienteIndiceXmlService = expedienteIndiceXmlService;
+            _largeUploadService = largeUploadService;
         }
 
         public async Task<StoragePhysicalStatusModel> ExecuteAsync(StorageContext context, StorageTransactionResult transactionResult)
@@ -95,6 +99,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                                 transactionResult,
                                 filePlan,
                                 compensationPlan));
+                        await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "physical.cleanupTemporaryUpload",
+                            perfContext,
+                            () => CleanupConsumedTemporaryUploadsAsync(context));
 
                         _logger.LogInformation(
                             "fase fisica completada requestId={RequestId} idAlmacen={IdAlmacen}",
@@ -193,6 +202,48 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                     RutaArchivoXml = string.Empty,
                     Estado = "POST_COMMIT_INCONSISTENCY"
                 };
+            }
+        }
+
+        private async Task CleanupConsumedTemporaryUploadsAsync(StorageContext context)
+        {
+            if (_largeUploadService == null
+                || context.Command?.Documentos == null
+                || context.Command.Documentos.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var documento in context.Command.Documentos)
+            {
+                if (string.IsNullOrWhiteSpace(documento.ArchivoTemporalId))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await _largeUploadService.DeleteCompletedAsync(
+                        context.RutaTemporalId,
+                        documento.ArchivoTemporalId,
+                        context.UsuarioId);
+                    _logger.LogInformation(
+                        "upload temporal consumido limpiado requestId={RequestId} rutaTemporalId={RutaTemporalId} archivoTemporalId={ArchivoTemporalId} usuarioId={UsuarioId}",
+                        context.RequestId,
+                        context.RutaTemporalId,
+                        documento.ArchivoTemporalId,
+                        context.UsuarioId);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "No fue posible limpiar upload temporal consumido requestId={RequestId} rutaTemporalId={RutaTemporalId} archivoTemporalId={ArchivoTemporalId} usuarioId={UsuarioId}",
+                        context.RequestId,
+                        context.RutaTemporalId,
+                        documento.ArchivoTemporalId,
+                        context.UsuarioId);
+                }
             }
         }
     }
