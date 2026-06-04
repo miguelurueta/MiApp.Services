@@ -14,6 +14,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
         public const string FkInvalid = "STORAGE_ANEXO_RESPUESTA_FK_INVALID";
         public const string TransactionFailed = "STORAGE_ANEXO_RESPUESTA_TRANSACTION_FAILED";
         public const string Unexpected = "STORAGE_ANEXO_RESPUESTA_UNEXPECTED";
+        public const string DeleteResponseAttachmentNotFound = "DELETE_RESPONSE_ATTACHMENT_NOT_FOUND";
+        public const string DeleteResponseAttachmentInconsistent = "DELETE_RESPONSE_ATTACHMENT_INCONSISTENT";
+        public const string DeleteResponseAttachmentDuplicated = "DELETE_RESPONSE_ATTACHMENT_DUPLICATED";
+        public const string DeleteResponseAttachmentCleanupFailed = "DELETE_RESPONSE_ATTACHMENT_CLEANUP_FAILED";
 
         private static readonly IReadOnlyDictionary<string, StorageAnexoRespuestaErrorDescriptor> Descriptors =
             new[]
@@ -25,7 +29,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
                 D(InsertFailed, "Infrastructure", "Anexo response relation insert failed", "No fue posible registrar el anexo de respuesta", 500, "error", "Revisar logs por requestId y reintentar si la condicion fue transitoria."),
                 D(FkInvalid, "Business", "Anexo response relation failed foreign-key validation", "La respuesta asociada al anexo no es valida", 409, "business", "Validar que el identificador de respuesta corresponda a un registro vigente."),
                 D(TransactionFailed, "Infrastructure", "Anexo response storage transaction failed", "No fue posible completar el almacenamiento del anexo de respuesta", 500, "error", "Revisar rollback y logs transaccionales por requestId."),
-                D(Unexpected, "Error", "Unexpected anexo response storage error", "Ocurrio un error inesperado registrando el anexo de respuesta", 500, "error", "Escalar a soporte tecnico con el requestId.")
+                D(Unexpected, "Error", "Unexpected anexo response storage error", "Ocurrio un error inesperado registrando el anexo de respuesta", 500, "error", "Escalar a soporte tecnico con el requestId."),
+                D(DeleteResponseAttachmentNotFound, "Business", "No response attachment relation exists for deleted document", "No existian anexos de respuesta asociados al documento eliminado", 200, "warning", "Continuar eliminacion; validar trazabilidad si se esperaba una relacion."),
+                D(DeleteResponseAttachmentInconsistent, "Business", "Response attachment relation is inconsistent with deleted document", "La relacion de anexo de respuesta no es consistente con el documento eliminado", 409, "business", "Revisar integridad de ra_anexos_respuesta antes de reintentar."),
+                D(DeleteResponseAttachmentDuplicated, "Business", "Multiple response attachment relations found for deleted document", "Se encontraron multiples relaciones de anexo de respuesta para el documento eliminado", 200, "warning", "Auditar duplicidad; la eliminacion debe limpiar todas las relaciones coincidentes."),
+                D(DeleteResponseAttachmentCleanupFailed, "Infrastructure", "Response attachment cleanup failed during delete transaction", "No fue posible limpiar los anexos de respuesta del documento eliminado", 500, "error", "Revisar rollback y logs transaccionales por requestId.")
             }.ToDictionary(x => x.Code, StringComparer.OrdinalIgnoreCase);
 
         public static IReadOnlyCollection<StorageAnexoRespuestaErrorDescriptor> All => Descriptors.Values.ToArray();
