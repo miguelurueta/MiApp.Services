@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Threading;
@@ -10,12 +11,15 @@ using MiApp.Models.Models.GestorDocumental.EliminarDocumento;
 using MiApp.Repository.Repositorio.DataAccess;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Repository.Repositorio.GestorDocumental.EliminarDocumento;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 
 namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 {
     public sealed class StorageDeleteTransactionCoordinator : IStorageDeleteTransactionCoordinator
     {
+        private const int ResponseAttachmentGabineteMaxLength = 10;
+        private const int ResponseAttachmentArchivoMaxLength = 120;
         private readonly IDbConnectionFactory _dbConnectionFactory;
         private readonly IStorageDeleteWriteRepository _writeRepository;
         private readonly IWorkflowDeleteRelationRepository _workflowRelationRepository;
@@ -57,6 +61,13 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     "Snapshot requerido para fase transaccional DB");
             }
 
+            if (context.Snapshot.IdAlmacen <= 0 || string.IsNullOrWhiteSpace(context.Snapshot.NombreGabinete))
+            {
+                return StorageDeleteTransactionResult.Fail(
+                    "DELETE_DB_INCONSISTENT_STATE",
+                    "Snapshot inválido para fase transaccional DB");
+            }
+
             if (context.IdAlmacen <= 0 || context.UsuarioId <= 0 || string.IsNullOrWhiteSpace(context.DefaultDbAlias))
             {
                 return StorageDeleteTransactionResult.Fail(
@@ -70,6 +81,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
             IDbTransaction? workflowTransaction = null;
             var requestId = context.RequestId;
             var snapshot = context.Snapshot;
+            var cleanupStopwatch = Stopwatch.StartNew();
 
             try
             {
@@ -114,6 +126,130 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                 var paginasLiberadas = lockedDocument.Paginas > 0
                     ? lockedDocument.Paginas
                     : Math.Max(1, snapshot.Paginas);
+
+                IReadOnlyCollection<StorageDeleteAnexoRespuestaRow> responseAttachmentRows;
+                try
+                {
+                    _logger.LogInformation(
+                        "Delete response attachment cleanup lookup started requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete);
+
+                    responseAttachmentRows = await _writeRepository.ResolveAnexosRespuestaByDocumentoAsync(
+                        snapshot.NombreGabinete,
+                        lockedDocument.IdAlmacen,
+                        connection,
+                        transaction)
+                        ?? Array.Empty<StorageDeleteAnexoRespuestaRow>();
+                }
+                catch (Exception ex)
+                {
+                    var rollbackExecuted = TryRollback(transaction, requestId);
+                    _logger.LogError(
+                        ex,
+                        "Delete response attachment cleanup lookup failed requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} rollbackExecuted={RollbackExecuted} durationMs={DurationMs}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        rollbackExecuted,
+                        cleanupStopwatch.ElapsedMilliseconds);
+
+                    return StorageDeleteTransactionResult.Fail(
+                        StorageAnexoRespuestaErrorCatalog.DeleteResponseAttachmentCleanupFailed,
+                        "No fue posible resolver anexos de respuesta del documento",
+                        BuildResponseAttachmentFailureReport(
+                            requestId,
+                            snapshot,
+                            lockedDocument,
+                            paginasLiberadas,
+                            0,
+                            0,
+                            true,
+                            rollbackExecuted));
+                }
+
+                var responseAttachmentRowsFound = responseAttachmentRows.Count;
+                var responseAttachmentRowsDeleted = 0;
+                var responseAttachmentCleanupExecuted = true;
+                var responseAttachmentCleanupFailed = false;
+
+                if (responseAttachmentRowsFound == 0)
+                {
+                    _logger.LogWarning(
+                        "Delete response attachment cleanup found no rows requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} attachmentRowsFound={AttachmentRowsFound} durationMs={DurationMs}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        responseAttachmentRowsFound,
+                        cleanupStopwatch.ElapsedMilliseconds);
+                }
+                else if (responseAttachmentRowsFound > 1)
+                {
+                    _logger.LogWarning(
+                        "Delete response attachment cleanup found duplicate rows requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} attachmentRowsFound={AttachmentRowsFound} durationMs={DurationMs}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        GetFirstResponseAttachmentIdRespuestaRadicado(responseAttachmentRows),
+                        responseAttachmentRowsFound,
+                        cleanupStopwatch.ElapsedMilliseconds);
+                }
+
+                var metadataAnomaly = FindResponseAttachmentMetadataAnomaly(responseAttachmentRows);
+                if (metadataAnomaly != null)
+                {
+                    _logger.LogWarning(
+                        "Delete response attachment cleanup metadata anomaly requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idAnexoRespuesta={IdAnexoRespuesta} idRespuestaRadicado={IdRespuestaRadicado} rowNombreGabinete={RowNombreGabinete} nombreArchivo={NombreArchivo} durationMs={DurationMs}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        metadataAnomaly.IdAnexoRespuesta,
+                        metadataAnomaly.IdRespuestaRadicado,
+                        metadataAnomaly.NombreGabinete,
+                        metadataAnomaly.NombreArchivo,
+                        cleanupStopwatch.ElapsedMilliseconds);
+                }
+
+                var inconsistentAttachment = FindInconsistentResponseAttachment(
+                    responseAttachmentRows,
+                    lockedDocument.IdAlmacen,
+                    snapshot.NombreGabinete);
+
+                if (inconsistentAttachment != null)
+                {
+                    var rollbackExecuted = TryRollback(transaction, requestId);
+                    _logger.LogError(
+                        "Delete response attachment cleanup found inconsistent row requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idAnexoRespuesta={IdAnexoRespuesta} idRespuestaRadicado={IdRespuestaRadicado} rowIdImagenGabinete={RowIdImagenGabinete} rowNombreGabinete={RowNombreGabinete} rollbackExecuted={RollbackExecuted} durationMs={DurationMs}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        inconsistentAttachment.IdAnexoRespuesta,
+                        inconsistentAttachment.IdRespuestaRadicado,
+                        inconsistentAttachment.IdImagenGabinete,
+                        inconsistentAttachment.NombreGabinete,
+                        rollbackExecuted,
+                        cleanupStopwatch.ElapsedMilliseconds);
+
+                    return StorageDeleteTransactionResult.Fail(
+                        StorageAnexoRespuestaErrorCatalog.DeleteResponseAttachmentInconsistent,
+                        "Relación de anexo respuesta inconsistente para el documento eliminado",
+                        BuildResponseAttachmentFailureReport(
+                            requestId,
+                            snapshot,
+                            lockedDocument,
+                            paginasLiberadas,
+                            responseAttachmentRowsFound,
+                            0,
+                            true,
+                            rollbackExecuted));
+                }
 
                 var nuevoNumeroImagenes = lockedDisk.NumeroImagenes - paginasLiberadas;
                 var nuevoNumPagCarp = lockedDisk.NumPagCarp - paginasLiberadas;
@@ -175,6 +311,90 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     return StorageDeleteTransactionResult.Fail(
                         "DELETE_DB_CONCURRENCY_CONFLICT",
                         "No se actualizó exactamente una fila de NUMPAG_CARP");
+                }
+
+                if (responseAttachmentRowsFound > 0)
+                {
+                    try
+                    {
+                        responseAttachmentRowsDeleted = await _writeRepository.DeleteAnexosRespuestaByDocumentoAsync(
+                            snapshot.NombreGabinete,
+                            lockedDocument.IdAlmacen,
+                            connection,
+                            transaction);
+                    }
+                    catch (Exception ex)
+                    {
+                        responseAttachmentCleanupFailed = true;
+                        var rollbackExecuted = TryRollback(transaction, requestId);
+                        _logger.LogError(
+                            ex,
+                            "Delete response attachment cleanup failed requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} attachmentRowsFound={AttachmentRowsFound} rollbackExecuted={RollbackExecuted} durationMs={DurationMs}",
+                            requestId,
+                            context.UsuarioId,
+                            lockedDocument.IdAlmacen,
+                            snapshot.NombreGabinete,
+                            GetFirstResponseAttachmentIdRespuestaRadicado(responseAttachmentRows),
+                            responseAttachmentRowsFound,
+                            rollbackExecuted,
+                            cleanupStopwatch.ElapsedMilliseconds);
+
+                        return StorageDeleteTransactionResult.Fail(
+                            StorageAnexoRespuestaErrorCatalog.DeleteResponseAttachmentCleanupFailed,
+                            "No fue posible eliminar anexos de respuesta del documento",
+                            BuildResponseAttachmentFailureReport(
+                                requestId,
+                                snapshot,
+                                lockedDocument,
+                                paginasLiberadas,
+                                responseAttachmentRowsFound,
+                                responseAttachmentRowsDeleted,
+                                responseAttachmentCleanupFailed,
+                                rollbackExecuted));
+                    }
+
+                    if (responseAttachmentRowsDeleted != responseAttachmentRowsFound)
+                    {
+                        responseAttachmentCleanupFailed = true;
+                        var rollbackExecuted = TryRollback(transaction, requestId);
+                        _logger.LogError(
+                            "Delete response attachment cleanup rows mismatch requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} attachmentRowsFound={AttachmentRowsFound} attachmentRowsDeleted={AttachmentRowsDeleted} rollbackExecuted={RollbackExecuted} durationMs={DurationMs}",
+                            requestId,
+                            context.UsuarioId,
+                            lockedDocument.IdAlmacen,
+                            snapshot.NombreGabinete,
+                            GetFirstResponseAttachmentIdRespuestaRadicado(responseAttachmentRows),
+                            responseAttachmentRowsFound,
+                            responseAttachmentRowsDeleted,
+                            rollbackExecuted,
+                            cleanupStopwatch.ElapsedMilliseconds);
+
+                        return StorageDeleteTransactionResult.Fail(
+                            StorageAnexoRespuestaErrorCatalog.DeleteResponseAttachmentCleanupFailed,
+                            "La limpieza de anexos de respuesta no afectó las filas esperadas",
+                            BuildResponseAttachmentFailureReport(
+                                requestId,
+                                snapshot,
+                                lockedDocument,
+                                paginasLiberadas,
+                                responseAttachmentRowsFound,
+                                responseAttachmentRowsDeleted,
+                                responseAttachmentCleanupFailed,
+                                rollbackExecuted));
+                    }
+
+                    _logger.LogInformation(
+                        "Delete response attachment cleanup completed requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} attachmentRowsFound={AttachmentRowsFound} attachmentRowsDeleted={AttachmentRowsDeleted} attachmentCleanupExecuted={AttachmentCleanupExecuted} attachmentCleanupFailed={AttachmentCleanupFailed} durationMs={DurationMs}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        GetFirstResponseAttachmentIdRespuestaRadicado(responseAttachmentRows),
+                        responseAttachmentRowsFound,
+                        responseAttachmentRowsDeleted,
+                        responseAttachmentCleanupExecuted,
+                        responseAttachmentCleanupFailed,
+                        cleanupStopwatch.ElapsedMilliseconds);
                 }
 
                 var inventarioRows = 0;
@@ -424,10 +644,17 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                 workflowTransaction?.Commit();
 
                 _logger.LogInformation(
-                    "Delete DB transaction committed requestId={RequestId} idAlmacen={IdAlmacen} gabinete={Gabinete}",
+                    "Delete DB transaction committed requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} gabinete={Gabinete} idRespuestaRadicado={IdRespuestaRadicado} attachmentRowsFound={AttachmentRowsFound} attachmentRowsDeleted={AttachmentRowsDeleted} attachmentCleanupExecuted={AttachmentCleanupExecuted} attachmentCleanupFailed={AttachmentCleanupFailed} durationMs={DurationMs}",
                     requestId,
+                    context.UsuarioId,
                     snapshot.IdAlmacen,
-                    snapshot.NombreGabinete);
+                    snapshot.NombreGabinete,
+                    GetFirstResponseAttachmentIdRespuestaRadicado(responseAttachmentRows),
+                    responseAttachmentRowsFound,
+                    responseAttachmentRowsDeleted,
+                    responseAttachmentCleanupExecuted,
+                    responseAttachmentCleanupFailed,
+                    cleanupStopwatch.ElapsedMilliseconds);
 
                 return StorageDeleteTransactionResult.Ok(new StorageDeleteMutationReport
                 {
@@ -439,6 +666,11 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     PaginasLiberadas = paginasLiberadas,
                     ProduccionRecordId = snapshot.ProduccionRecordId,
                     SharedDocumentRecordId = snapshot.SharedDocumentRecordId,
+                    ResponseAttachmentRowsFound = responseAttachmentRowsFound,
+                    ResponseAttachmentRowsDeleted = responseAttachmentRowsDeleted,
+                    ResponseAttachmentCleanupExecuted = responseAttachmentCleanupExecuted,
+                    ResponseAttachmentCleanupFailed = responseAttachmentCleanupFailed,
+                    RollbackExecuted = false,
                     DbCommitSuccess = true,
                     ReadyForPhysicalPhase = true,
                     RowsAffected = new Dictionary<string, int>
@@ -454,6 +686,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                         ["update_expediente_folios"] = expedienteFoliosRows,
                         ["update_unidad_folios"] = unidadFoliosRows,
                         ["update_workflow_replacement"] = workflowReplacementRows,
+                        ["delete_response_attachments"] = responseAttachmentRowsDeleted,
                         ["insert_log"] = logRows
                     },
                     WorkflowReplacementDocumentId = snapshot.WorkflowReplacementUpdate?.ReplacementDocumentId,
@@ -549,6 +782,103 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
             }
 
             return snapshot.TipoDocumento?.Trim() ?? string.Empty;
+        }
+
+        private static StorageDeleteAnexoRespuestaRow? FindInconsistentResponseAttachment(
+            IEnumerable<StorageDeleteAnexoRespuestaRow> rows,
+            long idAlmacen,
+            string nombreGabinete)
+        {
+            foreach (var row in rows)
+            {
+                if (row == null)
+                {
+                    continue;
+                }
+
+                if (row.IdAnexoRespuesta <= 0
+                    || row.IdRespuestaRadicado <= 0
+                    || row.IdImagenGabinete != idAlmacen
+                    || !string.Equals(row.NombreGabinete?.Trim(), nombreGabinete?.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return row;
+                }
+            }
+
+            return null;
+        }
+
+        private static StorageDeleteAnexoRespuestaRow? FindResponseAttachmentMetadataAnomaly(
+            IEnumerable<StorageDeleteAnexoRespuestaRow> rows)
+        {
+            foreach (var row in rows)
+            {
+                if (row == null)
+                {
+                    continue;
+                }
+
+                if ((row.NombreGabinete?.Trim().Length ?? 0) > ResponseAttachmentGabineteMaxLength
+                    || string.IsNullOrWhiteSpace(row.NombreArchivo)
+                    || row.NombreArchivo.Trim().Length > ResponseAttachmentArchivoMaxLength)
+                {
+                    return row;
+                }
+            }
+
+            return null;
+        }
+
+        private static long? GetFirstResponseAttachmentIdRespuestaRadicado(
+            IEnumerable<StorageDeleteAnexoRespuestaRow> rows)
+        {
+            foreach (var row in rows)
+            {
+                if (row?.IdRespuestaRadicado > 0)
+                {
+                    return row.IdRespuestaRadicado;
+                }
+            }
+
+            return null;
+        }
+
+        private static StorageDeleteMutationReport BuildResponseAttachmentFailureReport(
+            string requestId,
+            StorageDeleteSnapshot snapshot,
+            StorageDeleteLockedDocumentRow lockedDocument,
+            int paginasLiberadas,
+            int rowsFound,
+            int rowsDeleted,
+            bool cleanupFailed,
+            bool rollbackExecuted)
+        {
+            return new StorageDeleteMutationReport
+            {
+                RequestId = requestId,
+                IdAlmacen = snapshot.IdAlmacen,
+                NombreGabinete = snapshot.NombreGabinete,
+                Disco = lockedDocument.Disco,
+                Carpeta = lockedDocument.Carpeta,
+                PaginasLiberadas = paginasLiberadas,
+                ProduccionRecordId = snapshot.ProduccionRecordId,
+                SharedDocumentRecordId = snapshot.SharedDocumentRecordId,
+                ResponseAttachmentRowsFound = rowsFound,
+                ResponseAttachmentRowsDeleted = rowsDeleted,
+                ResponseAttachmentCleanupExecuted = true,
+                ResponseAttachmentCleanupFailed = cleanupFailed,
+                RollbackExecuted = rollbackExecuted,
+                DbCommitSuccess = false,
+                ReadyForPhysicalPhase = false,
+                RowsAffected = new Dictionary<string, int>
+                {
+                    ["delete_response_attachments"] = rowsDeleted
+                },
+                WorkflowReplacementDocumentId = snapshot.WorkflowReplacementUpdate?.ReplacementDocumentId,
+                InventarioRecordId = snapshot.HasProduccionRecord && snapshot.ProduccionRecordId > 0
+                    ? snapshot.ProduccionRecordId
+                    : null
+            };
         }
 
         private bool TryRollback(IDbTransaction? transaction, string requestId)
