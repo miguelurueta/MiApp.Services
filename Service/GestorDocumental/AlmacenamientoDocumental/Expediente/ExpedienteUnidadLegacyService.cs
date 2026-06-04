@@ -76,6 +76,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 throw new InvalidOperationException("Tipo de unidad de conservación no determinado");
             }
 
+            int? estadoExpedienteElectronico = null;
+
             if (plan.TieneExpediente)
             {
                 var expediente = await StorageStageTimer.MeasureAsync(
@@ -117,78 +119,72 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                     expediente.IdExpediente,
                     plan.NumeroFolios);
 
-                return new ExpedienteUnidadLegacyResult
-                {
-                    Ejecutado = true,
-                    TieneExpediente = true,
-                    TieneUnidadConservacion = false,
-                    IdTipoUnidadDocumental = 2,
-                    EstadoExpedienteElectronico = expediente.EstadoExpedienteElectronico,
-                    NumeroFolios = plan.NumeroFolios,
-                    UnidadConservaTipo = tipo
-                };
+                estadoExpedienteElectronico = expediente.EstadoExpedienteElectronico;
             }
 
-            var unidad = await StorageStageTimer.MeasureAsync(
-                _logger,
-                "transaction.lockUnidadConservacionLegacy",
-                perfContext,
-                () => _unidadRepository.LockByIdAsync(
-                    plan.IdUnidadConservacion!.Value,
-                    connection,
-                    transaction));
-
-            if (unidad == null)
+            if (plan.TieneUnidadConservacion)
             {
-                throw new InvalidOperationException("Unidad de conservación no existe");
-            }
+                var unidad = await StorageStageTimer.MeasureAsync(
+                    _logger,
+                    "transaction.lockUnidadConservacionLegacy",
+                    perfContext,
+                    () => _unidadRepository.LockByIdAsync(
+                        plan.IdUnidadConservacion!.Value,
+                        connection,
+                        transaction));
 
-            if (tipo == UnidadConservaTipoEnum.Digitalizado)
-            {
-                var nuevoTotal = checked(unidad.NumeroDigitalizadoContenido + plan.NumeroFolios);
-                var rows = await _unidadRepository.UpdateFoliosDigitalizadosAsync(
-                    unidad.IdUnidadConservacion,
-                    unidad.NumeroDigitalizadoContenido,
-                    nuevoTotal,
-                    connection,
-                    transaction);
-
-                if (rows != 1)
+                if (unidad == null)
                 {
-                    throw new InvalidOperationException("No se pudo actualizar folios digitalizados de unidad");
+                    throw new InvalidOperationException("Unidad de conservación no existe");
                 }
-            }
 
-            if (tipo == UnidadConservaTipoEnum.Electronico)
-            {
-                var nuevoTotal = checked(unidad.NumeroElectronicoContenido + plan.NumeroFolios);
-                var rows = await _unidadRepository.UpdateFoliosElectronicosAsync(
-                    unidad.IdUnidadConservacion,
-                    unidad.NumeroElectronicoContenido,
-                    nuevoTotal,
-                    connection,
-                    transaction);
-
-                if (rows != 1)
+                if (tipo == UnidadConservaTipoEnum.Digitalizado)
                 {
-                    throw new InvalidOperationException("No se pudo actualizar folios electrónicos de unidad");
-                }
-            }
+                    var nuevoTotal = checked(unidad.NumeroDigitalizadoContenido + plan.NumeroFolios);
+                    var rows = await _unidadRepository.UpdateFoliosDigitalizadosAsync(
+                        unidad.IdUnidadConservacion,
+                        unidad.NumeroDigitalizadoContenido,
+                        nuevoTotal,
+                        connection,
+                        transaction);
 
-            _logger.LogInformation(
-                "Unidad conservación actualizada requestId={RequestId} idUnidad={IdUnidad} tipo={Tipo} folios={Folios}",
-                context.RequestId,
-                unidad.IdUnidadConservacion,
-                tipo,
-                plan.NumeroFolios);
+                    if (rows != 1)
+                    {
+                        throw new InvalidOperationException("No se pudo actualizar folios digitalizados de unidad");
+                    }
+                }
+
+                if (tipo == UnidadConservaTipoEnum.Electronico)
+                {
+                    var nuevoTotal = checked(unidad.NumeroElectronicoContenido + plan.NumeroFolios);
+                    var rows = await _unidadRepository.UpdateFoliosElectronicosAsync(
+                        unidad.IdUnidadConservacion,
+                        unidad.NumeroElectronicoContenido,
+                        nuevoTotal,
+                        connection,
+                        transaction);
+
+                    if (rows != 1)
+                    {
+                        throw new InvalidOperationException("No se pudo actualizar folios electrónicos de unidad");
+                    }
+                }
+
+                _logger.LogInformation(
+                    "Unidad conservación actualizada requestId={RequestId} idUnidad={IdUnidad} tipo={Tipo} folios={Folios}",
+                    context.RequestId,
+                    unidad.IdUnidadConservacion,
+                    tipo,
+                    plan.NumeroFolios);
+            }
 
             return new ExpedienteUnidadLegacyResult
             {
                 Ejecutado = true,
-                TieneExpediente = false,
-                TieneUnidadConservacion = true,
-                IdTipoUnidadDocumental = 1,
-                EstadoExpedienteElectronico = null,
+                TieneExpediente = plan.TieneExpediente,
+                TieneUnidadConservacion = plan.TieneUnidadConservacion,
+                IdTipoUnidadDocumental = plan.IdTipoUnidadDocumental,
+                EstadoExpedienteElectronico = estadoExpedienteElectronico,
                 NumeroFolios = plan.NumeroFolios,
                 UnidadConservaTipo = tipo
             };

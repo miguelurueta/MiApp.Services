@@ -63,12 +63,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
             int? idTipoUnidadDocumental = context.ExpedienteUnidadResult?.IdTipoUnidadDocumental;
             if (!idTipoUnidadDocumental.HasValue)
             {
-                if (tieneExpediente)
+                if (expediente?.IdTipoUnidadDocumental.HasValue == true && expediente.IdTipoUnidadDocumental.Value > 0)
+                {
+                    idTipoUnidadDocumental = expediente.IdTipoUnidadDocumental;
+                }
+
+                else if (tieneExpediente)
                 {
                     idTipoUnidadDocumental = 2;
                 }
 
-                if (tieneUnidad)
+                else if (tieneUnidad)
                 {
                     idTipoUnidadDocumental = 1;
                 }

@@ -805,6 +805,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             AddIfAllowed(values, allowedColumns, "NOMBRESERIE", descriptors?.NombreSerie ?? trd?.NombreSerie);
             AddIfAllowed(values, allowedColumns, "NOMBRESUBSERIE", descriptors?.NombreSubSerie ?? trd?.NombreSubSerie);
             AddIfAllowed(values, allowedColumns, "TIPODOCUMENTO", descriptors?.TipoDocumento ?? trd?.NombreTipoDocumento);
+            AddIfAllowed(values, allowedColumns, "EXPEDIENTE", descriptors?.NombreExpediente ?? expediente?.NombreExpediente);
             AddIfAllowed(values, allowedColumns, "UNIDADCONSERVA", descriptors?.UnidadConserva ?? expediente?.NombreUnidadConservacion);
             AddIfAllowed(values, allowedColumns, "CLASEDOCUMENTO", descriptors?.ClaseDocumento ?? expediente?.ClaseDocumento);
 
@@ -938,6 +939,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
 
             var expediente = context.Command?.Expediente;
+            if (expediente?.IdTipoUnidadDocumental > 0)
+            {
+                return expediente.IdTipoUnidadDocumental;
+            }
+
             if (expediente?.IdExpediente > 0)
             {
                 return 2;

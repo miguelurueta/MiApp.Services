@@ -31,7 +31,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
             var expediente = context.Command.Expediente;
             if (expediente == null)
             {
-                throw new InvalidOperationException("Expediente o unidad de conservación requerida");
+                return new ExpedienteUnidadLegacyPlan
+                {
+                    TieneExpediente = false,
+                    TieneUnidadConservacion = false,
+                    NumeroFolios = 0,
+                    UnidadConservaTipo = UnidadConservaTipoEnum.Ninguna
+                };
             }
 
             var tieneExpediente = expediente.IdExpediente.HasValue && expediente.IdExpediente.Value > 0;
@@ -39,12 +45,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
 
             if (!tieneExpediente && !tieneUnidad)
             {
-                throw new InvalidOperationException("Debe seleccionar expediente o unidad de conservación");
-            }
-
-            if (tieneExpediente && tieneUnidad)
-            {
-                throw new InvalidOperationException("Ambigüedad: no se permite expediente y unidad simultáneamente");
+                return new ExpedienteUnidadLegacyPlan
+                {
+                    TieneExpediente = false,
+                    TieneUnidadConservacion = false,
+                    NumeroFolios = 0,
+                    UnidadConservaTipo = UnidadConservaTipoEnum.Ninguna
+                };
             }
 
             if (!expediente.IdClaseDocumento.HasValue || expediente.IdClaseDocumento.Value <= 0)
@@ -66,7 +73,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 IdUnidadConservacion = expediente.IdUnidadConservacion,
                 IdClaseDocumento = expediente.IdClaseDocumento,
                 NumeroFolios = physical.NumeroPaginas,
-                IdTipoUnidadDocumental = tieneExpediente ? 2 : 1,
+                IdTipoUnidadDocumental = expediente.IdTipoUnidadDocumental ?? (tieneExpediente ? 2 : 1),
                 UnidadConservaTipo = UnidadConservaTipoEnum.Ninguna
             };
         }
