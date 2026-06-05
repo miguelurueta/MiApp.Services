@@ -14,12 +14,6 @@
     <Compile Remove="Service\Seguridad\Autorizacion\Claims\WorkflowDiagramadorClaimsBuilder.cs" />
     <Compile Remove="Service\Seguridad\Autorizacion\Metadata\GD\GestionDocumentalPermissionMetadataPatch.cs" />
     <Compile Remove="Service\Seguridad\Autorizacion\Test\PermissionQaResult.cs" />
-    <Compile Remove="Service\Radicacion\Tramite\RegistroPlantillaBuilder.cs" />
-    <Compile Remove="Service\Radicacion\Tramite\RegistroGeneralBuilder.cs" />
-    <Compile Remove="Service\Radicacion\Tramite\RegistroEstadoIniciallBuilder.cs" />
-    <Compile Remove="Service\Radicacion\Tramite\RegistroLogRespuestalBuilder.cs" />
-    <Compile Remove="Service\Radicacion\Tramite\RegistroRadicacionPolicyService.cs" />
-    <Compile Remove="Service\Radicacion\Tramite\RegistroSolicitudRespuestaBuilder.cs" />
   </ItemGroup>
 <ItemGroup>
     <PackageReference Include="AutoMapper" Version="16.1.1" />
