@@ -1,16 +1,21 @@
 using System.Threading;
 using System.Threading.Tasks;
 using MiApp.Models.Models.GestorDocumental.EliminarDocumento;
+using MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.Policy;
 
 namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.Rules
 {
     public sealed class DeleteRadicadoInventarioRule : IStorageDeleteRestriction
     {
         private readonly IStorageDeleteRestrictionDataProvider _dataProvider;
+        private readonly IDeleteOverridePolicy _overridePolicy;
 
-        public DeleteRadicadoInventarioRule(IStorageDeleteRestrictionDataProvider dataProvider)
+        public DeleteRadicadoInventarioRule(
+            IStorageDeleteRestrictionDataProvider dataProvider,
+            IDeleteOverridePolicy overridePolicy)
         {
             _dataProvider = dataProvider;
+            _overridePolicy = overridePolicy;
         }
 
         public int Order => 45;
@@ -37,17 +42,6 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                 return StorageDeleteRuleResultFactory.Allow();
             }
 
-            var hasMasterDelete = await _dataProvider.HasMasterDeleteByGabineteAsync(
-                context.UsuarioId,
-                context.Snapshot.NombreGabinete,
-                context.DefaultDbAlias,
-                cancellationToken);
-
-            if (hasMasterDelete)
-            {
-                return StorageDeleteRuleResultFactory.Allow();
-            }
-
             var idInventario = await _dataProvider.GetInventarioIdByDocumentAsync(
                 context.Snapshot.NombreGabinete,
                 context.IdAlmacen,
@@ -65,6 +59,16 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                 cancellationToken);
 
             if (string.IsNullOrWhiteSpace(radicado))
+            {
+                return StorageDeleteRuleResultFactory.Allow();
+            }
+
+            var overrideDecision = await _overridePolicy.CanOverrideAsync(
+                Code,
+                context,
+                cancellationToken);
+
+            if (overrideDecision.Allowed)
             {
                 return StorageDeleteRuleResultFactory.Allow();
             }
