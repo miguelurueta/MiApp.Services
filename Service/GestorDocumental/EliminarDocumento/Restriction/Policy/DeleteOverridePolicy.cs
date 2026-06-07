@@ -174,8 +174,13 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction.
                     return DeleteOverrideDecision.Deny(ruleCode, sourceModule, "nombre_gabinete_required");
                 }
 
+                if (!_dataProvider.TryGetIdUsuarioDa(out var idUsuarioDa))
+                {
+                    return DeleteOverrideDecision.Deny(ruleCode, sourceModule, "id_usuario_da_required");
+                }
+
                 var hasMasterDelete = await _dataProvider.HasMasterDeleteByGabineteAsync(
-                    context.UsuarioId,
+                    idUsuarioDa,
                     nombreGabinete,
                     context.DefaultDbAlias,
                     cancellationToken);
