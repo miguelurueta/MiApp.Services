@@ -282,6 +282,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 Expediente = request.Expediente,
                 Workflow = request.Workflow,
                 AnexoRespuesta = request.AnexoRespuesta,
+                CabinetIndexSeed = request.CabinetIndexSeed,
                 FullText = request.FullText,
                 NumeroPaginasDeclaradas = request.NumeroPaginasDeclaradas
             };
@@ -300,7 +301,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     .Select(d => d.ArchivoTemporalId)
                     .Where(id => !string.IsNullOrWhiteSpace(id))
                     .ToList(),
-                Command = command
+                Command = command,
+                CabinetIndexSeed = command.CabinetIndexSeed
             };
         }
 

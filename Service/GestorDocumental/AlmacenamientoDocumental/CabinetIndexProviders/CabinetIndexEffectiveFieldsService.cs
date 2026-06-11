@@ -1,0 +1,148 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.CabinetIndexProviders;
+
+namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.CabinetIndexProviders
+{
+    public sealed class CabinetIndexEffectiveFieldsService : ICabinetIndexEffectiveFieldsService
+    {
+        private readonly ICabinetIndexFieldOwnershipPolicy _ownershipPolicy;
+
+        public CabinetIndexEffectiveFieldsService(ICabinetIndexFieldOwnershipPolicy ownershipPolicy)
+        {
+            _ownershipPolicy = ownershipPolicy;
+        }
+
+        public CabinetIndexEffectiveFieldsResult Build(
+            StorageContext context,
+            StorageCabinetIndexResolution? resolution,
+            StorageCabinetIndexProviderPolicy? policy)
+        {
+            if (context?.Command == null)
+            {
+                throw CabinetIndexStorageValidation.Exception(CabinetIndexErrorCatalog.EffectiveFieldsInvalid, "StorageContext.Command requerido");
+            }
+
+            var warnings = new List<string>();
+            var conflicts = 0;
+            var effective = new Dictionary<string, CampoIndexacionDto>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var field in context.Command.CamposIndexacion ?? Array.Empty<CampoIndexacionDto>())
+            {
+                var logicalName = NormalizeLogicalName(field.NombreCampo);
+                if (string.IsNullOrWhiteSpace(logicalName))
+                {
+                    continue;
+                }
+
+                effective[logicalName] = new CampoIndexacionDto
+                {
+                    NombreCampo = logicalName,
+                    Valor = field.Valor,
+                    EsObligatorio = field.EsObligatorio
+                };
+            }
+
+            foreach (var providerField in resolution?.Fields ?? Array.Empty<StorageCabinetIndexField>())
+            {
+                var logicalName = NormalizeLogicalName(providerField.LogicalName);
+                if (string.IsNullOrWhiteSpace(logicalName))
+                {
+                    warnings.Add("Campo provider ignorado por nombre logico vacio");
+                    continue;
+                }
+
+                var providerDto = new CampoIndexacionDto
+                {
+                    NombreCampo = logicalName,
+                    Valor = providerField.Value,
+                    EsObligatorio = providerField.IsRequired
+                };
+
+                if (!effective.TryGetValue(logicalName, out var requestField))
+                {
+                    effective[logicalName] = providerDto;
+                    continue;
+                }
+
+                if (string.Equals(requestField.Valor, providerDto.Valor, StringComparison.Ordinal))
+                {
+                    effective[logicalName] = MergeFlags(requestField, providerDto);
+                    continue;
+                }
+
+                conflicts++;
+                var strategy = _ownershipPolicy.Resolve(logicalName, policy);
+                ApplyConflict(logicalName, requestField, providerDto, strategy, effective, warnings);
+            }
+
+            return new CabinetIndexEffectiveFieldsResult
+            {
+                Fields = effective.Values.ToList(),
+                Warnings = warnings,
+                OwnershipConflicts = conflicts
+            };
+        }
+
+        private static string NormalizeLogicalName(string? logicalName)
+        {
+            return logicalName?.Trim() ?? string.Empty;
+        }
+
+        private static CampoIndexacionDto MergeFlags(CampoIndexacionDto requestField, CampoIndexacionDto providerField)
+        {
+            return new CampoIndexacionDto
+            {
+                NombreCampo = requestField.NombreCampo,
+                Valor = requestField.Valor,
+                EsObligatorio = requestField.EsObligatorio || providerField.EsObligatorio
+            };
+        }
+
+        private static void ApplyConflict(
+            string logicalName,
+            CampoIndexacionDto requestField,
+            CampoIndexacionDto providerField,
+            CabinetIndexFieldOwnershipStrategy strategy,
+            IDictionary<string, CampoIndexacionDto> effective,
+            ICollection<string> warnings)
+        {
+            switch (strategy)
+            {
+                case CabinetIndexFieldOwnershipStrategy.FrontendOwned:
+                case CabinetIndexFieldOwnershipStrategy.WarnAndKeepRequest:
+                    warnings.Add($"Ownership conflict en {logicalName}: conserva request");
+                    effective[logicalName] = MergeFlags(requestField, requestField);
+                    break;
+                case CabinetIndexFieldOwnershipStrategy.ProviderOwned:
+                case CabinetIndexFieldOwnershipStrategy.WarnAndKeepProvider:
+                    warnings.Add($"Ownership conflict en {logicalName}: conserva provider");
+                    effective[logicalName] = providerField;
+                    break;
+                case CabinetIndexFieldOwnershipStrategy.ProviderOwnedWhenSourceExists:
+                    if (string.IsNullOrWhiteSpace(providerField.Valor))
+                    {
+                        warnings.Add($"Ownership conflict en {logicalName}: provider sin valor, conserva request");
+                        effective[logicalName] = requestField;
+                    }
+                    else
+                    {
+                        warnings.Add($"Ownership conflict en {logicalName}: conserva provider");
+                        effective[logicalName] = providerField;
+                    }
+                    break;
+                case CabinetIndexFieldOwnershipStrategy.FailOnConflict:
+                    throw CabinetIndexStorageValidation.Exception(
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        $"Conflicto no permitido en campo {logicalName}");
+                default:
+                    warnings.Add($"Ownership conflict en {logicalName}: conserva request por defecto");
+                    effective[logicalName] = requestField;
+                    break;
+            }
+        }
+    }
+}
