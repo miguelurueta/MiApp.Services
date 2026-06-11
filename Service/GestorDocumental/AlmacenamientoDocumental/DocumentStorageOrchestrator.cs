@@ -5,6 +5,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Enums;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compensation;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.CabinetIndexProviders;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
@@ -21,6 +22,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
         private readonly IStorageValidationPipeline _validationPipeline;
         private readonly IStorageDocumentMetadataAnalyzer _metadataAnalyzer;
         private readonly IStoragePathResolver _pathResolver;
+        private readonly ICabinetIndexResolutionPoint _cabinetIndexResolutionPoint;
         private readonly IStorageIdentityReservationCoordinator _identityReservationCoordinator;
         private readonly IStorageTransactionCoordinator _transactionCoordinator;
         private readonly IStoragePhysicalPhaseExecutor _physicalPhaseExecutor;
@@ -35,11 +37,35 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             IStorageTransactionCoordinator transactionCoordinator,
             IStoragePhysicalPhaseExecutor physicalPhaseExecutor,
             IStorageDbCompensationService storageDbCompensationService)
+            : this(
+                logger,
+                validationPipeline,
+                metadataAnalyzer,
+                pathResolver,
+                NoOpCabinetIndexResolutionPoint.Instance,
+                identityReservationCoordinator,
+                transactionCoordinator,
+                physicalPhaseExecutor,
+                storageDbCompensationService)
+        {
+        }
+
+        public DocumentStorageOrchestrator(
+            ILogger<DocumentStorageOrchestrator> logger,
+            IStorageValidationPipeline validationPipeline,
+            IStorageDocumentMetadataAnalyzer metadataAnalyzer,
+            IStoragePathResolver pathResolver,
+            ICabinetIndexResolutionPoint cabinetIndexResolutionPoint,
+            IStorageIdentityReservationCoordinator identityReservationCoordinator,
+            IStorageTransactionCoordinator transactionCoordinator,
+            IStoragePhysicalPhaseExecutor physicalPhaseExecutor,
+            IStorageDbCompensationService storageDbCompensationService)
         {
             _logger = logger;
             _validationPipeline = validationPipeline;
             _metadataAnalyzer = metadataAnalyzer;
             _pathResolver = pathResolver;
+            _cabinetIndexResolutionPoint = cabinetIndexResolutionPoint;
             _identityReservationCoordinator = identityReservationCoordinator;
             _transactionCoordinator = transactionCoordinator;
             _physicalPhaseExecutor = physicalPhaseExecutor;
@@ -74,6 +100,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             context.RequestId,
                             context.NombreGabinete,
                             context.UsuarioId);
+
+                        await StorageStageTimer.MeasureAsync(
+                            _logger,
+                            "orchestrator.cabinetIndexResolution",
+                            perfContext,
+                            () => _cabinetIndexResolutionPoint.ResolveAsync(context));
 
                         var validationResult = await StorageStageTimer.MeasureAsync(
                             _logger,
@@ -401,6 +433,16 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 UsuarioId = context.UsuarioId,
                 IdExpediente = context.Command?.Expediente?.IdExpediente
             };
+        }
+
+        private sealed class NoOpCabinetIndexResolutionPoint : ICabinetIndexResolutionPoint
+        {
+            public static readonly NoOpCabinetIndexResolutionPoint Instance = new();
+
+            public Task ResolveAsync(StorageContext context)
+            {
+                return Task.CompletedTask;
+            }
         }
     }
 }

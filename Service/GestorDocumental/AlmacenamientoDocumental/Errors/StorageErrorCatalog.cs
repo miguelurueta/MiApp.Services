@@ -28,6 +28,16 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
         public const string StorageValidationFailed = "STO-VAL-STORAGE-INVALID";
         public const string InvalidChunk = "STO-TMP-CHUNK-INVALID";
         public const string TemporaryUploadFailed = "STO-TMP-UPLOAD-FAILED";
+        public const string CabinetIndexSeedInvalid = "CABIDX_SEED_INVALID";
+        public const string CabinetIndexSeedProviderRequired = "CABIDX_SEED_PROVIDER_REQUIRED";
+        public const string CabinetIndexSeedVersionUnsupported = "CABIDX_SEED_VERSION_UNSUPPORTED";
+        public const string CabinetIndexSeedPayloadInvalid = "CABIDX_SEED_PAYLOAD_INVALID";
+        public const string CabinetIndexPolicyNotFound = "CABIDX_POLICY_NOT_FOUND";
+        public const string CabinetIndexPolicyAmbiguous = "CABIDX_POLICY_AMBIGUOUS";
+        public const string CabinetIndexProviderNotFound = "CABIDX_PROVIDER_NOT_FOUND";
+        public const string CabinetIndexProviderDuplicated = "CABIDX_PROVIDER_DUPLICATED";
+        public const string CabinetIndexParametersInvalid = "CABIDX_PARAMETERS_INVALID";
+        public const string CabinetIndexEffectiveFieldsInvalid = "CABIDX_EFFECTIVE_FIELDS_INVALID";
 
         private static readonly IReadOnlyDictionary<string, StorageErrorDescriptor> Descriptors =
             new[]
@@ -53,7 +63,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
                 D(UnexpectedError, "Error", "Unexpected", "Unexpected storage error", "Ocurrio un error inesperado durante el almacenamiento del documento", "Excepcion no controlada en controller/use case/orquestador.", "Revisar logs por requestId y reportar el caso si persiste.", 500, "error"),
                 D(StorageValidationFailed, "Validation", "Validation", "Storage validation pipeline failed", "La solicitud no cumple las validaciones requeridas para almacenar", "Un validador del pipeline retorno un codigo no catalogado.", "Corregir los datos indicados y repetir la operacion.", 400, "validation"),
                 D(InvalidChunk, "Validation", "TemporaryUpload", "Temporary upload chunk request is invalid", "El fragmento de archivo enviado no es valido", "Faltan headers requeridos, Content-Length o indices de chunk validos.", "Enviar el chunk con headers y numeracion correcta.", 400, "validation"),
-                D(TemporaryUploadFailed, "Validation", "TemporaryUpload", "Temporary upload operation failed", "No fue posible procesar la carga temporal del archivo", "Fallo init, status, complete o cancel de upload temporal.", "Validar datos de carga temporal y reintentar.", 400, "validation")
+                D(TemporaryUploadFailed, "Validation", "TemporaryUpload", "Temporary upload operation failed", "No fue posible procesar la carga temporal del archivo", "Fallo init, status, complete o cancel de upload temporal.", "Validar datos de carga temporal y reintentar.", 400, "validation"),
+                D(CabinetIndexSeedInvalid, "Validation", "CabinetIndex", "Cabinet index seed is invalid", "Los parametros de indexacion del gabinete no son validos", "CabinetIndexSeed llego inconsistente.", "Validar SourceModule, ProviderKey, Version y Payload.", 400, "validation"),
+                D(CabinetIndexSeedProviderRequired, "Validation", "CabinetIndex", "Cabinet index ProviderKey is required", "Debe indicar el provider de indexacion del gabinete", "CabinetIndexSeed.ProviderKey llego vacio.", "Enviar ProviderKey valido o retirar CabinetIndexSeed.", 400, "validation"),
+                D(CabinetIndexSeedVersionUnsupported, "Validation", "CabinetIndex", "Cabinet index seed version is unsupported", "La version del payload de indexacion no es soportada", "CabinetIndexSeed.Version no usa semver estricto o no esta soportada.", "Enviar Version con formato 1.0.0 y version soportada.", 400, "validation"),
+                D(CabinetIndexSeedPayloadInvalid, "Validation", "CabinetIndex", "Cabinet index payload is invalid", "El payload especializado de indexacion no es valido", "Payload contiene propiedades no permitidas, fisicas o duplicadas con el contrato comun.", "Enviar solo parametros especializados permitidos por el provider.", 400, "validation"),
+                D(CabinetIndexPolicyNotFound, "Validation", "CabinetIndex", "Cabinet index policy was not found", "No se encontro politica de indexacion para el gabinete", "No existe policy compatible con el contexto recibido.", "Configurar policy del provider o retirar CabinetIndexSeed.", 400, "validation"),
+                D(CabinetIndexPolicyAmbiguous, "Validation", "CabinetIndex", "Cabinet index policy is ambiguous", "Existe mas de una politica de indexacion aplicable", "La configuracion permite multiples policies para la misma operacion.", "Corregir configuracion para que solo aplique una policy.", 400, "validation"),
+                D(CabinetIndexProviderNotFound, "Validation", "CabinetIndex", "Cabinet index provider was not found", "No se encontro provider de indexacion para el gabinete", "ProviderKey no tiene implementacion registrada en DI.", "Registrar provider o usar un ProviderKey soportado.", 400, "validation"),
+                D(CabinetIndexProviderDuplicated, "Validation", "CabinetIndex", "Cabinet index provider is duplicated", "Existe mas de un provider de indexacion aplicable", "Hay providers duplicados registrados para el mismo ProviderKey.", "Corregir DI/configuracion de providers.", 400, "validation"),
+                D(CabinetIndexParametersInvalid, "Validation", "CabinetIndex", "Cabinet index parameters are invalid", "Los parametros de indexacion no son validos", "El contexto de ejecucion del provider esta incompleto.", "Validar contrato comun y payload especializado.", 400, "validation"),
+                D(CabinetIndexEffectiveFieldsInvalid, "Validation", "CabinetIndex", "Cabinet index effective fields are invalid", "Los campos finales de indexacion no son validos", "La resolucion o merge de campos efectivos fallo.", "Revisar provider, ownership policy y campos enviados.", 400, "validation")
             }.ToDictionary(x => x.Code, StringComparer.OrdinalIgnoreCase);
 
         public static IReadOnlyCollection<StorageErrorDescriptor> All => Descriptors.Values.ToArray();
