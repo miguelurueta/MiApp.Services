@@ -68,7 +68,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
 
             var tipologia = ResolveTipologia(context);
             var nombreDocumento = Required(naming.NombreArchivoPrincipal, "NombreDocumento");
-            var formato = context.PhysicalMetadata?.Formato ?? context.Command.Documentos.FirstOrDefault()?.Extension?.Trim() ?? string.Empty;
+            var formato = context.PhysicalMetadata?.Formato ?? context.Command.StorageDocumentos.FirstOrDefault()?.Extension?.Trim() ?? string.Empty;
             var rutaDocumento = NormalizePathForDb(Path.Combine(Required(physicalPath.RutaFinal, "RutaFinal"), nombreDocumento));
             var fechaUtc = DateTime.UtcNow;
             var hash = ComputeSha256(
@@ -111,13 +111,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 return tipologia.Trim();
             }
 
-            tipologia = context.Command?.Trd?.NombreTipoDocumento;
+            tipologia = context.Command?.StorageTrd?.NombreTipoDocumento;
             if (!string.IsNullOrWhiteSpace(tipologia))
             {
                 return tipologia.Trim();
             }
 
-            var idTipoDocumento = context.Command?.Trd?.IdTipoDocumento;
+            var idTipoDocumento = context.Command?.StorageTrd?.IdTipoDocumento;
             if (idTipoDocumento.HasValue && idTipoDocumento.Value > 0)
             {
                 return idTipoDocumento.Value.ToString();

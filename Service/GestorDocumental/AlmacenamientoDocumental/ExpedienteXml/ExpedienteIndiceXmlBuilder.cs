@@ -54,7 +54,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 throw new InvalidOperationException("Command requerido para XML índice");
             }
 
-            var expediente = context.Command.Expediente
+            var expediente = context.Command.StorageExpediente
                 ?? throw new InvalidOperationException("Expediente requerido para XML índice");
 
             var physical = context.PhysicalMetadata
@@ -155,13 +155,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 return tipologia.Trim();
             }
 
-            tipologia = context.Command?.Trd?.NombreTipoDocumento;
+            tipologia = context.Command?.StorageTrd?.NombreTipoDocumento;
             if (!string.IsNullOrWhiteSpace(tipologia))
             {
                 return tipologia.Trim();
             }
 
-            var idTipoDocumento = context.Command?.Trd?.IdTipoDocumento;
+            var idTipoDocumento = context.Command?.StorageTrd?.IdTipoDocumento;
             if (idTipoDocumento.HasValue && idTipoDocumento.Value > 0)
             {
                 return idTipoDocumento.Value.ToString();

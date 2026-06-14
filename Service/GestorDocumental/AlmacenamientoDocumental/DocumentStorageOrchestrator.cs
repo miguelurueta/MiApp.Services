@@ -137,7 +137,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             throw new StorageValidationException(validationResult.Errors);
                         }
 
-                        if (context.Command == null || context.Command.Documentos == null || context.Command.Documentos.Count == 0)
+                        if (context.Command == null || context.Command.StorageDocumentos == null || context.Command.StorageDocumentos.Count == 0)
                         {
                             throw new StorageValidationException(
                             [
@@ -149,7 +149,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             ]);
                         }
 
-                        var archivosOrigen = context.Command.Documentos
+                        var archivosOrigen = context.Command.StorageDocumentos
                             .Select(d => _pathResolver.GetTemporaryFilePath(context.RutaTemporalId, d.ArchivoTemporalId))
                             .ToList();
 
@@ -412,7 +412,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
 
         private static SemaphoreSlim? ResolveExpedienteLock(StorageContext context)
         {
-            var idExpediente = context.Command?.Expediente?.IdExpediente;
+            var idExpediente = context.Command?.StorageExpediente?.IdExpediente;
             return idExpediente is > 0
                 ? ExpedienteLocks.GetOrAdd(idExpediente.Value, _ => new SemaphoreSlim(1, 1))
                 : null;
@@ -447,7 +447,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 RequestId = context.RequestId,
                 NombreGabinete = context.NombreGabinete,
                 UsuarioId = context.UsuarioId,
-                IdExpediente = context.Command?.Expediente?.IdExpediente
+                IdExpediente = context.Command?.StorageExpediente?.IdExpediente
             };
         }
 

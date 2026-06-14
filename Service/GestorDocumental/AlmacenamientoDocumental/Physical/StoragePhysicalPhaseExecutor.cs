@@ -68,7 +68,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                 NombreGabinete = context.NombreGabinete,
                 UsuarioId = context.UsuarioId,
                 IdAlmacen = identity.IdAlmacen,
-                IdExpediente = context.Command?.Expediente?.IdExpediente,
+                IdExpediente = context.Command?.StorageExpediente?.IdExpediente,
                 Disco = identity.Disco.ToString(),
                 Carpeta = identity.Carpeta.ToString()
             };
@@ -223,13 +223,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
         private async Task CleanupConsumedTemporaryUploadsAsync(StorageContext context)
         {
             if (_largeUploadService == null
-                || context.Command?.Documentos == null
-                || context.Command.Documentos.Count == 0)
+                || context.Command?.StorageDocumentos == null
+                || context.Command.StorageDocumentos.Count == 0)
             {
                 return;
             }
 
-            foreach (var documento in context.Command.Documentos)
+            foreach (var documento in context.Command.StorageDocumentos)
             {
                 if (string.IsNullOrWhiteSpace(documento.ArchivoTemporalId))
                 {

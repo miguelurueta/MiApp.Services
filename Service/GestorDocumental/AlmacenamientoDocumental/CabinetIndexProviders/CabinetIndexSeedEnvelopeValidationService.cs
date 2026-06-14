@@ -63,7 +63,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 throw CabinetIndexStorageValidation.Exception(CabinetIndexErrorCatalog.SeedInvalid, "StorageContext requerido");
             }
 
-            var seed = context.CabinetIndexSeed ?? context.Command?.CabinetIndexSeed;
+            var seed = context.StorageCabinetIndexSeed ?? context.Command?.StorageCabinetIndexSeed;
             if (seed == null)
             {
                 return;

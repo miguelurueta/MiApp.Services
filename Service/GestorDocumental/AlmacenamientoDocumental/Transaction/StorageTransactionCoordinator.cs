@@ -15,6 +15,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.DiskQuota;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Gabinete;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Input;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Options;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Preindex;
@@ -353,7 +354,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IDbConnection connection,
             IDbTransaction transaction)
         {
-            var anexoRespuesta = context.Command?.AnexoRespuesta;
+            var anexoRespuesta = context.Command?.StorageAnexoRespuesta;
             if (anexoRespuesta == null)
             {
                 return null;
@@ -582,7 +583,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
         private static string ResolveAnexoRespuestaNombreArchivo(StorageContext context)
         {
-            var requestName = context.Command?.AnexoRespuesta?.NombreArchivo;
+            var requestName = context.Command?.StorageAnexoRespuesta?.NombreArchivo;
             if (!string.IsNullOrWhiteSpace(requestName))
             {
                 var normalized = requestName.Trim();
@@ -615,8 +616,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 context.RequestId,
                 reservation.Identity.IdAlmacen,
                 context.NombreGabinete,
-                context.Command?.AnexoRespuesta?.IdRespuestaRadicado,
-                report?.NombreArchivo ?? context.Command?.AnexoRespuesta?.NombreArchivo,
+                context.Command?.StorageAnexoRespuesta?.IdRespuestaRadicado,
+                report?.NombreArchivo ?? context.Command?.StorageAnexoRespuesta?.NombreArchivo,
                 errorCode,
                 true,
                 report?.AnexoRespuestaCreated ?? false,
@@ -721,7 +722,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return context.ExtensionClassification.EstadoNormal;
             }
 
-            var extension = context.Command?.Documentos?.FirstOrDefault()?.Extension;
+            var extension = context.Command?.StorageDocumentos?.FirstOrDefault()?.Extension;
             if (!string.IsNullOrWhiteSpace(extension) && _extensionResolver != null)
             {
                 var classification = await _extensionResolver.ResolveByExtensionAsync(extension, context.DefaultDbAlias);
@@ -729,7 +730,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return classification.EstadoNormal;
             }
 
-            if (context.Command?.Trd?.IdTipoDocumento is int legacyTrdTipo && legacyTrdTipo > 0)
+            if (context.Command?.StorageTrd?.IdTipoDocumento is int legacyTrdTipo && legacyTrdTipo > 0)
             {
                 _logger.LogWarning(
                     "DBT fallback a TRD requestId={RequestId} idTipoDocumento={IdTipoDocumento} motivo=ExtensionClassificationNoDisponible",
@@ -753,9 +754,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
         private static Dictionary<string, object?> BuildCamposDinamicosGabinete(StorageContext context)
         {
-            var source = context.EffectiveCamposIndexacion.Count > 0
-                ? context.EffectiveCamposIndexacion
-                : context.Command?.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>();
+            var source = context.StorageEffectiveCamposIndexacion.Count > 0
+                ? context.StorageEffectiveCamposIndexacion
+                : context.Command?.StorageCamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>();
 
             var map = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             foreach (var campo in source)
@@ -918,7 +919,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
             if (string.IsNullOrWhiteSpace(tipoFromGabinete))
             {
-                var idTipoDocumento = context.Command?.Trd?.IdTipoDocumento;
+                var idTipoDocumento = context.Command?.StorageTrd?.IdTipoDocumento;
                 if (!idTipoDocumento.HasValue || idTipoDocumento.Value <= 0)
                 {
                     return;
@@ -953,7 +954,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return context.ExpedienteUnidadResult.IdTipoUnidadDocumental;
             }
 
-            var expediente = context.Command?.Expediente;
+            var expediente = context.Command?.StorageExpediente;
             if (expediente?.IdTipoUnidadDocumental > 0)
             {
                 return expediente.IdTipoUnidadDocumental;
@@ -997,7 +998,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return null;
             }
 
-            var idExpediente = context.Command?.Expediente?.IdExpediente;
+            var idExpediente = context.Command?.StorageExpediente?.IdExpediente;
             if (!idExpediente.HasValue || idExpediente.Value <= 0)
             {
                 _logger.LogInformation("indice electronico omitido requestId={RequestId} motivo=IdExpedienteInvalido", context.RequestId);
@@ -1052,7 +1053,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var extension = context.PhysicalMetadata?.Formato;
             if (string.IsNullOrWhiteSpace(extension))
             {
-                extension = context.Command?.Documentos?.FirstOrDefault()?.Extension;
+                extension = context.Command?.StorageDocumentos?.FirstOrDefault()?.Extension;
             }
 
             if (string.IsNullOrWhiteSpace(extension))
@@ -1063,7 +1064,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var naming = _namingService.Generate(
                 reservation.Identity.IdAlmacen,
                 extension,
-                context.Command?.Inventario?.SegundoNombreDocumento);
+                context.Command?.StorageInventario?.SegundoNombreDocumento);
 
             var physicalPath = await _storagePhysicalPathService.ResolveAsync(context, reservation.Identity);
 
@@ -1103,7 +1104,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IDbConnection connection,
             IDbTransaction transaction)
         {
-            var workflow = context.Command?.Workflow;
+            var workflow = context.Command?.StorageWorkflow;
             if (workflow == null)
             {
                 _logger.LogInformation("workflow log omitido/no aplica requestId={RequestId}", context.RequestId);
@@ -1144,7 +1145,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var extension = context.PhysicalMetadata?.Formato;
             if (string.IsNullOrWhiteSpace(extension))
             {
-                extension = context.Command?.Documentos?.FirstOrDefault()?.Extension;
+                extension = context.Command?.StorageDocumentos?.FirstOrDefault()?.Extension;
             }
 
             if (string.IsNullOrWhiteSpace(extension))
@@ -1155,7 +1156,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var naming = _namingService.Generate(
                 reservation.Identity.IdAlmacen,
                 extension,
-                context.Command?.Inventario?.SegundoNombreDocumento);
+                context.Command?.StorageInventario?.SegundoNombreDocumento);
 
             var physicalPath = await _storagePhysicalPathService.ResolveAsync(context, reservation.Identity);
 
@@ -1197,7 +1198,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var extension = context.PhysicalMetadata?.Formato;
             if (string.IsNullOrWhiteSpace(extension))
             {
-                extension = context.Command?.Documentos?.FirstOrDefault()?.Extension;
+                extension = context.Command?.StorageDocumentos?.FirstOrDefault()?.Extension;
             }
 
             if (string.IsNullOrWhiteSpace(extension))
@@ -1208,7 +1209,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             var naming = _namingService.Generate(
                 reservation.Identity.IdAlmacen,
                 extension,
-                context.Command?.Inventario?.SegundoNombreDocumento);
+                context.Command?.StorageInventario?.SegundoNombreDocumento);
 
             var buildResult = _inventarioBuilder.Build(context, reservation.Identity, naming);
             if (!buildResult.ShouldInsert || buildResult.Model == null)
@@ -1292,7 +1293,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 RequestId = context.RequestId,
                 NombreGabinete = context.NombreGabinete,
                 UsuarioId = context.UsuarioId,
-                IdExpediente = context.Command?.Expediente?.IdExpediente
+                IdExpediente = context.Command?.StorageExpediente?.IdExpediente
             };
         }
     }

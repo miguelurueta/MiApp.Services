@@ -60,7 +60,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 RequestId = context.RequestId,
                 NombreGabinete = context.NombreGabinete,
                 UsuarioId = context.UsuarioId,
-                IdExpediente = context.Command?.Expediente?.IdExpediente
+                IdExpediente = context.Command?.StorageExpediente?.IdExpediente
             };
 
             try

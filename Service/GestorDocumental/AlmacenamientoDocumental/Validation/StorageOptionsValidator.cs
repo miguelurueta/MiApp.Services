@@ -55,7 +55,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                     return;
                 }
 
-                var inventario = context.Command.Inventario;
+                var inventario = context.Command.StorageInventario;
                 if (inventario == null)
                 {
                     AddError(errors, "INV_REQUIRED", "Inventario requerido por configuracion del gabinete");

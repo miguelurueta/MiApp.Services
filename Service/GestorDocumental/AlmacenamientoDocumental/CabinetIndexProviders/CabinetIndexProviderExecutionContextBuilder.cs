@@ -31,7 +31,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
             var command = context.Command
                 ?? throw CabinetIndexStorageValidation.Exception(CabinetIndexErrorCatalog.ParametersInvalid, "StorageContext.Command requerido");
-            var seed = context.CabinetIndexSeed ?? command.CabinetIndexSeed;
+            var seed = context.StorageCabinetIndexSeed ?? command.StorageCabinetIndexSeed;
 
             return new CabinetIndexProviderExecutionContext
             {

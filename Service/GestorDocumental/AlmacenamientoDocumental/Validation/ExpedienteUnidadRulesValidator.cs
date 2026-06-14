@@ -47,7 +47,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 return;
             }
 
-            var expediente = context.Command.Expediente;
+            var expediente = context.Command.StorageExpediente;
             if (expediente == null)
             {
                 return;

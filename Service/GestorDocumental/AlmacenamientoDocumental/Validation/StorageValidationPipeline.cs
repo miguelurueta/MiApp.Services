@@ -47,7 +47,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 RequestId = context?.RequestId,
                 NombreGabinete = context?.NombreGabinete,
                 UsuarioId = context?.UsuarioId,
-                IdExpediente = context?.Command?.Expediente?.IdExpediente
+                IdExpediente = context?.Command?.StorageExpediente?.IdExpediente
             };
 
             _logger.LogInformation(
@@ -57,7 +57,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 context?.DefaultDbAlias,
                 context?.NombreGabinete,
                 context?.Command?.TipoAlmacenamiento,
-                context?.Command?.Documentos?.Count ?? 0);
+                context?.Command?.StorageDocumentos?.Count ?? 0);
 
             if (context == null)
             {
@@ -88,7 +88,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 context.NombreGabinete,
                 context.UsuarioId,
                 null,
-                context.Command?.Expediente?.IdExpediente,
+                context.Command?.StorageExpediente?.IdExpediente,
                 null,
                 null);
 

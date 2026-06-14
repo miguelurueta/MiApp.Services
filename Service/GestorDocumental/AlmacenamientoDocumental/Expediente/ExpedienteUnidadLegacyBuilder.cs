@@ -43,7 +43,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 throw new InvalidOperationException("Command requerido");
             }
 
-            var expediente = context.Command.Expediente;
+            var expediente = context.Command.StorageExpediente;
             if (expediente == null)
             {
                 return new ExpedienteUnidadLegacyPlan
