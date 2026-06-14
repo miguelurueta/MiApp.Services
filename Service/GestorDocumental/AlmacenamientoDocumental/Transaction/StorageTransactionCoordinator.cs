@@ -800,8 +800,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return;
             }
 
-            var trd = command.Trd;
-            var expediente = command.Expediente;
+            var trd = command.StorageTrd;
+            var expediente = command.StorageExpediente;
             var descriptors = context.ResolvedDescriptors;
             var allowedColumns = await GetAllowedGabineteColumnsAsync(context.NombreGabinete, context.DefaultDbAlias);
 
@@ -811,7 +811,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             AddIfAllowed(values, allowedColumns, "ID_SERIE", trd?.IdSerie);
             AddIfAllowed(values, allowedColumns, "ID_SUB_SERIE", trd?.IdSubSerie);
             AddIfAllowed(values, allowedColumns, "ID_TIPODOCUMENTO", trd?.IdTipoDocumento);
-            AddIfAllowed(values, allowedColumns, "ID_USUARIO_GESTION", command.Inventario?.IdUsuarioGestion);
+            AddIfAllowed(values, allowedColumns, "ID_USUARIO_GESTION", command.StorageInventario?.IdUsuarioGestion);
             AddIfAllowed(values, allowedColumns, "ID_EXPEDIENTE", expediente?.IdExpediente);
             AddIfAllowed(values, allowedColumns, "ID_TIPO_EXPEDIENTE", expediente?.IdTipoExpediente);
             AddIfAllowed(values, allowedColumns, "ID_UNIDAD_CONSERVACION", expediente?.IdUnidadConservacion);
@@ -1277,7 +1277,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 return command.NumeroPaginasDeclaradas;
             }
 
-            var paginas = command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            var paginas = command.StorageDocumentos?.Sum(d => d.NumeroPaginas) ?? 0;
             if (paginas <= 0)
             {
                 throw new StorageTransactionException("No se puede actualizar disco_detalle sin numero de paginas valido");
