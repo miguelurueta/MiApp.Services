@@ -8,6 +8,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.DiskQuota;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Gabinete;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Input;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Options;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Preindex;
@@ -149,7 +150,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
 
             var source = context.EffectiveCamposIndexacion.Count > 0
                 ? context.EffectiveCamposIndexacion
-                : context.Command?.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>();
+                : context.Command?.CamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>();
 
             return string.Join(
                 Environment.NewLine,
@@ -187,7 +188,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
 
             var source = context.EffectiveCamposIndexacion.Count > 0
                 ? context.EffectiveCamposIndexacion
-                : context.Command?.CamposIndexacion ?? Array.Empty<MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental.CampoIndexacionDto>();
+                : context.Command?.CamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>();
 
             foreach (var campo in source)
             {

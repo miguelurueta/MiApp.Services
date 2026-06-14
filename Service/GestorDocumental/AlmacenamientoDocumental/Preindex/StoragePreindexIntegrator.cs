@@ -5,7 +5,6 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Compensation;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Core;
@@ -13,6 +12,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.DiskQuota;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Gabinete;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Input;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Options;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Preindex;
@@ -26,7 +26,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
         public void Integrate(StorageContext context, StoragePreindexResult preindex)
         {
             var command = context.Command ?? throw new InvalidOperationException("PREINDEX_CONTEXT_INVALID");
-            var campos = command.CamposIndexacion?.ToList() ?? new List<CampoIndexacionDto>();
+            var campos = command.CamposIndexacion?.ToList() ?? new List<StorageIndexFieldInputModel>();
 
             if (campos.Count == 0)
             {
@@ -38,14 +38,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
                 throw new InvalidOperationException("PREINDEX_FIELDS_MISMATCH");
             }
 
-            var merged = new List<CampoIndexacionDto>(campos.Count);
+            var merged = new List<StorageIndexFieldInputModel>(campos.Count);
             for (var i = 0; i < campos.Count; i++)
             {
                 var current = campos[i];
                 var existingValue = current.Valor?.Trim();
                 var preindexValue = preindex.Values[i]?.Trim();
 
-                merged.Add(new CampoIndexacionDto
+                merged.Add(new StorageIndexFieldInputModel
                 {
                     NombreCampo = current.NombreCampo,
                     EsObligatorio = current.EsObligatorio,

@@ -5,7 +5,6 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Compensation;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Core;
@@ -13,6 +12,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.DiskQuota;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Gabinete;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Input;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Options;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Preindex;
@@ -44,9 +44,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
             var warnings = new List<string>();
             var conflicts = 0;
-            var effective = new Dictionary<string, CampoIndexacionDto>(StringComparer.OrdinalIgnoreCase);
+            var effective = new Dictionary<string, StorageIndexFieldInputModel>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var field in context.Command.CamposIndexacion ?? Array.Empty<CampoIndexacionDto>())
+            foreach (var field in context.Command.CamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>())
             {
                 var logicalName = NormalizeLogicalName(field.NombreCampo);
                 if (string.IsNullOrWhiteSpace(logicalName))
@@ -54,7 +54,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                     continue;
                 }
 
-                effective[logicalName] = new CampoIndexacionDto
+                effective[logicalName] = new StorageIndexFieldInputModel
                 {
                     NombreCampo = logicalName,
                     Valor = field.Valor,
@@ -71,7 +71,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                     continue;
                 }
 
-                var providerDto = new CampoIndexacionDto
+                var providerDto = new StorageIndexFieldInputModel
                 {
                     NombreCampo = logicalName,
                     Valor = providerField.Value,
@@ -108,9 +108,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             return logicalName?.Trim() ?? string.Empty;
         }
 
-        private static CampoIndexacionDto MergeFlags(CampoIndexacionDto requestField, CampoIndexacionDto providerField)
+        private static StorageIndexFieldInputModel MergeFlags(StorageIndexFieldInputModel requestField, StorageIndexFieldInputModel providerField)
         {
-            return new CampoIndexacionDto
+            return new StorageIndexFieldInputModel
             {
                 NombreCampo = requestField.NombreCampo,
                 Valor = requestField.Valor,
@@ -120,10 +120,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
         private static void ApplyConflict(
             string logicalName,
-            CampoIndexacionDto requestField,
-            CampoIndexacionDto providerField,
+            StorageIndexFieldInputModel requestField,
+            StorageIndexFieldInputModel providerField,
             CabinetIndexFieldOwnershipStrategy strategy,
-            IDictionary<string, CampoIndexacionDto> effective,
+            IDictionary<string, StorageIndexFieldInputModel> effective,
             ICollection<string> warnings)
         {
             switch (strategy)

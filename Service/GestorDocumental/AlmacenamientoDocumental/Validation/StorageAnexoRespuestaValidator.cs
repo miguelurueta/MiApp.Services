@@ -6,7 +6,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using MiApp.DTOs.DTOs.GestorDocumental.AlmacenamientoDocumental;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Compensation;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Core;
@@ -14,6 +13,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.DiskQuota;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Gabinete;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Input;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Options;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Preindex;
@@ -28,7 +28,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
     public interface IStorageAnexoRespuestaValidator
     {
         IReadOnlyList<StorageError> ValidatePayload(
-            AnexoRespuestaStorageDto? anexoRespuesta,
+            StorageAnexoRespuestaInputModel? anexoRespuesta,
             long idAlmacen,
             string? nombreGabinete,
             string? nombreArchivo);
@@ -56,7 +56,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
         }
 
         public IReadOnlyList<StorageError> ValidatePayload(
-            AnexoRespuestaStorageDto? anexoRespuesta,
+            StorageAnexoRespuestaInputModel? anexoRespuesta,
             long idAlmacen,
             string? nombreGabinete,
             string? nombreArchivo)

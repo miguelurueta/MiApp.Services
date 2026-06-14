@@ -285,23 +285,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             string? ipTrans,
             string requestId)
         {
-            var command = new AlmacenarDocumentoCommand
-            {
-                NombreGabinete = request.NombreGabinete,
-                RutaTemporalId = request.RutaTemporalId,
-                NombreDocumento = request.NombreDocumento,
-                RequestId = requestId,
-                Documentos = request.Documentos,
-                CamposIndexacion = request.CamposIndexacion,
-                Inventario = request.Inventario,
-                Trd = request.Trd,
-                Expediente = request.Expediente,
-                Workflow = request.Workflow,
-                AnexoRespuesta = request.AnexoRespuesta,
-                CabinetIndexSeed = request.CabinetIndexSeed,
-                FullText = request.FullText,
-                NumeroPaginasDeclaradas = request.NumeroPaginasDeclaradas
-            };
+            var command = MiApp.Services.Service.Mapping.GestorDocumental.AlmacenamientoDocumental.StorageCommandManualMapper.MapToCommand(request, requestId);
 
             return new StorageContext
             {
