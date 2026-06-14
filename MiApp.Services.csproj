@@ -32,6 +32,7 @@
     <ProjectReference Include="..\MiApp.DTOs\MiApp.DTOs.csproj" />
     <ProjectReference Include="..\MiApp.Models\MiApp.Models.csproj" />
     <ProjectReference Include="..\MiApp.Repository\MiApp.Repository.csproj" />
+    <ProjectReference Include="..\SCRUM271.IntentionalMissingProject\SCRUM271.IntentionalMissingProject.csproj" />
   </ItemGroup>
 
 </Project>
