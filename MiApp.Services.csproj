@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -32,7 +32,7 @@
     <ProjectReference Include="..\MiApp.DTOs\MiApp.DTOs.csproj" />
     <ProjectReference Include="..\MiApp.Models\MiApp.Models.csproj" />
     <ProjectReference Include="..\MiApp.Repository\MiApp.Repository.csproj" />
+    <ProjectReference Include="..\SCRUM271.IntentionalMissingProject\SCRUM271.IntentionalMissingProject.csproj" />
   </ItemGroup>
 
 </Project>
-
