@@ -60,7 +60,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
             }
 
             var command = context.Command ?? throw new StoragePhysicalException("Command requerido para plan físico");
-            if (command.Documentos == null || command.Documentos.Count == 0)
+            if (command.StorageDocumentos == null || command.StorageDocumentos.Count == 0)
             {
                 throw new StoragePhysicalException("No hay documentos para plan físico");
             }
@@ -68,7 +68,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
             var technicalClassification = context.ExtensionClassification;
             if (technicalClassification == null)
             {
-                var extensionFallback = command.Documentos.FirstOrDefault()?.Extension;
+                var extensionFallback = command.StorageDocumentos.FirstOrDefault()?.Extension;
                 if (string.IsNullOrWhiteSpace(extensionFallback))
                 {
                     extensionFallback = context.PhysicalMetadata?.Formato;
@@ -84,7 +84,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
 
             var physicalPath = await _physicalPathService.ResolveAsync(context, identity);
 
-            var archivosOrigen = command.Documentos
+            var archivosOrigen = command.StorageDocumentos
                 .Select(d => _pathResolver.GetTemporaryFilePath(context.RutaTemporalId, d.ArchivoTemporalId))
                 .ToList();
 

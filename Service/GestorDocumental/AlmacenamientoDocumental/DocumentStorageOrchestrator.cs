@@ -331,8 +331,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 NewFolderPages = transactionResult.IdentityReservation.NewFolderPages,
                 IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
                 WorkflowLogInserted = transactionResult.WorkflowLogInserted,
-                IdExpediente = command?.Expediente?.IdExpediente,
-                IdUnidadConservacion = command?.Expediente?.IdUnidadConservacion,
+                IdExpediente = command?.StorageExpediente?.IdExpediente,
+                IdUnidadConservacion = command?.StorageExpediente?.IdUnidadConservacion,
                 ExpedienteUnidadResult = transactionResult.ExpedienteUnidadResult
             };
         }
@@ -357,8 +357,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 NewFolderPages = reservation.NewFolderPages,
                 IdRegistroProduccionDocumental = null,
                 WorkflowLogInserted = false,
-                IdExpediente = command?.Expediente?.IdExpediente,
-                IdUnidadConservacion = command?.Expediente?.IdUnidadConservacion,
+                IdExpediente = command?.StorageExpediente?.IdExpediente,
+                IdUnidadConservacion = command?.StorageExpediente?.IdUnidadConservacion,
                 ExpedienteUnidadResult = null
             };
         }
@@ -436,7 +436,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 return command.NumeroPaginasDeclaradas;
             }
 
-            var sumPaginas = command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            var sumPaginas = command.StorageDocumentos?.Sum(d => d.NumeroPaginas) ?? 0;
             return sumPaginas > 0 ? sumPaginas : 1;
         }
 

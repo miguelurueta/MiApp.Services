@@ -52,7 +52,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
             }
 
             var command = context.Command ?? throw new InvalidOperationException("Command requerido");
-            var inventario = command.Inventario ?? throw new InvalidOperationException("Inventario documental requerido");
+            var inventario = command.StorageInventario ?? throw new InvalidOperationException("Inventario documental requerido");
 
             if (inventario.IdUsuarioGestion <= 0)
             {
@@ -65,8 +65,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
             }
 
             var physical = context.PhysicalMetadata ?? throw new InvalidOperationException("Metadata física requerida para inventario");
-            var trd = command.Trd;
-            var expediente = command.Expediente;
+            var trd = command.StorageTrd;
+            var expediente = command.StorageExpediente;
             var descriptors = context.ResolvedDescriptors;
             var tipoDocumentoHomologado = ResolveLabel(
                 ResolveLabel(descriptors?.TipoDocumento, trd?.NombreTipoDocumento),

@@ -40,12 +40,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 {
                     NombreGabinete = context.NombreGabinete,
                     RequestId = context.RequestId,
-                    CamposIndexacion = command.CamposIndexacion ?? [],
-                    Inventario = command.Inventario,
-                    Trd = command.Trd,
-                    Expediente = command.Expediente,
-                    Workflow = command.Workflow,
-                    AnexoRespuesta = command.AnexoRespuesta
+                    StorageCamposIndexacion = command.StorageCamposIndexacion ?? [],
+                    StorageInventario = command.StorageInventario,
+                    StorageTrd = command.StorageTrd,
+                    StorageExpediente = command.StorageExpediente,
+                    StorageWorkflow = command.StorageWorkflow,
+                    StorageAnexoRespuesta = command.StorageAnexoRespuesta
                 },
                 SpecializedPayload = seed?.Payload,
                 Policy = policy,
