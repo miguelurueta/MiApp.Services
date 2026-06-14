@@ -34,8 +34,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 
         public override async Task ValidateAsync(StorageContext context, List<StorageError> errors)
         {
-            var extension = context.Command?.Documentos?.Count > 0
-                ? context.Command.Documentos[0].Extension
+            var extension = context.Command?.StorageDocumentos?.Count > 0
+                ? context.Command.StorageDocumentos[0].Extension
                 : null;
 
             if (string.IsNullOrWhiteSpace(extension))

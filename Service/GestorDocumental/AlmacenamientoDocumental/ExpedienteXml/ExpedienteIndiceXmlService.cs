@@ -54,7 +54,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 NombreGabinete = context.NombreGabinete,
                 UsuarioId = context.UsuarioId,
                 IdAlmacen = identity?.IdAlmacen,
-                IdExpediente = context.Command?.Expediente?.IdExpediente,
+                IdExpediente = context.Command?.StorageExpediente?.IdExpediente,
                 Disco = identity?.Disco.ToString(),
                 Carpeta = identity?.Carpeta.ToString()
             };
@@ -106,7 +106,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 };
             }
 
-            var idExpediente = context.Command?.Expediente?.IdExpediente
+            var idExpediente = context.Command?.StorageExpediente?.IdExpediente
                 ?? throw new InvalidOperationException("IdExpediente requerido para XML índice");
 
             var disco = transactionResult.IdentityReservation?.Identity?.Disco;

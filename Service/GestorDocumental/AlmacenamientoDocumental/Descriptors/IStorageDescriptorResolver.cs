@@ -48,8 +48,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Descr
             IDbConnection connection,
             IDbTransaction transaction)
         {
-            var trd = context.Command?.Trd;
-            var expediente = context.Command?.Expediente;
+            var trd = context.Command?.StorageTrd;
+            var expediente = context.Command?.StorageExpediente;
 
             var nombreAreaCatalogo = await ResolveSafeAsync(
                 () => trd?.IdArea > 0

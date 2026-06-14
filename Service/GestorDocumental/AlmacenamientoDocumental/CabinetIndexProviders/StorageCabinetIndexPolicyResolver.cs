@@ -30,10 +30,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
         public StorageCabinetIndexProviderPolicy Resolve(StorageContext context)
         {
-            var seed = context?.CabinetIndexSeed ?? context?.Command?.CabinetIndexSeed;
+            var seed = context?.StorageCabinetIndexSeed ?? context?.Command?.StorageCabinetIndexSeed;
             if (seed == null)
             {
-                throw CabinetIndexStorageValidation.Exception(CabinetIndexErrorCatalog.PolicyNotFound, "CabinetIndexSeed requerido para resolver policy");
+                throw CabinetIndexStorageValidation.Exception(CabinetIndexErrorCatalog.PolicyNotFound, "StorageCabinetIndexSeed requerido para resolver policy");
             }
 
             var providerKey = seed.ProviderKey?.Trim();

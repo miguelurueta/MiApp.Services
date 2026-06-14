@@ -46,15 +46,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Build
                 ["RutaTemporalId"] = context.RutaTemporalId,
                 ["NombreDocumento"] = context.NombreDocumento,
                 ["IdRegistroProduccionDocumental"] = transactionResult.IdRegistroProduccionDocumental?.ToString(),
-                ["Radicado"] = context.Command?.Inventario?.Radicado,
+                ["Radicado"] = context.Command?.StorageInventario?.Radicado,
                 ["Formato"] = context.PhysicalMetadata?.Formato,
                 ["Tamano"] = context.PhysicalMetadata?.TamanoLegacy,
                 ["NumeroPaginasDocumento"] = context.PhysicalMetadata?.NumeroPaginas.ToString()
             };
 
-            var camposIndexacion = context.EffectiveCamposIndexacion.Count > 0
-                ? context.EffectiveCamposIndexacion
-                : context.Command?.CamposIndexacion;
+            var camposIndexacion = context.StorageEffectiveCamposIndexacion.Count > 0
+                ? context.StorageEffectiveCamposIndexacion
+                : context.Command?.StorageCamposIndexacion;
 
             if (camposIndexacion != null)
             {

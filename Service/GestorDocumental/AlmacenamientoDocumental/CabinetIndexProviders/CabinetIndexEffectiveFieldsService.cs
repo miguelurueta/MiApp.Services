@@ -46,7 +46,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             var conflicts = 0;
             var effective = new Dictionary<string, StorageIndexFieldInputModel>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var field in context.Command.CamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>())
+            foreach (var field in context.Command.StorageCamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>())
             {
                 var logicalName = NormalizeLogicalName(field.NombreCampo);
                 if (string.IsNullOrWhiteSpace(logicalName))
@@ -97,7 +97,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
             return new CabinetIndexEffectiveFieldsResult
             {
-                Fields = effective.Values.ToList(),
+                StorageFields = effective.Values.ToList(),
                 Warnings = warnings,
                 OwnershipConflicts = conflicts
             };

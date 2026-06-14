@@ -49,7 +49,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workf
                 throw new InvalidOperationException("NombreArchivoPrincipal inválido");
             }
 
-            var workflow = context.Command.Workflow;
+            var workflow = context.Command.StorageWorkflow;
             if (workflow?.IdTareaWorkflow is null or <= 0)
             {
                 return new WorkflowStorageLogBuildResult
@@ -65,7 +65,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workf
             var tipologia = context.ResolvedDescriptors?.TipoDocumento;
             if (string.IsNullOrWhiteSpace(tipologia))
             {
-                tipologia = context.Command.Trd?.NombreTipoDocumento;
+                tipologia = context.Command.StorageTrd?.NombreTipoDocumento;
             }
 
             var model = new WorkflowStorageLogModel
@@ -80,7 +80,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workf
                 Campos = campos,
                 IpTrans = context.IpTrans ?? string.Empty,
                 HoraRegistro = now.ToString("HH:mm:ss"),
-                Radicado = context.Command.Inventario?.Radicado,
+                Radicado = context.Command.StorageInventario?.Radicado,
                 IdTareaWorkflow = workflow.IdTareaWorkflow.Value,
                 IdRutaWorkflow = workflow.IdRutaWorkflow ?? 0,
                 UserPropietario = context.Usuario,
@@ -97,9 +97,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Workf
 
         private static string BuildCamposLegacy(StorageContext context)
         {
-            var campos = context.EffectiveCamposIndexacion.Count > 0
-                ? context.EffectiveCamposIndexacion
-                : context.Command?.CamposIndexacion;
+            var campos = context.StorageEffectiveCamposIndexacion.Count > 0
+                ? context.StorageEffectiveCamposIndexacion
+                : context.Command?.StorageCamposIndexacion;
 
             if (campos == null || campos.Count == 0)
             {

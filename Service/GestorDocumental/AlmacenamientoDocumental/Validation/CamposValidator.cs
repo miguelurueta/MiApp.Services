@@ -26,7 +26,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 
         public override Task ValidateAsync(StorageContext context, List<StorageError> errors)
         {
-            var campos = context.Command?.CamposIndexacion;
+            var campos = context.Command?.StorageCamposIndexacion;
             if (campos == null)
             {
                 return Task.CompletedTask;

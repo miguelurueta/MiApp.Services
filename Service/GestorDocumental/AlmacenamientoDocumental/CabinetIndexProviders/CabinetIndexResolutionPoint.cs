@@ -58,18 +58,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             }
 
             var sw = Stopwatch.StartNew();
-            var seed = context.CabinetIndexSeed ?? context.Command?.CabinetIndexSeed;
+            var seed = context.StorageCabinetIndexSeed ?? context.Command?.StorageCabinetIndexSeed;
             if (seed == null)
             {
                 var noSeedResult = _effectiveFieldsService.Build(context, null, null);
-                context.EffectiveCamposIndexacion = noSeedResult.Fields;
+                context.StorageEffectiveCamposIndexacion = noSeedResult.StorageFields;
 
                 _logger.LogInformation(
                     "CabinetIndex seed ausente requestId={RequestId} nombreGabinete={NombreGabinete} fieldsInputCount={FieldsInputCount} effectiveFieldsCount={EffectiveFieldsCount} durationMs={DurationMs}",
                     context.RequestId,
                     context.NombreGabinete,
-                    context.Command?.CamposIndexacion?.Count ?? 0,
-                    context.EffectiveCamposIndexacion.Count,
+                    context.Command?.StorageCamposIndexacion?.Count ?? 0,
+                    context.StorageEffectiveCamposIndexacion.Count,
                     sw.ElapsedMilliseconds);
                 return;
             }
@@ -85,7 +85,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
             var effectiveFields = _effectiveFieldsService.Build(context, resolution, policy);
             context.CabinetIndexResolution = resolution;
-            context.EffectiveCamposIndexacion = effectiveFields.Fields;
+            context.StorageEffectiveCamposIndexacion = effectiveFields.StorageFields;
 
             if (effectiveFields.Warnings.Count > 0 || resolution.Warnings.Count > 0)
             {
@@ -107,9 +107,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 provider.ProviderName,
                 provider.ProviderVersion,
                 seed.Version,
-                context.Command?.CamposIndexacion?.Count ?? 0,
+                context.Command?.StorageCamposIndexacion?.Count ?? 0,
                 resolution.Fields.Count,
-                context.EffectiveCamposIndexacion.Count,
+                context.StorageEffectiveCamposIndexacion.Count,
                 effectiveFields.Warnings.Count + resolution.Warnings.Count,
                 effectiveFields.OwnershipConflicts,
                 sw.ElapsedMilliseconds);

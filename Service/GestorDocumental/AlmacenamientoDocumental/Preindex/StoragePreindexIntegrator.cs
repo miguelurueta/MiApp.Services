@@ -26,7 +26,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
         public void Integrate(StorageContext context, StoragePreindexResult preindex)
         {
             var command = context.Command ?? throw new InvalidOperationException("PREINDEX_CONTEXT_INVALID");
-            var campos = command.CamposIndexacion?.ToList() ?? new List<StorageIndexFieldInputModel>();
+            var campos = command.StorageCamposIndexacion?.ToList() ?? new List<StorageIndexFieldInputModel>();
 
             if (campos.Count == 0)
             {
@@ -53,7 +53,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Prein
                 });
             }
 
-            context.EffectiveCamposIndexacion = merged;
+            context.StorageEffectiveCamposIndexacion = merged;
         }
     }
 }

@@ -148,9 +148,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
                 return explicitText;
             }
 
-            var source = context.EffectiveCamposIndexacion.Count > 0
-                ? context.EffectiveCamposIndexacion
-                : context.Command?.CamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>();
+            var source = context.StorageEffectiveCamposIndexacion.Count > 0
+                ? context.StorageEffectiveCamposIndexacion
+                : context.Command?.StorageCamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>();
 
             return string.Join(
                 Environment.NewLine,
@@ -186,9 +186,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
                 return null;
             }
 
-            var source = context.EffectiveCamposIndexacion.Count > 0
-                ? context.EffectiveCamposIndexacion
-                : context.Command?.CamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>();
+            var source = context.StorageEffectiveCamposIndexacion.Count > 0
+                ? context.StorageEffectiveCamposIndexacion
+                : context.Command?.StorageCamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>();
 
             foreach (var campo in source)
             {

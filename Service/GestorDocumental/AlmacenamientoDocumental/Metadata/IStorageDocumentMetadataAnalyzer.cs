@@ -68,7 +68,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
                 RequestId = context.RequestId,
                 NombreGabinete = context.NombreGabinete,
                 UsuarioId = context.UsuarioId,
-                IdExpediente = context.Command?.Expediente?.IdExpediente
+                IdExpediente = context.Command?.StorageExpediente?.IdExpediente
             };
 
             return await StorageStageTimer.MeasureAsync(
@@ -105,7 +105,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
             var formato = Path.GetExtension(principal).ToUpperInvariant();
             if (string.IsNullOrWhiteSpace(formato))
             {
-                formato = context.Command.Documentos.FirstOrDefault()?.Extension?.Trim().ToUpperInvariant() ?? string.Empty;
+                formato = context.Command.StorageDocumentos.FirstOrDefault()?.Extension?.Trim().ToUpperInvariant() ?? string.Empty;
                 if (!string.IsNullOrWhiteSpace(formato) && !formato.StartsWith('.'))
                 {
                     formato = "." + formato;
@@ -131,7 +131,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
                     var fallback = context.Command.NumeroPaginasDeclaradas;
                     if (fallback <= 0)
                     {
-                        fallback = context.Command.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+                        fallback = context.Command.StorageDocumentos?.Sum(d => d.NumeroPaginas) ?? 0;
                     }
 
                     return fallback;

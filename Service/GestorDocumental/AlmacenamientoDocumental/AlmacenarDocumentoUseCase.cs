@@ -297,12 +297,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 RutaTemporalId = command.RutaTemporalId,
                 NombreDocumento = command.NombreDocumento,
                 IpTrans = ipTrans,
-                ArchivosTemporales = command.Documentos
+                ArchivosTemporales = command.StorageDocumentos
                     .Select(d => d.ArchivoTemporalId)
                     .Where(id => !string.IsNullOrWhiteSpace(id))
                     .ToList(),
                 Command = command,
-                CabinetIndexSeed = command.CabinetIndexSeed
+                StorageCabinetIndexSeed = command.StorageCabinetIndexSeed
             };
         }
 

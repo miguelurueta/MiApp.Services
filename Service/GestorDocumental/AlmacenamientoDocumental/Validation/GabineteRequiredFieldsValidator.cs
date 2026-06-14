@@ -60,9 +60,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                     return;
                 }
 
-                var requestFields = (context.EffectiveCamposIndexacion.Count > 0
-                        ? context.EffectiveCamposIndexacion
-                        : context.Command.CamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>())
+                var requestFields = (context.StorageEffectiveCamposIndexacion.Count > 0
+                        ? context.StorageEffectiveCamposIndexacion
+                        : context.Command.StorageCamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>())
                     .ToList();
 
                 var metadataByName = metadata

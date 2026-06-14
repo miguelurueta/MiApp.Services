@@ -47,7 +47,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 return;
             }
 
-            var trd = context.Command.Trd;
+            var trd = context.Command.StorageTrd;
             if (trd == null)
             {
                 return;

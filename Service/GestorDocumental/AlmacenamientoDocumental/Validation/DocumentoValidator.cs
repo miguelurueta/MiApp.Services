@@ -26,7 +26,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
 
         public override Task ValidateAsync(StorageContext context, List<StorageError> errors)
         {
-            var documentos = context.Command?.Documentos;
+            var documentos = context.Command?.StorageDocumentos;
             if (documentos == null || documentos.Count == 0)
             {
                 AddError(errors, "DOC_REQUIRED", "Debe existir al menos un documento");

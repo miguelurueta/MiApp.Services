@@ -100,7 +100,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 RequestId = context.RequestId,
                 NombreGabinete = context.NombreGabinete,
                 UsuarioId = context.UsuarioId,
-                IdExpediente = context.Command?.Expediente?.IdExpediente
+                IdExpediente = context.Command?.StorageExpediente?.IdExpediente
             };
             ///// Se bloquea el registro de system1 para el gabinete, obteniendo la informacion necesaria para calcular la reserva
             var systemRow = await StorageStageTimer.MeasureAsync(
@@ -210,7 +210,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 return context.PhysicalMetadata.NumeroPaginas;
             }
 
-            var paginasDocumento = context.Command?.Documentos?.Sum(d => d.NumeroPaginas) ?? 0;
+            var paginasDocumento = context.Command?.StorageDocumentos?.Sum(d => d.NumeroPaginas) ?? 0;
             if (paginasDocumento <= 0)
             {
                 throw new StorageTransactionException("No se puede reservar identidad sin numero de paginas valido");
