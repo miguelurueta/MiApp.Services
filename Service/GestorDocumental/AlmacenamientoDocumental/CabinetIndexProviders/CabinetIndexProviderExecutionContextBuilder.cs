@@ -36,6 +36,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             return new CabinetIndexProviderExecutionContext
             {
                 RequestId = context.RequestId,
+                DefaultDbAlias = context.DefaultDbAlias,
                 CommonContext = new CabinetIndexCommonContext
                 {
                     NombreGabinete = context.NombreGabinete,
