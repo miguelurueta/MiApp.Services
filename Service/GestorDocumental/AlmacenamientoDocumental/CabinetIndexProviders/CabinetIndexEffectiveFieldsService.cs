@@ -4,7 +4,10 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Expediente;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Compensation;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Core;
@@ -26,10 +29,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
     public sealed class CabinetIndexEffectiveFieldsService : ICabinetIndexEffectiveFieldsService
     {
         private readonly ICabinetIndexFieldOwnershipPolicy _ownershipPolicy;
+        private readonly ILogger<CabinetIndexEffectiveFieldsService> _logger;
 
-        public CabinetIndexEffectiveFieldsService(ICabinetIndexFieldOwnershipPolicy ownershipPolicy)
+        public CabinetIndexEffectiveFieldsService(
+            ICabinetIndexFieldOwnershipPolicy ownershipPolicy,
+            ILogger<CabinetIndexEffectiveFieldsService>? logger = null)
         {
             _ownershipPolicy = ownershipPolicy;
+            _logger = logger ?? NullLogger<CabinetIndexEffectiveFieldsService>.Instance;
         }
 
         public CabinetIndexEffectiveFieldsResult Build(
@@ -45,13 +52,54 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             var warnings = new List<string>();
             var conflicts = 0;
             var effective = new Dictionary<string, StorageIndexFieldInputModel>(StringComparer.OrdinalIgnoreCase);
+            var seedIdentities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var providerIdentities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seedFieldsCount = context.Command.StorageCamposIndexacion?.Count ?? 0;
+            var providerFieldsCount = resolution?.Fields?.Count ?? 0;
+            var sw = Stopwatch.StartNew();
+
+            _logger.LogInformation(
+                "CabinetIndex merge started requestId={RequestId} usuarioId={UsuarioId} providerName={ProviderName} cabinetName={CabinetName} sourceModule={SourceModule} seedFields={SeedFields} providerFields={ProviderFields}",
+                context.RequestId,
+                context.UsuarioId,
+                policy?.ProviderName ?? resolution?.ProviderName,
+                context.NombreGabinete ?? resolution?.CabinetName,
+                policy?.SourceModule ?? resolution?.SourceModule,
+                seedFieldsCount,
+                providerFieldsCount);
+
+            _logger.LogInformation(
+                "CabinetIndex ownership policy loaded requestId={RequestId} providerName={ProviderName} ownershipRules={OwnershipRules}",
+                context.RequestId,
+                policy?.ProviderName ?? resolution?.ProviderName,
+                policy?.FieldOwnership.Count ?? 0);
 
             foreach (var field in context.Command.StorageCamposIndexacion ?? Array.Empty<StorageIndexFieldInputModel>())
             {
                 var logicalName = NormalizeLogicalName(field.NombreCampo);
                 if (string.IsNullOrWhiteSpace(logicalName))
                 {
-                    continue;
+                    _logger.LogError(
+                        "CabinetIndex merge validation fail requestId={RequestId} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                        context.RequestId,
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        "validation");
+                    throw CabinetIndexStorageValidation.Exception(
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        "Campo seed sin nombre logico");
+                }
+
+                if (!seedIdentities.Add(logicalName))
+                {
+                    _logger.LogError(
+                        "CabinetIndex duplicate seed field requestId={RequestId} field={Field} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                        context.RequestId,
+                        logicalName,
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        "validation");
+                    throw CabinetIndexStorageValidation.Exception(
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        $"Campo seed duplicado: {logicalName}");
                 }
 
                 effective[logicalName] = new StorageIndexFieldInputModel
@@ -67,8 +115,27 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 var logicalName = NormalizeLogicalName(providerField.LogicalName);
                 if (string.IsNullOrWhiteSpace(logicalName))
                 {
-                    warnings.Add("Campo provider ignorado por nombre logico vacio");
-                    continue;
+                    _logger.LogError(
+                        "CabinetIndex merge validation fail requestId={RequestId} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                        context.RequestId,
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        "validation");
+                    throw CabinetIndexStorageValidation.Exception(
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        "Campo provider sin nombre logico");
+                }
+
+                if (!providerIdentities.Add(logicalName))
+                {
+                    _logger.LogError(
+                        "CabinetIndex duplicate provider field requestId={RequestId} field={Field} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                        context.RequestId,
+                        logicalName,
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        "validation");
+                    throw CabinetIndexStorageValidation.Exception(
+                        CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                        $"Campo provider duplicado: {logicalName}");
                 }
 
                 var providerDto = new StorageIndexFieldInputModel
@@ -94,6 +161,66 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 var strategy = _ownershipPolicy.Resolve(logicalName, policy);
                 ApplyConflict(logicalName, requestField, providerDto, strategy, effective, warnings);
             }
+
+            if (effective.Count == 0)
+            {
+                _logger.LogError(
+                    "CabinetIndex effective fields empty requestId={RequestId} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                    context.RequestId,
+                    CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                    "validation");
+                throw CabinetIndexStorageValidation.Exception(
+                    CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                    "Campos efectivos vacios");
+            }
+
+            var missingRequired = effective.Values.FirstOrDefault(field =>
+                field.EsObligatorio && string.IsNullOrWhiteSpace(field.Valor));
+            if (missingRequired != null)
+            {
+                _logger.LogError(
+                    "CabinetIndex required field missing requestId={RequestId} field={Field} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                    context.RequestId,
+                    missingRequired.NombreCampo,
+                    CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                    "validation");
+                throw CabinetIndexStorageValidation.Exception(
+                    CabinetIndexErrorCatalog.EffectiveFieldsInvalid,
+                    $"Campo obligatorio vacio: {missingRequired.NombreCampo}");
+            }
+
+            if (warnings.Count > 0)
+            {
+                _logger.LogWarning(
+                    "CabinetIndex merge warnings requestId={RequestId} usuarioId={UsuarioId} providerName={ProviderName} cabinetName={CabinetName} sourceModule={SourceModule} seedFields={SeedFields} providerFields={ProviderFields} effectiveFields={EffectiveFields} warningsCount={WarningsCount} durationMs={DurationMs} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                    context.RequestId,
+                    context.UsuarioId,
+                    policy?.ProviderName ?? resolution?.ProviderName,
+                    context.NombreGabinete ?? resolution?.CabinetName,
+                    policy?.SourceModule ?? resolution?.SourceModule,
+                    seedFieldsCount,
+                    providerFieldsCount,
+                    effective.Count,
+                    warnings.Count,
+                    sw.ElapsedMilliseconds,
+                    string.Empty,
+                    "warning");
+            }
+
+            _logger.LogInformation(
+                "CabinetIndex merge completed requestId={RequestId} usuarioId={UsuarioId} providerName={ProviderName} cabinetName={CabinetName} sourceModule={SourceModule} seedFields={SeedFields} providerFields={ProviderFields} effectiveFields={EffectiveFields} warningsCount={WarningsCount} durationMs={DurationMs} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                context.RequestId,
+                context.UsuarioId,
+                policy?.ProviderName ?? resolution?.ProviderName,
+                context.NombreGabinete ?? resolution?.CabinetName,
+                policy?.SourceModule ?? resolution?.SourceModule,
+                seedFieldsCount,
+                providerFieldsCount,
+                effective.Count,
+                warnings.Count,
+                sw.ElapsedMilliseconds,
+                string.Empty,
+                "ok");
 
             return new CabinetIndexEffectiveFieldsResult
             {
