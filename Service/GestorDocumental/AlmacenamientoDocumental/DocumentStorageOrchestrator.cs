@@ -117,11 +117,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             context.NombreGabinete,
                             context.UsuarioId);
 
-                        await StorageStageTimer.MeasureAsync(
-                            _logger,
-                            "orchestrator.cabinetIndexResolution",
-                            perfContext,
-                            () => _cabinetIndexResolutionPoint.ResolveAsync(context));
+                        if (ShouldResolveCabinetIndex(context))
+                        {
+                            await StorageStageTimer.MeasureAsync(
+                                _logger,
+                                "orchestrator.cabinetIndexResolution",
+                                perfContext,
+                                () => _cabinetIndexResolutionPoint.ResolveAsync(context));
+                        }
 
                         var validationResult = await StorageStageTimer.MeasureAsync(
                             _logger,
@@ -449,6 +452,23 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 UsuarioId = context.UsuarioId,
                 IdExpediente = context.Command?.StorageExpediente?.IdExpediente
             };
+        }
+
+        private static bool ShouldResolveCabinetIndex(StorageContext context)
+        {
+            if (context.CabinetIndexResolution != null || context.CabinetIndexProviderContext != null)
+            {
+                return false;
+            }
+
+            var hasSeed = context.StorageCabinetIndexSeed != null
+                || context.Command?.StorageCabinetIndexSeed != null;
+            if (!hasSeed && context.StorageEffectiveCamposIndexacion.Count > 0)
+            {
+                return false;
+            }
+
+            return hasSeed || (context.Command?.StorageCamposIndexacion?.Count ?? 0) > 0;
         }
 
         private sealed class NoOpCabinetIndexResolutionPoint : ICabinetIndexResolutionPoint

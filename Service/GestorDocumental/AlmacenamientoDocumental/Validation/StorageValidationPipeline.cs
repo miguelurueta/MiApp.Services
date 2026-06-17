@@ -75,6 +75,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             }
 
             sw.Stop();
+            if (errors.Count > 0)
+            {
+                foreach (var error in errors)
+                {
+                    _logger.LogWarning(
+                        "Storage validation error requestId={RequestId} code={ErrorCode} message={ErrorMessage}",
+                        context.RequestId,
+                        error.Code,
+                        error.Message);
+                }
+            }
+
             _logger.LogInformation(
                 "Fin ValidationPipeline requestId={RequestId} cantidadErrores={CantidadErrores} fase=Validation duracionMs={DuracionMs}",
                 context.RequestId,

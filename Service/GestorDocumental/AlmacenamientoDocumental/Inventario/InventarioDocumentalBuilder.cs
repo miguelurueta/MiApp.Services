@@ -84,14 +84,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
                     idTipoUnidadDocumental = expediente.IdTipoUnidadDocumental;
                 }
 
-                else if (tieneExpediente)
-                {
-                    idTipoUnidadDocumental = 2;
-                }
-
                 else if (tieneUnidad)
                 {
                     idTipoUnidadDocumental = 1;
+                }
+
+                else if (tieneExpediente)
+                {
+                    idTipoUnidadDocumental = 2;
                 }
             }
 
@@ -202,5 +202,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Inven
 
             return null;
         }
+
     }
 }

@@ -17,6 +17,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.DiskQuota;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Gabinete;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Identity;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Input;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Naming;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Options;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Preindex;
@@ -24,6 +25,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Validation;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Workflow;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Xml;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Exceptions;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.CabinetIndexProviders;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Observability;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
@@ -34,6 +36,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
     {
         private readonly IDocumentStorageOrchestrator _orchestrator;
         private readonly IStorageLargeUploadService? _largeUploadService;
+        private readonly ICabinetIndexResolutionPoint? _cabinetIndexResolutionPoint;
         private readonly IStorageAnexoRespuestaErrorFactory? _anexoRespuestaErrorFactory;
         private readonly ILogger<AlmacenarDocumentoUseCase> _logger;
 
@@ -42,19 +45,47 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             IStorageLargeUploadService largeUploadService,
             ILogger<AlmacenarDocumentoUseCase> logger,
             IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null)
+            : this(orchestrator, logger, largeUploadService, null, anexoRespuestaErrorFactory)
         {
-            _orchestrator = orchestrator;
-            _largeUploadService = largeUploadService;
-            _anexoRespuestaErrorFactory = anexoRespuestaErrorFactory;
-            _logger = logger;
+        }
+
+        public AlmacenarDocumentoUseCase(
+            IDocumentStorageOrchestrator orchestrator,
+            IStorageLargeUploadService largeUploadService,
+            ICabinetIndexResolutionPoint cabinetIndexResolutionPoint,
+            ILogger<AlmacenarDocumentoUseCase> logger,
+            IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null)
+            : this(orchestrator, logger, largeUploadService, cabinetIndexResolutionPoint, anexoRespuestaErrorFactory)
+        {
         }
 
         public AlmacenarDocumentoUseCase(
             IDocumentStorageOrchestrator orchestrator,
             ILogger<AlmacenarDocumentoUseCase> logger,
             IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null)
+            : this(orchestrator, logger, null, null, anexoRespuestaErrorFactory)
+        {
+        }
+
+        public AlmacenarDocumentoUseCase(
+            IDocumentStorageOrchestrator orchestrator,
+            ICabinetIndexResolutionPoint cabinetIndexResolutionPoint,
+            ILogger<AlmacenarDocumentoUseCase> logger,
+            IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null)
+            : this(orchestrator, logger, null, cabinetIndexResolutionPoint, anexoRespuestaErrorFactory)
+        {
+        }
+
+        private AlmacenarDocumentoUseCase(
+            IDocumentStorageOrchestrator orchestrator,
+            ILogger<AlmacenarDocumentoUseCase> logger,
+            IStorageLargeUploadService? largeUploadService,
+            ICabinetIndexResolutionPoint? cabinetIndexResolutionPoint,
+            IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory)
         {
             _orchestrator = orchestrator;
+            _largeUploadService = largeUploadService;
+            _cabinetIndexResolutionPoint = cabinetIndexResolutionPoint;
             _anexoRespuestaErrorFactory = anexoRespuestaErrorFactory;
             _logger = logger;
         }
@@ -111,6 +142,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             "usecase.contextBuild",
                             perfContext,
                             () => BuildStorageContext(request, defaultDbAlias, usuario, usuarioId, ipTrans, requestId));
+
+                        if (_cabinetIndexResolutionPoint != null && ShouldResolveCabinetIndex(context))
+                        {
+                            await StorageStageTimer.MeasureAsync(
+                                _logger,
+                                "usecase.cabinetIndexResolution",
+                                perfContext,
+                                () => _cabinetIndexResolutionPoint.ResolveAsync(context));
+
+                            ApplyResolvedExpedienteFromCabinetIndex(context, perfContext);
+                        }
 
                         _logger.LogInformation(
                             "Inicio almacenamiento requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete}",
@@ -303,6 +345,80 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     .ToList(),
                 Command = command,
                 StorageCabinetIndexSeed = command.StorageCabinetIndexSeed
+            };
+        }
+
+        private static bool ShouldResolveCabinetIndex(StorageContext context)
+        {
+            return context.StorageCabinetIndexSeed != null
+                || (context.Command?.StorageCamposIndexacion?.Count ?? 0) > 0;
+        }
+
+        private void ApplyResolvedExpedienteFromCabinetIndex(StorageContext context, StoragePerfContext perfContext)
+        {
+            var resolved = context.CabinetIndexResolution?.ResolvedExpediente;
+            if (resolved?.IdExpediente is not > 0 || context.Command == null)
+            {
+                return;
+            }
+
+            if (context.Command.StorageExpediente?.IdExpediente is > 0)
+            {
+                return;
+            }
+
+            context.Command = CloneWithExpediente(
+                context.Command,
+                MergeExpediente(context.Command.StorageExpediente, resolved));
+
+            _logger.LogInformation(
+                "CabinetIndex expediente aplicado requestId={RequestId} nombreGabinete={NombreGabinete} idExpediente={IdExpediente} sourceTrace={SourceTrace}",
+                context.RequestId,
+                context.NombreGabinete,
+                resolved.IdExpediente,
+                context.CabinetIndexResolution?.SourceTrace);
+        }
+
+        private static StorageExpedienteInputModel MergeExpediente(
+            StorageExpedienteInputModel? current,
+            StorageExpedienteInputModel resolved)
+        {
+            return new StorageExpedienteInputModel
+            {
+                IdExpediente = current?.IdExpediente ?? resolved.IdExpediente,
+                IdTipoExpediente = current?.IdTipoExpediente ?? resolved.IdTipoExpediente,
+                IdTipoUnidadConservacion = current?.IdTipoUnidadConservacion ?? resolved.IdTipoUnidadConservacion,
+                IdUnidadConservacion = current?.IdUnidadConservacion ?? resolved.IdUnidadConservacion,
+                IdTipoUnidadDocumental = current?.IdTipoUnidadDocumental ?? resolved.IdTipoUnidadDocumental,
+                IdClaseDocumento = current?.IdClaseDocumento ?? resolved.IdClaseDocumento,
+                NombreExpediente = current?.NombreExpediente ?? resolved.NombreExpediente,
+                ClaseDocumento = current?.ClaseDocumento ?? resolved.ClaseDocumento,
+                NombreUnidadConservacion = current?.NombreUnidadConservacion ?? resolved.NombreUnidadConservacion
+            };
+        }
+
+        private static AlmacenarDocumentoCommand CloneWithExpediente(
+            AlmacenarDocumentoCommand command,
+            StorageExpedienteInputModel expediente)
+        {
+            return new AlmacenarDocumentoCommand
+            {
+                NombreGabinete = command.NombreGabinete,
+                RutaTemporalId = command.RutaTemporalId,
+                NombreDocumento = command.NombreDocumento,
+                RequestId = command.RequestId,
+                StorageDocumentos = command.StorageDocumentos,
+                StorageCamposIndexacion = command.StorageCamposIndexacion,
+                StorageInventario = command.StorageInventario,
+                StorageTrd = command.StorageTrd,
+                StorageExpediente = expediente,
+                StorageWorkflow = command.StorageWorkflow,
+                StorageAnexoRespuesta = command.StorageAnexoRespuesta,
+                StorageCabinetIndexSeed = command.StorageCabinetIndexSeed,
+                FullText = command.FullText,
+                NumeroPaginasDeclaradas = command.NumeroPaginasDeclaradas,
+                TipoAlmacenamiento = command.TipoAlmacenamiento,
+                EvaluarCamposObligatorios = command.EvaluarCamposObligatorios
             };
         }
 

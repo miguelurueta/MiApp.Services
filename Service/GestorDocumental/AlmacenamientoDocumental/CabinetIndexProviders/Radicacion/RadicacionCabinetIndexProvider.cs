@@ -49,6 +49,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             var fields = new Dictionary<string, StorageCabinetIndexField>(StringComparer.OrdinalIgnoreCase);
 
             AddTrdFields(fields, warnings, sourceResult, trd);
+            AddInheritedIndexFields(fields, sourceResult);
             AddFrontendDocumentType(fields, trd);
             ValidateGeneratedFields(fields);
 
@@ -59,11 +60,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 CabinetName = context.CommonContext.NombreGabinete.Trim(),
                 SourceModule = ProviderKey,
                 Fields = fields.Values.ToList(),
-                Warnings = warnings
+                Warnings = warnings,
+                ResolvedExpediente = BuildResolvedExpediente(sourceResult),
+                SourceTrace = sourceResult.SourceName
             };
 
             _logger.LogInformation(
-                "RADICACION provider built requestId={RequestId} providerName={ProviderName} providerVersion={ProviderVersion} cabinetName={CabinetName} sourceModule={SourceModule} sourceName={SourceName} fieldsResolved={FieldsResolved} warningsCount={WarningsCount} durationMs={DurationMs}",
+                "RADICACION provider built requestId={RequestId} providerName={ProviderName} providerVersion={ProviderVersion} cabinetName={CabinetName} sourceModule={SourceModule} sourceName={SourceName} fieldsResolved={FieldsResolved} fieldSources={FieldSources} warningsCount={WarningsCount} durationMs={DurationMs}",
                 context.RequestId,
                 ProviderName,
                 ProviderVersion,
@@ -71,6 +74,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 resolution.SourceModule,
                 sourceResult.SourceName,
                 resolution.Fields.Count,
+                BuildFieldSourcesLog(resolution.Fields),
                 resolution.Warnings.Count,
                 sw.ElapsedMilliseconds);
 
@@ -121,6 +125,37 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                     LogicalName = logicalName,
                     Value = normalizedSeed,
                     Source = SourceSeed,
+                    IsRequired = false
+                };
+            }
+        }
+
+        private static void AddInheritedIndexFields(
+            IDictionary<string, StorageCabinetIndexField> fields,
+            RadicacionTrdHerenciaResult sourceResult)
+        {
+            foreach (var pair in sourceResult.IndexFields ?? new Dictionary<string, string>())
+            {
+                var logicalName = Normalize(pair.Key);
+                var value = Normalize(pair.Value);
+                if (string.IsNullOrWhiteSpace(logicalName) || string.IsNullOrWhiteSpace(value))
+                {
+                    continue;
+                }
+
+                if (IsFrontendDocumentTypeField(logicalName))
+                {
+                    continue;
+                }
+
+                fields[logicalName] = new StorageCabinetIndexField
+                {
+                    LogicalName = logicalName,
+                    Value = value,
+                    Source = sourceResult.IndexFieldSources.TryGetValue(logicalName, out var source)
+                        && !string.IsNullOrWhiteSpace(source)
+                            ? source
+                            : sourceResult.SourceName,
                     IsRequired = false
                 };
             }
@@ -220,7 +255,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
             if (result.Found && !HasAnyTrdField(result))
             {
-                throw CabinetIndexStorageValidation.Exception(CabinetIndexErrorCatalog.EffectiveFieldsInvalid, "Fuente RADICACION Found sin campos TRD");
+                throw CabinetIndexStorageValidation.Exception(CabinetIndexErrorCatalog.EffectiveFieldsInvalid, "Fuente RADICACION Found sin campos heredables");
             }
         }
 
@@ -244,7 +279,54 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 || result.IdSubSerie.HasValue
                 || !string.IsNullOrWhiteSpace(result.NombreArea)
                 || !string.IsNullOrWhiteSpace(result.NombreSerie)
-                || !string.IsNullOrWhiteSpace(result.NombreSubSerie);
+                || !string.IsNullOrWhiteSpace(result.NombreSubSerie)
+                || (result.IndexFields?.Count ?? 0) > 0;
+        }
+
+        private static bool IsFrontendDocumentTypeField(string logicalName)
+        {
+            return string.Equals(logicalName, "ID_TIPODOCUMENTO", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(logicalName, "TIPODOCUMENTO", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static StorageExpedienteInputModel? BuildResolvedExpediente(RadicacionTrdHerenciaResult sourceResult)
+        {
+            if (!sourceResult.IdExpediente.HasValue || sourceResult.IdExpediente.Value <= 0)
+            {
+                return null;
+            }
+
+            return new StorageExpedienteInputModel
+            {
+                IdExpediente = ToInt(sourceResult.IdExpediente),
+                IdTipoExpediente = sourceResult.IdTipoExpediente ?? TryReadInt(sourceResult.IndexFields, "ID_TIPO_EXPEDIENTE"),
+                IdTipoUnidadDocumental = sourceResult.IdTipoUnidadDocumental ?? TryReadInt(sourceResult.IndexFields, "ID_TIPO_UNIDAD_DOCUMENTAL"),
+                IdClaseDocumento = TryReadInt(sourceResult.IndexFields, "ID_CLASE_DOCUMENTO"),
+                NombreExpediente = sourceResult.Expediente ?? TryReadString(sourceResult.IndexFields, "EXPEDIENTE"),
+                ClaseDocumento = TryReadString(sourceResult.IndexFields, "CLASEDOCUMENTO")
+                    ?? TryReadString(sourceResult.IndexFields, "CLASEDOCUMENT")
+            };
+        }
+
+        private static int? ToInt(long? value)
+        {
+            return value.HasValue && value.Value <= int.MaxValue && value.Value > 0
+                ? (int)value.Value
+                : null;
+        }
+
+        private static int? TryReadInt(IReadOnlyDictionary<string, string> fields, string name)
+        {
+            return fields.TryGetValue(name, out var value) && int.TryParse(value, out var parsed) && parsed > 0
+                ? parsed
+                : null;
+        }
+
+        private static string? TryReadString(IReadOnlyDictionary<string, string> fields, string name)
+        {
+            return fields.TryGetValue(name, out var value)
+                ? Normalize(value)
+                : null;
         }
 
         private static string? ToText(int? value)
@@ -255,6 +337,16 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
         private static string? Normalize(string? value)
         {
             return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+
+        private static string BuildFieldSourcesLog(IEnumerable<StorageCabinetIndexField> fields)
+        {
+            return string.Join(
+                ";",
+                fields
+                    .Where(field => !string.IsNullOrWhiteSpace(field.LogicalName))
+                    .OrderBy(field => field.LogicalName, StringComparer.OrdinalIgnoreCase)
+                    .Select(field => field.LogicalName + "=" + (field.Source ?? "unknown")));
         }
     }
 }
