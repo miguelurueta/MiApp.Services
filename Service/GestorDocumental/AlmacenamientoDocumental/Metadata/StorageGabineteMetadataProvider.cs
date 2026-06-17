@@ -68,7 +68,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metad
                 defaultDbAlias,
                 nombreGabinete);
 
-            var fields = await _repository.GetFieldsAsync(nombreGabinete, defaultDbAlias);
+            var fields = await _repository.GetIndexableFieldsAsync(nombreGabinete, defaultDbAlias);
             var normalized = fields.Select(NormalizeTypeMetadata).ToList();
 
             if (_options.ValidatePhysicalSchema)

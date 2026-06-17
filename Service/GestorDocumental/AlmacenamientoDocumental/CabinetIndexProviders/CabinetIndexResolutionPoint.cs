@@ -20,6 +20,8 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Preindex;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Validation;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Workflow;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Xml;
+using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.CabinetIndexProviders;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Metadata;
 namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.CabinetIndexProviders
 {
     public sealed class CabinetIndexResolutionPoint : ICabinetIndexResolutionPoint
@@ -31,6 +33,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
         private readonly IStorageCabinetIndexProviderResolver _providerResolver;
         private readonly ICabinetIndexValidationService _validationService;
         private readonly ICabinetIndexEffectiveFieldsService _effectiveFieldsService;
+        private readonly IStorageGabineteMetadataProvider _metadataProvider;
 
         public CabinetIndexResolutionPoint(
             ILogger<CabinetIndexResolutionPoint> logger,
@@ -39,7 +42,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             IStorageCabinetIndexPolicyResolver policyResolver,
             IStorageCabinetIndexProviderResolver providerResolver,
             ICabinetIndexValidationService validationService,
-            ICabinetIndexEffectiveFieldsService effectiveFieldsService)
+            ICabinetIndexEffectiveFieldsService effectiveFieldsService,
+            IStorageGabineteMetadataProvider metadataProvider)
         {
             _logger = logger;
             _seedValidationService = seedValidationService;
@@ -48,6 +52,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
             _providerResolver = providerResolver;
             _validationService = validationService;
             _effectiveFieldsService = effectiveFieldsService;
+            _metadataProvider = metadataProvider;
         }
 
         public async Task ResolveAsync(StorageContext context)
@@ -81,6 +86,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
 
             var provider = _providerResolver.Resolve(policy);
             var resolution = await provider.BuildAsync(context.CabinetIndexProviderContext);
+            resolution = await FilterProviderFieldsByTargetMetadataAsync(context, resolution);
             _validationService.Validate(context, resolution);
 
             var effectiveFields = _effectiveFieldsService.Build(context, resolution, policy);
@@ -113,6 +119,56 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Cabin
                 effectiveFields.Warnings.Count + resolution.Warnings.Count,
                 effectiveFields.OwnershipConflicts,
                 sw.ElapsedMilliseconds);
+        }
+
+        private async Task<StorageCabinetIndexResolution?> FilterProviderFieldsByTargetMetadataAsync(
+            StorageContext context,
+            StorageCabinetIndexResolution? resolution)
+        {
+            if (resolution?.Fields == null || resolution.Fields.Count == 0)
+            {
+                return resolution;
+            }
+
+            var metadata = await _metadataProvider.GetFieldsAsync(context.NombreGabinete, context.DefaultDbAlias);
+            if (metadata == null || metadata.Count == 0)
+            {
+                return resolution;
+            }
+
+            var metadataNames = metadata
+                .Where(field => !string.IsNullOrWhiteSpace(field.FieldName))
+                .Select(field => field.FieldName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var fields = resolution.Fields
+                .Where(field => metadataNames.Contains(field.LogicalName))
+                .ToList();
+
+            var skipped = resolution.Fields.Count - fields.Count;
+            if (skipped <= 0)
+            {
+                return resolution;
+            }
+
+            _logger.LogWarning(
+                "CabinetIndex provider fields skipped by target metadata requestId={RequestId} nombreGabinete={NombreGabinete} providerName={ProviderName} skippedFields={SkippedFields}",
+                context.RequestId,
+                context.NombreGabinete,
+                resolution.ProviderName,
+                skipped);
+
+            return new StorageCabinetIndexResolution
+            {
+                ProviderName = resolution.ProviderName,
+                ProviderVersion = resolution.ProviderVersion,
+                CabinetName = resolution.CabinetName,
+                SourceModule = resolution.SourceModule,
+                Fields = fields,
+                Warnings = resolution.Warnings,
+                ResolvedExpediente = resolution.ResolvedExpediente,
+                SourceTrace = resolution.SourceTrace
+            };
         }
     }
 }
