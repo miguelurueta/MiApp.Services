@@ -1,5 +1,6 @@
 using iText.Kernel.Pdf;
 using iText.Kernel.Pdf.Canvas;
+using Microsoft.Extensions.Logging;
 using System.Text;
 using PdfPageSize = iText.Kernel.Geom.PageSize;
 
@@ -14,6 +15,13 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.PdfTools
 
     public sealed class PdfPageReplacementService : IPdfPageReplacementService
     {
+        private readonly ILogger<PdfPageReplacementService>? _logger;
+
+        public PdfPageReplacementService(ILogger<PdfPageReplacementService>? logger = null)
+        {
+            _logger = logger;
+        }
+
         public Task<PdfPageReplacementResult> ReplacePagesWithPdfPagesAsync(
             PdfPageReplacementCommand command,
             CancellationToken cancellationToken = default)
@@ -82,7 +90,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.PdfTools
             }
         }
 
-        private static void CopyReplacementPageFittedToOriginalSize(
+        private void CopyReplacementPageFittedToOriginalSize(
             PdfDocument source,
             PdfDocument output,
             PdfPageReplacementItem replacement,
@@ -90,12 +98,38 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.PdfTools
         {
             using var annotated = new PdfDocument(new PdfReader(replacement.AnnotatedSinglePagePdfPath));
 
-            var originalPageSize = source.GetPage(pageNumber).GetPageSize();
+            var originalPage = source.GetPage(pageNumber);
+            var originalPageSize = originalPage.GetPageSize();
+            var originalPageSizeWithRotation = originalPage.GetPageSizeWithRotation();
+            var originalRotation = originalPage.GetRotation();
             var annotatedPage = annotated.GetPage(1);
             var annotatedPageSize = annotatedPage.GetPageSize();
+            var annotatedPageSizeWithRotation = annotatedPage.GetPageSizeWithRotation();
             var form = annotatedPage.CopyAsFormXObject(output);
             var outputPage = output.AddNewPage(new PdfPageSize(originalPageSize));
+            CopyOriginalPageGeometry(originalPage, outputPage, output);
+            outputPage.SetRotation(originalRotation);
             var canvas = new PdfCanvas(outputPage);
+            var outputPageSize = outputPage.GetPageSize();
+            var outputPageSizeWithRotation = outputPage.GetPageSizeWithRotation();
+
+            _logger?.LogDebug(
+                "Replacing annotated PDF page {PageNumber}. Original={OriginalWidth}x{OriginalHeight} rotated={OriginalRotatedWidth}x{OriginalRotatedHeight} rotation={OriginalRotation}; Annotated={AnnotatedWidth}x{AnnotatedHeight} rotated={AnnotatedRotatedWidth}x{AnnotatedRotatedHeight} rotation={AnnotatedRotation}; Output={OutputWidth}x{OutputHeight} rotated={OutputRotatedWidth}x{OutputRotatedHeight}",
+                pageNumber,
+                originalPageSize.GetWidth(),
+                originalPageSize.GetHeight(),
+                originalPageSizeWithRotation.GetWidth(),
+                originalPageSizeWithRotation.GetHeight(),
+                originalRotation,
+                annotatedPageSize.GetWidth(),
+                annotatedPageSize.GetHeight(),
+                annotatedPageSizeWithRotation.GetWidth(),
+                annotatedPageSizeWithRotation.GetHeight(),
+                annotatedPage.GetRotation(),
+                outputPageSize.GetWidth(),
+                outputPageSize.GetHeight(),
+                outputPageSizeWithRotation.GetWidth(),
+                outputPageSizeWithRotation.GetHeight());
 
             var scaleX = originalPageSize.GetWidth() / annotatedPageSize.GetWidth();
             var scaleY = originalPageSize.GetHeight() / annotatedPageSize.GetHeight();
@@ -107,6 +141,31 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.PdfTools
                 scaleY,
                 originalPageSize.GetLeft(),
                 originalPageSize.GetBottom());
+        }
+
+        private static void CopyOriginalPageGeometry(PdfPage originalPage, PdfPage outputPage, PdfDocument outputDocument)
+        {
+            var sourceDictionary = originalPage.GetPdfObject();
+            var outputDictionary = outputPage.GetPdfObject();
+
+            CopyPageBox(sourceDictionary, outputDictionary, outputDocument, PdfName.MediaBox);
+            CopyPageBox(sourceDictionary, outputDictionary, outputDocument, PdfName.CropBox);
+            CopyPageBox(sourceDictionary, outputDictionary, outputDocument, PdfName.TrimBox);
+            CopyPageBox(sourceDictionary, outputDictionary, outputDocument, PdfName.BleedBox);
+            CopyPageBox(sourceDictionary, outputDictionary, outputDocument, PdfName.ArtBox);
+        }
+
+        private static void CopyPageBox(
+            PdfDictionary sourceDictionary,
+            PdfDictionary outputDictionary,
+            PdfDocument outputDocument,
+            PdfName boxName)
+        {
+            var box = sourceDictionary.GetAsArray(boxName);
+            if (box != null)
+            {
+                outputDictionary.Put(boxName, box.CopyTo(outputDocument));
+            }
         }
 
         private static void ValidateCommand(PdfPageReplacementCommand command)
