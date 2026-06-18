@@ -117,7 +117,13 @@ namespace MiApp.Services.Service.Workflow.Usuario
                     new MemoryCacheEntryOptions
                     {
                         AbsoluteExpiration = new DateTimeOffset(expiresAtUtc)
-                    });
+                    }.RegisterPostEvictionCallback((_, value, _, _) =>
+                    {
+                        if (value is SignatureFileCacheEntry expiredEntry)
+                        {
+                            TryDeleteSignatureFile(expiredEntry.FullPath, tempRoot);
+                        }
+                    }));
 
                 var dto = new FirmaTemporalUsuarioWorkflowDto
                 {
@@ -241,6 +247,43 @@ namespace MiApp.Services.Service.Workflow.Usuario
         private static string BuildCacheKey(string token)
         {
             return $"workflow-signature:{token.Trim()}";
+        }
+
+        private static bool TryDeleteSignatureFile(string fullPath, string tempRoot)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(fullPath) || string.IsNullOrWhiteSpace(tempRoot))
+                {
+                    return false;
+                }
+
+                var root = Path.GetFullPath(tempRoot);
+                var signaturesRoot = Path.GetFullPath(Path.Combine(root, "signatures"));
+                var candidate = Path.GetFullPath(fullPath);
+
+                EnsureUnderRoot(signaturesRoot, root);
+                EnsureUnderRoot(candidate, signaturesRoot);
+
+                var fileName = Path.GetFileName(candidate);
+                if (!fileName.StartsWith("firma_workflow_", StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(Path.GetExtension(fileName), ".png", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (!File.Exists(candidate))
+                {
+                    return false;
+                }
+
+                File.Delete(candidate);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static (string Extension, string ContentType)? DetectFormat(byte[] bytes)

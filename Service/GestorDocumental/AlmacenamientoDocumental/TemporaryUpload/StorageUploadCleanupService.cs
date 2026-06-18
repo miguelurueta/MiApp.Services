@@ -59,6 +59,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             }
 
             removed += CleanupExpiredPreparedPdfs(root, ttl, now);
+            removed += CleanupExpiredSignatureFiles(root, ttl, now);
             return Task.FromResult(removed);
         }
 
@@ -96,9 +97,49 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Tempo
             return removed;
         }
 
+        private int CleanupExpiredSignatureFiles(string root, TimeSpan ttl, DateTime now)
+        {
+            var signaturesRoot = Path.Combine(root, "signatures");
+            if (!Directory.Exists(signaturesRoot))
+            {
+                return 0;
+            }
+
+            var removed = 0;
+            foreach (var signatureFile in Directory.EnumerateFiles(
+                signaturesRoot,
+                "firma_workflow_*.png",
+                SearchOption.TopDirectoryOnly))
+            {
+                var info = new FileInfo(signatureFile);
+                if (!LooksLikeSignatureFile(info.Name) || now - info.LastWriteTimeUtc <= ttl)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    File.Delete(signatureFile);
+                    removed++;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "No fue posible limpiar firma temporal workflow {File}", signatureFile);
+                }
+            }
+
+            return removed;
+        }
+
         private static bool LooksLikeRequestId(string value)
         {
             return value.Length == 32 && value.All(Uri.IsHexDigit);
+        }
+
+        private static bool LooksLikeSignatureFile(string value)
+        {
+            return value.StartsWith("firma_workflow_", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetExtension(value), ".png", StringComparison.OrdinalIgnoreCase);
         }
     }
 }
