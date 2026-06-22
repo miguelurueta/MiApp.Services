@@ -32,7 +32,7 @@ using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Gab
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.GabineteMetadata;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
-using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta;
+using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.Core;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Descriptors;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
