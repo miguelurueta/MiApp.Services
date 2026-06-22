@@ -1,11 +1,11 @@
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
-using MiApp.Models.Models.GestionCorrespondencia;
-using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta;
+using MiApp.Models.Models.GestionCorrespondencia.Core;
+using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.Core;
 using MiApp.Services.Service.Workflow.RutaTrabajo;
 using Microsoft.Extensions.Logging;
 
-namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta
+namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.Core
 {
     public interface IServiceSolicitaEstructuraRespuesta
     {
