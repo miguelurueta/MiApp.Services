@@ -1,22 +1,12 @@
 using System.Text.Json;
-using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestionCorrespondencia.AgentContext.ContextoHistorico;
 using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico;
 using Microsoft.Extensions.Logging;
 
-namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico
+namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.Consulta
 {
-    public interface IRespuestaHistoricalContextService
-    {
-        Task<AppResponses<RespuestaHistoricalContextResponseDto>> GetContextAsync(
-            RespuestaHistoricalContextRequestDto? request,
-            string defaultDbAlias,
-            int usuarioId,
-            string requestId);
-    }
-
     public sealed class RespuestaHistoricalContextService : IRespuestaHistoricalContextService
     {
         private const int DefaultMaxRespuestas = 10;
@@ -359,95 +349,6 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             object[]? upstreamErrors)
         {
             return RespuestaHistoricalContextErrorResponseFactory.Failure(code, requestId, detail, upstreamErrors);
-        }
-    }
-
-    public static class RespuestaHistoricalContextErrorCatalog
-    {
-        public const string InvalidRequest = "CTX_HIST_INVALID_REQUEST";
-        public const string MissingDefaultAlias = "CTX_HIST_DEFAULT_ALIAS_REQUIRED";
-        public const string MissingFilters = "CTX_HIST_FILTER_REQUIRED";
-        public const string InvalidLimit = "CTX_HIST_INVALID_LIMIT";
-        public const string RepositoryFailed = "CTX_HIST_REPOSITORY_FAILED";
-        public const string Unexpected = "CTX_HIST_UNEXPECTED";
-
-        public static RespuestaHistoricalContextErrorDescriptor Resolve(string code)
-        {
-            return code switch
-            {
-                InvalidRequest => new(code, "Validation", "Request invalido", "Revise los datos enviados.", 400, "invalid"),
-                MissingDefaultAlias => new(code, "Validation", "DefaultDbAlias requerido", "No fue posible identificar la empresa de trabajo.", 400, "invalid"),
-                MissingFilters => new(code, "Validation", "Debe enviar al menos un filtro", "Ingrese radicado, tarea, respuesta o tramite.", 400, "invalid"),
-                InvalidLimit => new(code, "Validation", "Limite invalido", "Revise los limites de respuestas y documentos.", 400, "invalid"),
-                RepositoryFailed => new(code, "Repository", "Error consultando read model", "No fue posible consultar el contexto historico.", 500, "error"),
-                _ => new(Unexpected, "Exception", "Error inesperado", "No fue posible consultar el contexto historico.", 500, "error")
-            };
-        }
-    }
-
-    public sealed record RespuestaHistoricalContextErrorDescriptor(
-        string Code,
-        string Type,
-        string TechnicalMessage,
-        string UserMessage,
-        int HttpStatus,
-        string MetaStatus);
-
-    public static class RespuestaHistoricalContextErrorResponseFactory
-    {
-        public static AppResponses<RespuestaHistoricalContextResponseDto> Failure(
-            string code,
-            string requestId,
-            string detail,
-            object[]? upstreamErrors)
-        {
-            var descriptor = RespuestaHistoricalContextErrorCatalog.Resolve(code);
-            var sanitized = Sanitize(detail);
-            return new AppResponses<RespuestaHistoricalContextResponseDto>
-            {
-                success = false,
-                message = $"{descriptor.TechnicalMessage}. Code={descriptor.Code}. RequestId={requestId}",
-                data = new RespuestaHistoricalContextResponseDto
-                {
-                    RequestId = requestId,
-                    ContextStatus = "failed",
-                    DatosFaltantes = [descriptor.UserMessage]
-                },
-                meta = new AppMeta { Status = descriptor.MetaStatus, RequestId = requestId },
-                errors =
-                [
-                    new AppError
-                    {
-                        Type = descriptor.Type,
-                        Code = descriptor.Code,
-                        Message = sanitized,
-                        UserMessage = descriptor.UserMessage,
-                        Field = "contextoHistorico"
-                    }
-                ]
-            };
-        }
-
-        public static string Sanitize(string? detail)
-        {
-            if (string.IsNullOrWhiteSpace(detail))
-            {
-                return "Detalle no disponible";
-            }
-
-            var value = detail.Replace("\\", "/");
-            if (value.Contains("password", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("token", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("connection string", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("SELECT ", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("INSERT ", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("UPDATE ", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("DELETE ", StringComparison.OrdinalIgnoreCase))
-            {
-                return "Detalle tecnico sanitizado";
-            }
-
-            return value.Length > 500 ? value[..500] : value;
         }
     }
 }
