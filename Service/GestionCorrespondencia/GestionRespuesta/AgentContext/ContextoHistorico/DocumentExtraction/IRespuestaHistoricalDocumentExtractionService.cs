@@ -13,6 +13,7 @@ using MiApp.Models.Models.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Office;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using Microsoft.Extensions.Logging;
 
@@ -36,6 +37,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private readonly IStorageRouteRepository _routeRepository;
         private readonly IStorageFolderLegacyPolicy _folderPolicy;
         private readonly IStoragePathResolver _pathResolver;
+        private readonly IRespuestaHistoricalOfficeTextExtractor _officeTextExtractor;
         private readonly ILogger<RespuestaHistoricalDocumentExtractionService> _logger;
 
         public RespuestaHistoricalDocumentExtractionService(
@@ -46,6 +48,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             IStorageRouteRepository routeRepository,
             IStorageFolderLegacyPolicy folderPolicy,
             IStoragePathResolver pathResolver,
+            IRespuestaHistoricalOfficeTextExtractor officeTextExtractor,
             ILogger<RespuestaHistoricalDocumentExtractionService> logger)
         {
             _documentIndexRepository = documentIndexRepository;
@@ -55,6 +58,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             _routeRepository = routeRepository;
             _folderPolicy = folderPolicy;
             _pathResolver = pathResolver;
+            _officeTextExtractor = officeTextExtractor;
             _logger = logger;
         }
 
@@ -187,10 +191,20 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     return await PersistTerminalAsync(record, options, RespuestaHistoricalDocumentExtractionStatuses.Unsupported, "CTX_HIST_DOC_UNSUPPORTED_EXTENSION", "Extension no soportada para extraccion textual", hash, [], location.Paginas, sw, extension);
                 }
 
-                var extraction = ExtractText(resolution.FilePath!, extension, options);
+                var extraction = await ExtractTextAsync(resolution.FilePath!, extension, record, options);
                 if (!extraction.Success)
                 {
-                    return await PersistTerminalAsync(record, options, RespuestaHistoricalDocumentExtractionStatuses.Failed, extraction.ErrorCode, extraction.ErrorMessage, hash, [], location.Paginas, sw, extension);
+                    return await PersistTerminalAsync(
+                        record,
+                        options,
+                        extraction.TerminalStatus ?? RespuestaHistoricalDocumentExtractionStatuses.Failed,
+                        extraction.ErrorCode,
+                        extraction.ErrorMessage,
+                        hash,
+                        [],
+                        location.Paginas,
+                        sw,
+                        extension);
                 }
 
                 var quality = EvaluateTextQuality(extraction.Text);
@@ -264,6 +278,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     extraction_status = status,
                     extraction_error_code = errorCode,
                     extraction_error_message = sanitizedError,
+                    extension = extension,
                     summary_text = fragments.Count == 0 ? null : BuildSummary(fragments),
                     fragments_json = fragments.Count == 0 ? null : JsonSerializer.Serialize(fragments, JsonOptions),
                     metadata_json = JsonSerializer.Serialize(metadata, JsonOptions),
@@ -464,23 +479,52 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 .FirstOrDefault();
         }
 
-        private static TextExtractionResult ExtractText(
+        private async Task<TextExtractionResult> ExtractTextAsync(
             string filePath,
             string extension,
+            RespuestaHistoricalDocumentIndexRecord record,
             RespuestaHistoricalDocumentExtractionOptions options)
         {
             try
             {
+                if (IsOfficeExtension(extension))
+                {
+                    var office = await _officeTextExtractor.ExtractAsync(new RespuestaHistoricalOfficeTextExtractionRequest
+                    {
+                        FilePath = filePath,
+                        Extension = extension,
+                        OperationId = options.OperationId,
+                        RequestId = options.RequestId,
+                        StableSourceId = record.stable_source_id,
+                        DocumentContextId = record.id,
+                        IdDocumento = record.id_documento,
+                        MaxChars = options.MaxExtractedChars
+                    });
+
+                    return office.Success
+                        ? TextExtractionResult.Ok(SanitizeExtractedText(office.Text, options.MaxExtractedChars), office.PageCount)
+                        : TextExtractionResult.Fail(
+                            office.ErrorCode ?? "CTX_HIST_DOC_READER_FAILED",
+                            office.ErrorMessage ?? "No fue posible extraer texto Office",
+                            office.TerminalStatus ?? RespuestaHistoricalDocumentExtractionStatuses.Failed);
+                }
+
                 return extension switch
                 {
                     ".txt" => TextExtractionResult.Ok(SanitizeExtractedText(File.ReadAllText(filePath, Encoding.UTF8), options.MaxExtractedChars), 1),
                     ".pdf" => ExtractPdfText(filePath, options.MaxExtractedChars),
-                    _ => TextExtractionResult.Fail("CTX_HIST_DOC_UNSUPPORTED_EXTENSION", "Extension no soportada para extraccion textual")
+                    _ => TextExtractionResult.Fail(
+                        "CTX_HIST_DOC_UNSUPPORTED_EXTENSION",
+                        "Extension no soportada para extraccion textual",
+                        RespuestaHistoricalDocumentExtractionStatuses.Unsupported)
                 };
             }
             catch (Exception ex)
             {
-                return TextExtractionResult.Fail("CTX_HIST_DOC_READER_FAILED", Sanitize(ex.Message));
+                return TextExtractionResult.Fail(
+                    "CTX_HIST_DOC_READER_FAILED",
+                    Sanitize(ex.Message),
+                    RespuestaHistoricalDocumentExtractionStatuses.Failed);
             }
         }
 
@@ -818,7 +862,12 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
 
         private static bool IsUnsupportedExtension(string extension)
         {
-            return extension is ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".xml";
+            return extension is ".xls" or ".ppt" or ".pptx" or ".xml";
+        }
+
+        private static bool IsOfficeExtension(string extension)
+        {
+            return extension is ".doc" or ".docx" or ".xlsx";
         }
 
         private static string BuildSummary(List<RespuestaHistoricalDocumentExtractionFragment> fragments)
@@ -865,10 +914,10 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             public static FileResolutionResult Fail(string errorCode, string errorMessage) => new(false, null, errorCode, errorMessage);
         }
 
-        private sealed record TextExtractionResult(bool Success, string Text, int? PageCount, string? ErrorCode, string? ErrorMessage)
+        private sealed record TextExtractionResult(bool Success, string Text, int? PageCount, string? ErrorCode, string? ErrorMessage, string? TerminalStatus)
         {
-            public static TextExtractionResult Ok(string text, int? pageCount) => new(true, text, pageCount, null, null);
-            public static TextExtractionResult Fail(string errorCode, string errorMessage) => new(false, string.Empty, null, errorCode, errorMessage);
+            public static TextExtractionResult Ok(string text, int? pageCount) => new(true, text, pageCount, null, null, null);
+            public static TextExtractionResult Fail(string errorCode, string errorMessage, string terminalStatus) => new(false, string.Empty, null, errorCode, errorMessage, terminalStatus);
         }
 
         private sealed record TextQualityResult(bool IsUsable, string? Message)
