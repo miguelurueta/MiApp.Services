@@ -121,6 +121,9 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Constructoras
             Add(p.UTIL_FIR_MASTER_ELIMINA_REGISTRO_FIRMA, DocuArchiPermissionsGD.FIR_MASTER_ELIMINA_REGISTRO);
 
             Add(p.UTILGCOROptionHCarchivaTramite, DocuArchiPermissionsGD.COR_ARCHIVA_TRAMITE);
+            Add(p.UTIL_GCOR_CTX_HIST_INDEX_ESTADO, DocuArchiPermissionsGD.GCOR_CTX_HIST_INDEX_ESTADO);
+            Add(p.UTIL_GCOR_CTX_HIST_INDEX_REINDEXAR, DocuArchiPermissionsGD.GCOR_CTX_HIST_INDEX_REINDEXAR);
+            Add(p.UTIL_GCOR_CTX_HIST_INDEX_OPERAR, DocuArchiPermissionsGD.GCOR_CTX_HIST_INDEX_OPERAR);
 
             return claims;
         }

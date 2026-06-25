@@ -97,5 +97,10 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Permisos
 
         // Correspondencia
         public const string COR_ARCHIVA_TRAMITE = "gd.cor.archiva.tramite";
+
+        // Contexto historico de respuestas
+        public const string GCOR_CTX_HIST_INDEX_ESTADO = "gcor.ctxhist.index.estado";
+        public const string GCOR_CTX_HIST_INDEX_REINDEXAR = "gcor.ctxhist.index.reindexar";
+        public const string GCOR_CTX_HIST_INDEX_OPERAR = "gcor.ctxhist.index.operar";
     }
 }
