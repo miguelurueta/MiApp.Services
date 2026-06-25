@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestionCorrespondencia.AgentContext.ContextoHistorico;
 using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.Backfill;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.Incremental;
 using Microsoft.Extensions.Logging;
 
@@ -20,6 +21,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private readonly IRespuestaHistoricalIndexOperationRepository _operationRepository;
         private readonly IRespuestaHistoricalContextEventRepository _eventRepository;
         private readonly IRespuestaHistoricalContextCheckpointRepository _checkpointRepository;
+        private readonly IRespuestaHistoricalDocumentIndexRepository _documentIndexRepository;
+        private readonly IRespuestaHistoricalDocumentExtractionAdminService _documentExtractionAdminService;
         private readonly ILogger<RespuestaHistoricalContextIndexacionAdminService> _logger;
 
         public RespuestaHistoricalContextIndexacionAdminService(
@@ -28,6 +31,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             IRespuestaHistoricalIndexOperationRepository operationRepository,
             IRespuestaHistoricalContextEventRepository eventRepository,
             IRespuestaHistoricalContextCheckpointRepository checkpointRepository,
+            IRespuestaHistoricalDocumentIndexRepository documentIndexRepository,
+            IRespuestaHistoricalDocumentExtractionAdminService documentExtractionAdminService,
             ILogger<RespuestaHistoricalContextIndexacionAdminService> logger)
         {
             _backfillService = backfillService;
@@ -35,6 +40,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             _operationRepository = operationRepository;
             _eventRepository = eventRepository;
             _checkpointRepository = checkpointRepository;
+            _documentIndexRepository = documentIndexRepository;
+            _documentExtractionAdminService = documentExtractionAdminService;
             _logger = logger;
         }
 
@@ -151,7 +158,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         }
 
         public async Task<AppResponses<RespuestaHistoricalIndexacionStatusResponseDto>> GetStatusAsync(
-            RespuestaHistoricalIndexacionAdminContext context)
+            RespuestaHistoricalIndexacionAdminContext context,
+            RespuestaHistoricalIndexacionStatusRequestDto? request = null)
         {
             var operations = await _operationRepository.GetRecentAsync(50, context.DefaultDbAlias, context.RequestId);
             var checkpoints = await _checkpointRepository.GetRecentAsync(20, context.DefaultDbAlias, context.RequestId);
@@ -192,6 +200,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     .ToList()
             };
 
+            await PopulateDocumentStatusAsync(response, request, context);
             return Success(response, "OK", context.RequestId, "success");
         }
 
@@ -199,6 +208,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             RespuestaHistoricalRetryFailedRequestDto request,
             RespuestaHistoricalIndexacionAdminContext context)
         {
+            if (string.Equals(request.Scope, "document_extraction", StringComparison.OrdinalIgnoreCase))
+            {
+                return await RetryDocumentExtractionAsync(request, context);
+            }
+
             var validation = ValidateMutableRequest(request.Force, request.Reason, context, request.MaxRegistros, MaxRetryRecords);
             if (!validation.success)
             {
@@ -260,6 +274,115 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             }
 
             return Success(response, "OK", context.RequestId, response.Failed > 0 ? "partial" : "success");
+        }
+
+        private async Task PopulateDocumentStatusAsync(
+            RespuestaHistoricalIndexacionStatusResponseDto response,
+            RespuestaHistoricalIndexacionStatusRequestDto? request,
+            RespuestaHistoricalIndexacionAdminContext context)
+        {
+            if (request == null
+                || (!request.IdRespuestaRadicado.HasValue
+                    && !request.DesdeIdRespuestaRadicado.HasValue
+                    && !request.HastaIdRespuestaRadicado.HasValue
+                    && !request.StableSourceIds.Any(x => !string.IsNullOrWhiteSpace(x))))
+            {
+                return;
+            }
+
+            var statuses = NormalizeDocumentStatuses(request.Estados);
+            AppResponses<List<RespuestaHistoricalDocumentIndexRecord>> result;
+            if (request.StableSourceIds.Any(x => !string.IsNullOrWhiteSpace(x)))
+            {
+                result = await _documentIndexRepository.SearchByStableSourceIdsAsync(
+                    request.StableSourceIds,
+                    context.DefaultDbAlias,
+                    context.RequestId);
+            }
+            else
+            {
+                var desde = request.IdRespuestaRadicado ?? request.DesdeIdRespuestaRadicado.GetValueOrDefault();
+                var hasta = request.IdRespuestaRadicado ?? request.HastaIdRespuestaRadicado.GetValueOrDefault(desde);
+                if (desde <= 0 || hasta < desde)
+                {
+                    return;
+                }
+
+                result = await _documentIndexRepository.SearchByRangeAsync(
+                    desde,
+                    hasta,
+                    statuses,
+                    Math.Clamp(request.MaxDocumentos, 1, 1000),
+                    context.DefaultDbAlias,
+                    context.RequestId);
+            }
+
+            var rows = (result.data ?? [])
+                .Where(x => statuses.Count == 0 || statuses.Contains(x.extraction_status, StringComparer.OrdinalIgnoreCase))
+                .Take(Math.Clamp(request.MaxDocumentos, 1, 1000))
+                .ToList();
+
+            response.Documentos = rows.Count;
+            response.DocumentosPendientes = Count(rows, RespuestaHistoricalDocumentExtractionStatuses.Pending);
+            response.DocumentosListos = Count(rows, RespuestaHistoricalDocumentExtractionStatuses.Ready);
+            response.DocumentosFallidos = Count(rows, RespuestaHistoricalDocumentExtractionStatuses.Failed);
+            response.DocumentosPendientesOcr = Count(rows, RespuestaHistoricalDocumentExtractionStatuses.PendingOcr);
+            response.DocumentosNoSoportados = Count(rows, RespuestaHistoricalDocumentExtractionStatuses.Unsupported);
+            response.DocumentosOmitidos = Count(rows, RespuestaHistoricalDocumentExtractionStatuses.Skipped)
+                + Count(rows, RespuestaHistoricalDocumentExtractionStatuses.SkippedDuplicate);
+            response.Fragmentos = rows.Sum(x => x.fragment_count.GetValueOrDefault());
+            var persistedFragments = await _documentIndexRepository.CountFragmentsByDocumentContextIdsAsync(
+                rows.Select(x => x.id).ToList(),
+                context.DefaultDbAlias,
+                context.RequestId);
+            response.FragmentosPersistidos = persistedFragments.success ? persistedFragments.data : 0;
+            response.DocumentosPorEstado = rows
+                .GroupBy(x => x.extraction_status ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .Select(x => new RespuestaHistoricalIndexacionDocumentStatusDto { Estado = x.Key, Total = x.Count() })
+                .OrderBy(x => x.Estado, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private async Task<AppResponses<RespuestaHistoricalIndexacionOperationResponseDto>> RetryDocumentExtractionAsync(
+            RespuestaHistoricalRetryFailedRequestDto request,
+            RespuestaHistoricalIndexacionAdminContext context)
+        {
+            var maxRegistros = Math.Clamp(request.MaxRegistros, 1, 20);
+            var extraction = await _documentExtractionAdminService.RunAsync(new RespuestaHistoricalDocumentExtractionRunRequestDto
+            {
+                DesdeIdRespuestaRadicado = request.DesdeIdRespuestaRadicado,
+                HastaIdRespuestaRadicado = request.HastaIdRespuestaRadicado,
+                StableSourceIds = request.StableSourceIds,
+                Estados = [RespuestaHistoricalDocumentExtractionStatuses.Failed],
+                MaxDocumentos = maxRegistros,
+                BatchSize = maxRegistros,
+                Force = request.Force,
+                Reason = request.Reason
+            }, context);
+
+            var data = extraction.data ?? new RespuestaHistoricalDocumentExtractionRunResponseDto
+            {
+                RequestId = context.RequestId,
+                OperationId = CreateOperationId("retry-doc")
+            };
+
+            var response = new RespuestaHistoricalIndexacionOperationResponseDto
+            {
+                RequestId = context.RequestId,
+                OperationId = data.OperationId,
+                Status = extraction.success ? data.Status : "failed",
+                Mode = "retry_failed_document_extraction",
+                Force = request.Force,
+                Processed = data.Processed,
+                Skipped = data.Skipped,
+                Failed = data.Failed,
+                Warnings = data.Warnings,
+                Errors = extraction.errors?.OfType<AppError>().Select(x => x.Code ?? x.Message).ToList() ?? []
+            };
+
+            return extraction.success
+                ? Success(response, "OK", context.RequestId, data.Failed > 0 ? "partial" : "success")
+                : Failure(response, context.RequestId, response.Errors.FirstOrDefault() ?? "CTX_HIST_DOC_RETRY_FAILED", extraction.message);
         }
 
         private static AppResponses<RespuestaHistoricalIndexacionOperationResponseDto> MapBackfillResult(
@@ -403,6 +526,33 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             return checkpoint.last_id_respuesta_radicado?.ToString()
                 ?? checkpoint.last_source_updated_at?.ToString("O")
                 ?? checkpoint.last_event_id?.ToString();
+        }
+
+        private static List<string> NormalizeDocumentStatuses(IReadOnlyCollection<string> statuses)
+        {
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                RespuestaHistoricalDocumentExtractionStatuses.Pending,
+                RespuestaHistoricalDocumentExtractionStatuses.Failed,
+                RespuestaHistoricalDocumentExtractionStatuses.Ready,
+                RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
+                RespuestaHistoricalDocumentExtractionStatuses.Unsupported,
+                RespuestaHistoricalDocumentExtractionStatuses.Skipped,
+                RespuestaHistoricalDocumentExtractionStatuses.SkippedDuplicate
+            };
+
+            return statuses
+                .Where(x => allowed.Contains(x))
+                .Select(x => x.Trim().ToLowerInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static int Count(
+            IReadOnlyCollection<RespuestaHistoricalDocumentIndexRecord> rows,
+            string status)
+        {
+            return rows.Count(x => string.Equals(x.extraction_status, status, StringComparison.OrdinalIgnoreCase));
         }
 
         private static string CreateOperationId(string mode)
