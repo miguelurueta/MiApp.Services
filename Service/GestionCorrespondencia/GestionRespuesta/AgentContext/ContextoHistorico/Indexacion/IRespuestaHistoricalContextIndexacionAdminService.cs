@@ -18,7 +18,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             RespuestaHistoricalIndexacionAdminContext context);
 
         Task<AppResponses<RespuestaHistoricalIndexacionStatusResponseDto>> GetStatusAsync(
-            RespuestaHistoricalIndexacionAdminContext context);
+            RespuestaHistoricalIndexacionAdminContext context,
+            RespuestaHistoricalIndexacionStatusRequestDto? request = null);
 
         Task<AppResponses<RespuestaHistoricalIndexacionOperationResponseDto>> RetryFailedAsync(
             RespuestaHistoricalRetryFailedRequestDto request,

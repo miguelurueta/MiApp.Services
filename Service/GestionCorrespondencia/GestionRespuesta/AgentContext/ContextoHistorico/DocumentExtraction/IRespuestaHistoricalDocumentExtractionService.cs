@@ -193,6 +193,23 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     return await PersistTerminalAsync(record, options, RespuestaHistoricalDocumentExtractionStatuses.Failed, extraction.ErrorCode, extraction.ErrorMessage, hash, [], location.Paginas, sw, extension);
                 }
 
+                var quality = EvaluateTextQuality(extraction.Text);
+                if (!quality.IsUsable)
+                {
+                    return await PersistTerminalAsync(
+                        record,
+                        options,
+                        RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
+                        "CTX_HIST_DOC_LOW_TEXT_QUALITY",
+                        quality.Message,
+                        hash,
+                        [],
+                        extraction.PageCount ?? location.Paginas,
+                        sw,
+                        extension,
+                        extraction.Text.Length);
+                }
+
                 var fragments = BuildFragments(stableSourceId, extraction.Text, options.FragmentMaxChars, options.MaxFragments);
                 return await PersistTerminalAsync(record, options, RespuestaHistoricalDocumentExtractionStatuses.Ready, null, null, hash, fragments, extraction.PageCount ?? location.Paginas, sw, extension, extraction.Text.Length);
             }
@@ -223,6 +240,15 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             var sanitizedError = Sanitize(errorMessage);
             if (!options.DryRun)
             {
+                if (ShouldClearFragments(status, fragments, record))
+                {
+                    var clearResult = await ClearFragmentsAsync(record, options);
+                    if (!clearResult.success)
+                    {
+                        return BuildItem(record.stable_source_id, record, RespuestaHistoricalDocumentExtractionStatuses.Failed, "CTX_HIST_DOC_FRAGMENT_CLEAR_FAILED", sw, extension);
+                    }
+                }
+
                 var metadata = new
                 {
                     extension,
@@ -231,7 +257,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     max_extracted_chars = options.MaxExtractedChars
                 };
 
-                await _documentIndexRepository.UpdateExtractionAsync(new RespuestaHistoricalDocumentIndexRecord
+                var updateResult = await _documentIndexRepository.UpdateExtractionAsync(new RespuestaHistoricalDocumentIndexRecord
                 {
                     stable_source_id = record.stable_source_id,
                     content_hash = contentHash,
@@ -247,24 +273,33 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     version = record.version <= 0 ? 1 : record.version + 1
                 }, options.DefaultDbAlias, options.RequestId);
 
+                if (!updateResult.success)
+                {
+                    return BuildItem(record.stable_source_id, record, RespuestaHistoricalDocumentExtractionStatuses.Failed, "CTX_HIST_DOC_INDEX_UPDATE_FAILED", sw, extension);
+                }
+
                 if (string.Equals(status, RespuestaHistoricalDocumentExtractionStatuses.Ready, StringComparison.OrdinalIgnoreCase)
                     && record.id > 0
-                    && !options.Force
-                    && record.fragment_count.GetValueOrDefault() == 0)
+                    && fragments.Count > 0
+                    && (options.Force || record.fragment_count.GetValueOrDefault() == 0))
                 {
-                    foreach (var fragment in fragments)
+                    var fragmentsResult = await PersistFragmentsAsync(record, options, fragments, extension);
+                    if (!fragmentsResult.success)
                     {
-                        await _documentIndexRepository.InsertFragmentAsync(new RespuestaHistoricalDocumentFragmentRecord
+                        var fragmentErrorMessage = Sanitize(fragmentsResult.message ?? "No fue posible persistir fragmentos documentales");
+                        await _documentIndexRepository.UpdateExtractionAsync(new RespuestaHistoricalDocumentIndexRecord
                         {
-                            document_context_id = record.id,
                             stable_source_id = record.stable_source_id,
-                            fragment_id = fragment.FragmentId,
-                            sequence = fragment.Sequence,
-                            fragment_text = fragment.Text,
-                            token_estimate = Math.Max(1, fragment.Text.Length / 4),
-                            metadata_json = JsonSerializer.Serialize(new { extension }, JsonOptions),
-                            created_at = DateTime.UtcNow
+                            extraction_status = RespuestaHistoricalDocumentExtractionStatuses.Failed,
+                            extraction_error_code = "CTX_HIST_DOC_FRAGMENT_PERSIST_FAILED",
+                            extraction_error_message = fragmentErrorMessage,
+                            fragment_count = 0,
+                            last_attempt_at = DateTime.UtcNow,
+                            version = record.version <= 0 ? 1 : record.version + 1
                         }, options.DefaultDbAlias, options.RequestId);
+
+                        await InsertEventAsync(options, record, RespuestaHistoricalDocumentExtractionStatuses.Failed, "CTX_HIST_DOC_FRAGMENT_PERSIST_FAILED", fragmentErrorMessage);
+                        return BuildItem(record.stable_source_id, record, RespuestaHistoricalDocumentExtractionStatuses.Failed, "CTX_HIST_DOC_FRAGMENT_PERSIST_FAILED", sw, extension);
                     }
                 }
 
@@ -272,6 +307,95 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             }
 
             return BuildItem(record.stable_source_id, record, status, errorCode, sw, extension, fragments.Count, extractedChars);
+        }
+
+        private static bool ShouldClearFragments(
+            string status,
+            List<RespuestaHistoricalDocumentExtractionFragment> fragments,
+            RespuestaHistoricalDocumentIndexRecord record)
+        {
+            if (record.id <= 0)
+            {
+                return false;
+            }
+
+            return !string.Equals(status, RespuestaHistoricalDocumentExtractionStatuses.Ready, StringComparison.OrdinalIgnoreCase)
+                || fragments.Count == 0;
+        }
+
+        private async Task<AppResponses<int>> ClearFragmentsAsync(
+            RespuestaHistoricalDocumentIndexRecord record,
+            RespuestaHistoricalDocumentExtractionOptions options)
+        {
+            var existingFragments = await _documentIndexRepository.CountFragmentsByDocumentContextIdsAsync([record.id], options.DefaultDbAlias, options.RequestId);
+            if (!existingFragments.success)
+            {
+                return existingFragments;
+            }
+
+            if (existingFragments.data <= 0)
+            {
+                return new AppResponses<int>
+                {
+                    success = true,
+                    message = "No existen fragmentos previos",
+                    data = 0,
+                    meta = new AppMeta { Status = "success", RequestId = options.RequestId, Total = 0 },
+                    errors = []
+                };
+            }
+
+            return await _documentIndexRepository.DeleteFragmentsByDocumentContextIdAsync(record.id, options.DefaultDbAlias, options.RequestId);
+        }
+
+        private async Task<AppResponses<int>> PersistFragmentsAsync(
+            RespuestaHistoricalDocumentIndexRecord record,
+            RespuestaHistoricalDocumentExtractionOptions options,
+            List<RespuestaHistoricalDocumentExtractionFragment> fragments,
+            string? extension)
+        {
+            if (options.Force)
+            {
+                var clearResult = await ClearFragmentsAsync(record, options);
+                if (!clearResult.success)
+                {
+                    return clearResult;
+                }
+            }
+
+            var inserted = 0;
+            foreach (var fragment in fragments)
+            {
+                var insertResult = await _documentIndexRepository.InsertFragmentAsync(new RespuestaHistoricalDocumentFragmentRecord
+                {
+                    document_context_id = record.id,
+                    stable_source_id = record.stable_source_id,
+                    stable_source_hash = ComputeStableSourceHash(record.stable_source_id),
+                    fragment_id = fragment.FragmentId,
+                    fragment_hash = ComputeFragmentHash(record.stable_source_id, fragment),
+                    sequence = fragment.Sequence,
+                    fragment_text = fragment.Text,
+                    token_estimate = Math.Max(1, fragment.Text.Length / 4),
+                    metadata_json = JsonSerializer.Serialize(new { extension }, JsonOptions),
+                    created_at = DateTime.UtcNow
+                }, options.DefaultDbAlias, options.RequestId);
+
+                if (!insertResult.success)
+                {
+                    return insertResult;
+                }
+
+                inserted += Math.Max(1, insertResult.data);
+            }
+
+            return new AppResponses<int>
+            {
+                success = true,
+                message = "OK",
+                data = inserted,
+                meta = new AppMeta { Status = "success", RequestId = options.RequestId, Total = inserted },
+                errors = []
+            };
         }
 
         private async Task<FileResolutionResult> ResolveDocumentFileAsync(
@@ -596,6 +720,97 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
         }
 
+        private static string ComputeStableSourceHash(string stableSourceId)
+        {
+            var bytes = Encoding.UTF8.GetBytes(stableSourceId ?? string.Empty);
+            return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        }
+
+        private static string ComputeFragmentHash(string stableSourceId, RespuestaHistoricalDocumentExtractionFragment fragment)
+        {
+            var source = $"{stableSourceId ?? string.Empty}|{fragment.Sequence}|{fragment.Text}";
+            var bytes = Encoding.UTF8.GetBytes(source);
+            return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        }
+
+        private static TextQualityResult EvaluateTextQuality(string? text)
+        {
+            var normalized = SanitizeExtractedText(text, int.MaxValue);
+            if (normalized.Length < 40)
+            {
+                return TextQualityResult.NotUsable("Texto extraido insuficiente; requiere OCR");
+            }
+
+            var suspicious = 0;
+            var latin1Noise = 0;
+            var readable = 0;
+            var content = 0;
+            foreach (var ch in normalized)
+            {
+                if (!char.IsWhiteSpace(ch))
+                {
+                    content++;
+                }
+
+                if (char.IsLetterOrDigit(ch)
+                    || char.IsWhiteSpace(ch)
+                    || ch is '.' or ',' or ':' or ';' or '-' or '_' or '/' or '(' or ')' or '#')
+                {
+                    readable++;
+                }
+
+                if (IsCorruptExtractionChar(ch))
+                {
+                    suspicious++;
+                }
+
+                if (IsLatin1NoiseChar(ch))
+                {
+                    latin1Noise++;
+                }
+            }
+
+            if (content == 0)
+            {
+                return TextQualityResult.NotUsable("Texto extraido vacio; requiere OCR");
+            }
+
+            var suspiciousRatio = (double)suspicious / content;
+            var readableRatio = (double)readable / normalized.Length;
+            if ((suspicious >= 12 && suspiciousRatio >= 0.02)
+                || (latin1Noise >= 20 && readableRatio < 0.85)
+                || (normalized.Length >= 120 && latin1Noise >= 12 && suspiciousRatio >= 0.015))
+            {
+                return TextQualityResult.NotUsable("Texto extraido con baja calidad o posible codificacion corrupta; requiere OCR");
+            }
+
+            return TextQualityResult.Usable();
+        }
+
+        private static bool IsCorruptExtractionChar(char ch)
+        {
+            return ch == '\uFFFD'
+                || ch == '�'
+                || ch == 'ï'
+                || char.IsControl(ch)
+                || IsPrivateUseGlyph(ch)
+                || IsLatin1NoiseChar(ch);
+        }
+
+        private static bool IsLatin1NoiseChar(char ch)
+        {
+            return ch is >= '\u00A1' and <= '\u00BF'
+                or '\u00D7'
+                or '\u00F7'
+                or '\u00DE'
+                or '\u00FE';
+        }
+
+        private static bool IsPrivateUseGlyph(char ch)
+        {
+            return ch is >= '\uE000' and <= '\uF8FF';
+        }
+
         private static bool IsImageExtension(string extension)
         {
             return extension is ".tif" or ".tiff" or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif";
@@ -654,6 +869,12 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         {
             public static TextExtractionResult Ok(string text, int? pageCount) => new(true, text, pageCount, null, null);
             public static TextExtractionResult Fail(string errorCode, string errorMessage) => new(false, string.Empty, null, errorCode, errorMessage);
+        }
+
+        private sealed record TextQualityResult(bool IsUsable, string? Message)
+        {
+            public static TextQualityResult Usable() => new(true, null);
+            public static TextQualityResult NotUsable(string message) => new(false, message);
         }
     }
 }
