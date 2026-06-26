@@ -1,0 +1,440 @@
+using System.Diagnostics;
+using System.Text;
+using iText.Kernel.Pdf;
+using iText.Kernel.Pdf.Canvas.Parser;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr
+{
+    public sealed class TesseractRespuestaHistoricalOcrEngine : IRespuestaHistoricalOcrEngine
+    {
+        private readonly RespuestaHistoricalOcrOptions _options;
+        private readonly ILogger<TesseractRespuestaHistoricalOcrEngine> _logger;
+
+        public TesseractRespuestaHistoricalOcrEngine(
+            IOptions<RespuestaHistoricalOcrOptions> options,
+            ILogger<TesseractRespuestaHistoricalOcrEngine> logger)
+        {
+            _options = options.Value;
+            _logger = logger;
+        }
+
+        public async Task<RespuestaHistoricalOcrResult> ExtractAsync(
+            RespuestaHistoricalOcrRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            var sw = Stopwatch.StartNew();
+            var provider = !string.IsNullOrWhiteSpace(request.OcrProvider)
+                ? request.OcrProvider.Trim()
+                : string.IsNullOrWhiteSpace(_options.Provider) ? "TesseractLocal" : _options.Provider.Trim();
+            var languages = string.IsNullOrWhiteSpace(_options.Languages) ? "spa+eng" : _options.Languages.Trim();
+
+            if (!_options.Enabled)
+            {
+                return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_DISABLED", "OCR deshabilitado por configuracion", provider, languages, sw.ElapsedMilliseconds, false);
+            }
+
+            if (string.IsNullOrWhiteSpace(request.FilePath) || !File.Exists(request.FilePath))
+            {
+                return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_SOURCE_NOT_FOUND", "Archivo fuente no disponible para OCR", provider, languages, sw.ElapsedMilliseconds);
+            }
+
+            var executable = string.IsNullOrWhiteSpace(_options.TesseractExecutablePath)
+                ? "tesseract"
+                : _options.TesseractExecutablePath.Trim();
+
+            if (Path.IsPathRooted(executable) && !File.Exists(executable))
+            {
+                return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_ENGINE_NOT_FOUND", "Motor OCR local no disponible", provider, languages, sw.ElapsedMilliseconds);
+            }
+
+            var artifactDirectory = CreateArtifactDirectory(request);
+            try
+            {
+                if (IsPdf(request))
+                {
+                    return await ExtractPdfAsync(request, artifactDirectory, provider, languages, sw, cancellationToken);
+                }
+
+                return await ExtractImageAsync(request, artifactDirectory, executable, provider, languages, sw, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                _logger.LogWarning(ex, "OCR unexpected failure requestId={RequestId} stableSourceId={StableSourceId}", request.RequestId, request.StableSourceId);
+                return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_FAILED", "OCR local fallo de forma controlada", provider, languages, sw.ElapsedMilliseconds);
+            }
+            finally
+            {
+                if (!_options.KeepArtifactsOnFailure && Directory.Exists(artifactDirectory))
+                {
+                    TryDeleteDirectory(artifactDirectory);
+                }
+            }
+        }
+
+        private async Task<RespuestaHistoricalOcrResult> ExtractImageAsync(
+            RespuestaHistoricalOcrRequest request,
+            string artifactDirectory,
+            string executable,
+            string provider,
+            string languages,
+            Stopwatch sw,
+            CancellationToken cancellationToken)
+        {
+            var outputBase = Path.Combine(artifactDirectory, "ocr-output");
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = executable,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true
+                };
+                startInfo.ArgumentList.Add(request.FilePath);
+                startInfo.ArgumentList.Add(outputBase);
+                startInfo.ArgumentList.Add("-l");
+                startInfo.ArgumentList.Add(languages);
+                startInfo.ArgumentList.Add("tsv");
+                startInfo.ArgumentList.Add("txt");
+
+                using var process = new Process { StartInfo = startInfo };
+                try
+                {
+                    process.Start();
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
+                {
+                    sw.Stop();
+                    return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_ENGINE_NOT_FOUND", "Motor OCR local no disponible", provider, languages, sw.ElapsedMilliseconds);
+                }
+
+                var stdOutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+                var stdErrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+                var timeout = TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 900));
+                var waitTask = process.WaitForExitAsync(cancellationToken);
+                var completed = await Task.WhenAny(waitTask, Task.Delay(timeout, cancellationToken));
+                if (!ReferenceEquals(completed, waitTask) && !process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    sw.Stop();
+                    return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_TIMEOUT", "OCR excedio el timeout configurado", provider, languages, sw.ElapsedMilliseconds);
+                }
+
+                var stdOut = await stdOutTask;
+                var stdErr = await stdErrTask;
+                if (process.ExitCode != 0)
+                {
+                    sw.Stop();
+                    _logger.LogWarning(
+                        "Tesseract OCR failed requestId={RequestId} stableSourceId={StableSourceId} exitCode={ExitCode} stderrLength={StderrLength} stdoutLength={StdoutLength}",
+                        request.RequestId,
+                        request.StableSourceId,
+                        process.ExitCode,
+                        stdErr?.Length ?? 0,
+                        stdOut?.Length ?? 0);
+                    return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_FAILED", "OCR local no pudo procesar el documento", provider, languages, sw.ElapsedMilliseconds);
+                }
+
+                var txtPath = outputBase + ".txt";
+                var tsvPath = outputBase + ".tsv";
+                var text = File.Exists(txtPath)
+                    ? await File.ReadAllTextAsync(txtPath, Encoding.UTF8, cancellationToken)
+                    : string.Empty;
+                var tsv = File.Exists(tsvPath)
+                    ? await File.ReadAllTextAsync(tsvPath, Encoding.UTF8, cancellationToken)
+                    : string.Empty;
+                var meanConfidence = RespuestaHistoricalOcrQualityEvaluator.CalculateMeanConfidence(tsv);
+                sw.Stop();
+
+                if (!RespuestaHistoricalOcrQualityEvaluator.Passes(text, meanConfidence, _options))
+                {
+                    return RespuestaHistoricalOcrResult.Fail(
+                        string.IsNullOrWhiteSpace(text) ? "CTX_HIST_OCR_NO_TEXT" : "CTX_HIST_OCR_LOW_CONFIDENCE",
+                        string.IsNullOrWhiteSpace(text) ? "OCR no produjo texto util" : "OCR produjo texto con baja confianza",
+                        provider,
+                        languages,
+                        sw.ElapsedMilliseconds);
+                }
+
+                if (!_options.KeepArtifactsOnSuccess)
+                {
+                    TryDeleteDirectory(artifactDirectory);
+                }
+
+                return RespuestaHistoricalOcrResult.Ok(text, provider, languages, meanConfidence, sw.ElapsedMilliseconds);
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                _logger.LogWarning(ex, "Tesseract OCR unexpected failure requestId={RequestId} stableSourceId={StableSourceId}", request.RequestId, request.StableSourceId);
+                return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_FAILED", "OCR local fallo de forma controlada", provider, languages, sw.ElapsedMilliseconds);
+            }
+        }
+
+        private async Task<RespuestaHistoricalOcrResult> ExtractPdfAsync(
+            RespuestaHistoricalOcrRequest request,
+            string artifactDirectory,
+            string provider,
+            string languages,
+            Stopwatch sw,
+            CancellationToken cancellationToken)
+        {
+            if (!string.Equals(provider, "OcrMyPdfLocal", StringComparison.OrdinalIgnoreCase))
+            {
+                sw.Stop();
+                return RespuestaHistoricalOcrResult.Fail(
+                    "CTX_HIST_OCR_PDF_PROVIDER_REQUIRED",
+                    "PDF escaneado requiere proveedor OcrMyPdfLocal",
+                    provider,
+                    languages,
+                    sw.ElapsedMilliseconds);
+            }
+
+            var executable = string.IsNullOrWhiteSpace(_options.OcrMyPdfExecutablePath)
+                ? "ocrmypdf"
+                : _options.OcrMyPdfExecutablePath.Trim();
+
+            if (Path.IsPathRooted(executable) && !File.Exists(executable))
+            {
+                sw.Stop();
+                return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_PDF_ENGINE_NOT_FOUND", "Motor OCR PDF local no disponible", provider, languages, sw.ElapsedMilliseconds);
+            }
+
+            var outputPdf = Path.Combine(artifactDirectory, "ocr-output.pdf");
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = executable,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true
+                };
+
+                if (_options.OcrMyPdfForceOcr)
+                {
+                    startInfo.ArgumentList.Add("--force-ocr");
+                }
+                else if (_options.OcrMyPdfRedoOcr)
+                {
+                    startInfo.ArgumentList.Add("--redo-ocr");
+                }
+                else if (_options.OcrMyPdfSkipText)
+                {
+                    startInfo.ArgumentList.Add("--skip-text");
+                }
+
+                if (_options.OcrMyPdfDeskew && (_options.OcrMyPdfForceOcr || !_options.OcrMyPdfRedoOcr))
+                {
+                    startInfo.ArgumentList.Add("--deskew");
+                }
+
+                startInfo.ArgumentList.Add("--optimize");
+                startInfo.ArgumentList.Add(Math.Clamp(_options.OcrMyPdfOptimize, 0, 3).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                startInfo.ArgumentList.Add("--jobs");
+                startInfo.ArgumentList.Add(Math.Clamp(_options.OcrMyPdfJobs, 1, 8).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                startInfo.ArgumentList.Add("-l");
+                startInfo.ArgumentList.Add(languages);
+                startInfo.ArgumentList.Add(request.FilePath);
+                startInfo.ArgumentList.Add(outputPdf);
+                AppendToolDirectoryToPath(startInfo, _options.TesseractExecutablePath);
+                AppendToolDirectoryToPath(startInfo, _options.OcrMyPdfExecutablePath);
+                AppendToolDirectoryToPath(startInfo, _options.GhostscriptExecutablePath);
+
+                using var process = new Process { StartInfo = startInfo };
+                try
+                {
+                    process.Start();
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
+                {
+                    sw.Stop();
+                    return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_PDF_ENGINE_NOT_FOUND", "Motor OCR PDF local no disponible", provider, languages, sw.ElapsedMilliseconds);
+                }
+
+                var stdOutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+                var stdErrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+                var timeout = TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 1800));
+                var waitTask = process.WaitForExitAsync(cancellationToken);
+                var completed = await Task.WhenAny(waitTask, Task.Delay(timeout, cancellationToken));
+                if (!ReferenceEquals(completed, waitTask) && !process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    sw.Stop();
+                    return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_TIMEOUT", "OCR PDF excedio el timeout configurado", provider, languages, sw.ElapsedMilliseconds);
+                }
+
+                var stdOut = await stdOutTask;
+                var stdErr = await stdErrTask;
+                if (process.ExitCode != 0 || !File.Exists(outputPdf))
+                {
+                    sw.Stop();
+                    WriteToolOutput(Path.Combine(artifactDirectory, "ocrmypdf.stdout.log"), stdOut);
+                    WriteToolOutput(Path.Combine(artifactDirectory, "ocrmypdf.stderr.log"), stdErr);
+                    _logger.LogWarning(
+                        "OCRmyPDF failed requestId={RequestId} stableSourceId={StableSourceId} exitCode={ExitCode} stderrLength={StderrLength} stdoutLength={StdoutLength}",
+                        request.RequestId,
+                        request.StableSourceId,
+                        process.ExitCode,
+                        stdErr?.Length ?? 0,
+                        stdOut?.Length ?? 0);
+                    return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_PDF_FAILED", "OCR PDF local no pudo procesar el documento", provider, languages, sw.ElapsedMilliseconds);
+                }
+
+                var text = ExtractPdfText(outputPdf, request.MaxChars);
+                sw.Stop();
+                if (!RespuestaHistoricalOcrQualityEvaluator.Passes(text, null, _options))
+                {
+                    return RespuestaHistoricalOcrResult.Fail(
+                        string.IsNullOrWhiteSpace(text) ? "CTX_HIST_OCR_NO_TEXT" : "CTX_HIST_OCR_LOW_CONFIDENCE",
+                        string.IsNullOrWhiteSpace(text) ? "OCR PDF no produjo texto util" : "OCR PDF produjo texto con baja confianza",
+                        provider,
+                        languages,
+                        sw.ElapsedMilliseconds);
+                }
+
+                if (!_options.KeepArtifactsOnSuccess)
+                {
+                    TryDeleteDirectory(artifactDirectory);
+                }
+
+                return RespuestaHistoricalOcrResult.Ok(text, provider, languages, null, sw.ElapsedMilliseconds);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                _logger.LogWarning(ex, "OCRmyPDF unexpected failure requestId={RequestId} stableSourceId={StableSourceId}", request.RequestId, request.StableSourceId);
+                return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_PDF_FAILED", "OCR PDF local fallo de forma controlada", provider, languages, sw.ElapsedMilliseconds);
+            }
+        }
+
+        private static void WriteToolOutput(string path, string? content)
+        {
+            try
+            {
+                File.WriteAllText(path, TruncateToolOutput(content), Encoding.UTF8);
+            }
+            catch
+            {
+                // Diagnostic artifact only; OCR result is still persisted through operational status.
+            }
+        }
+
+        private static string TruncateToolOutput(string? content)
+        {
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                return string.Empty;
+            }
+
+            const int maxLength = 4000;
+            return content.Length <= maxLength
+                ? content
+                : content.Substring(0, maxLength);
+        }
+
+        private static bool IsPdf(RespuestaHistoricalOcrRequest request)
+        {
+            var extension = string.IsNullOrWhiteSpace(request.Extension)
+                ? Path.GetExtension(request.FilePath)
+                : request.Extension;
+            return string.Equals(extension, ".pdf", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ExtractPdfText(string filePath, int maxChars)
+        {
+            using var reader = new PdfReader(filePath);
+            using var pdf = new PdfDocument(reader);
+            var builder = new StringBuilder();
+            for (var page = 1; page <= pdf.GetNumberOfPages(); page++)
+            {
+                var text = PdfTextExtractor.GetTextFromPage(pdf.GetPage(page));
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    builder.AppendLine(text);
+                }
+
+                if (builder.Length >= maxChars)
+                {
+                    break;
+                }
+            }
+
+            return builder.Length > maxChars ? builder.ToString(0, maxChars) : builder.ToString();
+        }
+
+        private static void AppendToolDirectoryToPath(ProcessStartInfo startInfo, string? executablePath)
+        {
+            if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathRooted(executablePath))
+            {
+                return;
+            }
+
+            var directory = Path.GetDirectoryName(executablePath);
+            if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            {
+                return;
+            }
+
+            const string pathKey = "PATH";
+            var current = startInfo.Environment.TryGetValue(pathKey, out var value)
+                ? value
+                : Environment.GetEnvironmentVariable(pathKey) ?? string.Empty;
+
+            if (current.Split(Path.PathSeparator).Any(x => string.Equals(x.Trim(), directory, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            startInfo.Environment[pathKey] = string.IsNullOrWhiteSpace(current)
+                ? directory
+                : $"{directory}{Path.PathSeparator}{current}";
+        }
+
+        private string CreateArtifactDirectory(RespuestaHistoricalOcrRequest request)
+        {
+            var root = string.IsNullOrWhiteSpace(_options.ArtifactsRootPath)
+                ? Path.Combine(Path.GetTempPath(), "DocuArchiCore", "ContextoHistorico", "OcrArtifacts")
+                : _options.ArtifactsRootPath.Trim();
+            var fullRoot = Path.GetFullPath(root);
+            Directory.CreateDirectory(fullRoot);
+            var safeName = $"{DateTime.UtcNow:yyyyMMddHHmmssfff}-{request.DocumentContextId}-{Guid.NewGuid():N}";
+            var directory = Path.GetFullPath(Path.Combine(fullRoot, safeName));
+            if (!directory.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Ruta de artefacto OCR invalida");
+            }
+
+            Directory.CreateDirectory(directory);
+            return directory;
+        }
+
+        private static void TryDeleteDirectory(string directory)
+        {
+            try
+            {
+                if (Directory.Exists(directory))
+                {
+                    Directory.Delete(directory, recursive: true);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup; operational artifacts can be purged by scheduled maintenance.
+            }
+        }
+    }
+}

@@ -105,6 +105,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 MaxExtractedChars = request.MaxExtractedChars,
                 FragmentMaxChars = request.FragmentMaxChars,
                 MaxFragments = request.MaxFragments,
+                IncludeOcr = request.IncludeOcr,
+                OcrProvider = request.OcrProvider,
                 DryRun = request.DryRun,
                 Force = request.Force,
                 Reason = request.Reason
@@ -247,6 +249,10 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             response.Failed += result.FailedCount;
             response.Skipped += result.SkippedCount;
             response.FragmentCount += result.Items.Sum(x => x.FragmentCount);
+            response.OcrProcessed += result.OcrProcessedCount;
+            response.OcrReady += result.OcrReadyCount;
+            response.OcrPending += result.OcrPendingCount;
+            response.OcrFailed += result.OcrFailedCount;
             response.DurationMs = durationMs;
             response.Items.AddRange(result.Items.Select(MapItem));
         }
@@ -263,7 +269,10 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 Extension = item.Extension,
                 ExtractionStatus = item.ExtractionStatus,
                 ErrorCode = item.ErrorCode,
-                FragmentCount = item.FragmentCount
+                FragmentCount = item.FragmentCount,
+                OcrAttempted = item.OcrAttempted,
+                OcrProvider = item.OcrProvider,
+                OcrMeanConfidence = item.OcrMeanConfidence
             };
         }
 
@@ -330,6 +339,14 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             if (request.BatchSize <= 0 || request.BatchSize > MaxSynchronousDocuments)
             {
                 return Validation("batchSize", $"BatchSize debe estar entre 1 y {MaxSynchronousDocuments}", context.RequestId);
+            }
+
+            if (request.IncludeOcr
+                && !string.IsNullOrWhiteSpace(request.OcrProvider)
+                && !string.Equals(request.OcrProvider, "TesseractLocal", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(request.OcrProvider, "OcrMyPdfLocal", StringComparison.OrdinalIgnoreCase))
+            {
+                return Validation("ocrProvider", "Proveedor OCR no soportado en esta version", context.RequestId);
             }
 
             var hasStable = request.StableSourceIds.Any(x => !string.IsNullOrWhiteSpace(x));

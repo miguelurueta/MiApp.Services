@@ -13,6 +13,7 @@ using MiApp.Models.Models.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Office;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using Microsoft.Extensions.Logging;
@@ -38,6 +39,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private readonly IStorageFolderLegacyPolicy _folderPolicy;
         private readonly IStoragePathResolver _pathResolver;
         private readonly IRespuestaHistoricalOfficeTextExtractor _officeTextExtractor;
+        private readonly IRespuestaHistoricalOcrEngine _ocrEngine;
         private readonly ILogger<RespuestaHistoricalDocumentExtractionService> _logger;
 
         public RespuestaHistoricalDocumentExtractionService(
@@ -49,6 +51,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             IStorageFolderLegacyPolicy folderPolicy,
             IStoragePathResolver pathResolver,
             IRespuestaHistoricalOfficeTextExtractor officeTextExtractor,
+            IRespuestaHistoricalOcrEngine ocrEngine,
             ILogger<RespuestaHistoricalDocumentExtractionService> logger)
         {
             _documentIndexRepository = documentIndexRepository;
@@ -59,6 +62,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             _folderPolicy = folderPolicy;
             _pathResolver = pathResolver;
             _officeTextExtractor = officeTextExtractor;
+            _ocrEngine = ocrEngine;
             _logger = logger;
         }
 
@@ -183,6 +187,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 var hash = ComputeHash(resolution.FilePath!);
                 if (IsImageExtension(extension))
                 {
+                    if (options.IncludeOcr)
+                    {
+                        return await ExecuteOcrAndPersistAsync(record, options, resolution.FilePath!, hash, location.Paginas, sw, extension);
+                    }
+
                     return await PersistTerminalAsync(record, options, RespuestaHistoricalDocumentExtractionStatuses.PendingOcr, null, null, hash, [], location.Paginas, sw, extension);
                 }
 
@@ -210,6 +219,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 var quality = EvaluateTextQuality(extraction.Text);
                 if (!quality.IsUsable)
                 {
+                    if (options.IncludeOcr)
+                    {
+                        return await ExecuteOcrAndPersistAsync(record, options, resolution.FilePath!, hash, extraction.PageCount ?? location.Paginas, sw, extension);
+                    }
+
                     return await PersistTerminalAsync(
                         record,
                         options,
@@ -238,6 +252,89 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             }
         }
 
+        private async Task<RespuestaHistoricalDocumentExtractionItemResult> ExecuteOcrAndPersistAsync(
+            RespuestaHistoricalDocumentIndexRecord record,
+            RespuestaHistoricalDocumentExtractionOptions options,
+            string filePath,
+            string contentHash,
+            int? pageCount,
+            Stopwatch sw,
+            string extension)
+        {
+            if (!options.DryRun)
+            {
+                await InsertOcrEventAsync(options, record, "ocr_started", null, null, null);
+            }
+
+            var ocr = await _ocrEngine.ExtractAsync(new RespuestaHistoricalOcrRequest
+            {
+                FilePath = filePath,
+                Extension = extension,
+                OperationId = options.OperationId,
+                RequestId = options.RequestId,
+                OcrProvider = options.OcrProvider,
+                StableSourceId = record.stable_source_id,
+                DocumentContextId = record.id,
+                IdDocumento = record.id_documento,
+                Gabinete = record.gabinete,
+                MaxChars = options.MaxExtractedChars
+            });
+
+            if (!ocr.Success)
+            {
+                if (!options.DryRun)
+                {
+                    await InsertOcrEventAsync(options, record, "ocr_pending", ocr.ErrorCode, ocr.ErrorMessage, ocr);
+                }
+
+                return await PersistTerminalAsync(
+                    record,
+                    options,
+                    RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
+                    ocr.ErrorCode ?? "CTX_HIST_OCR_FAILED",
+                    ocr.ErrorMessage ?? "OCR no produjo texto util",
+                    contentHash,
+                    [],
+                    pageCount,
+                    sw,
+                    extension,
+                    0,
+                    ocr);
+            }
+
+            var normalized = SanitizeExtractedText(ocr.Text, options.MaxExtractedChars);
+            var quality = EvaluateTextQuality(normalized);
+            if (!quality.IsUsable)
+            {
+                if (!options.DryRun)
+                {
+                    await InsertOcrEventAsync(options, record, "ocr_low_quality", "CTX_HIST_OCR_LOW_CONFIDENCE", quality.Message, ocr);
+                }
+
+                return await PersistTerminalAsync(
+                    record,
+                    options,
+                    RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
+                    "CTX_HIST_OCR_LOW_CONFIDENCE",
+                    quality.Message,
+                    contentHash,
+                    [],
+                    pageCount,
+                    sw,
+                    extension,
+                    normalized.Length,
+                    ocr);
+            }
+
+            var fragments = BuildFragments(record.stable_source_id, normalized, options.FragmentMaxChars, options.MaxFragments);
+            if (!options.DryRun)
+            {
+                await InsertOcrEventAsync(options, record, "ocr_ready", null, null, ocr);
+            }
+
+            return await PersistTerminalAsync(record, options, RespuestaHistoricalDocumentExtractionStatuses.Ready, null, null, contentHash, fragments, pageCount, sw, extension, normalized.Length, ocr);
+        }
+
         private async Task<RespuestaHistoricalDocumentExtractionItemResult> PersistTerminalAsync(
             RespuestaHistoricalDocumentIndexRecord record,
             RespuestaHistoricalDocumentExtractionOptions options,
@@ -249,7 +346,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             int? pageCount,
             Stopwatch sw,
             string? extension = null,
-            int extractedChars = 0)
+            int extractedChars = 0,
+            RespuestaHistoricalOcrResult? ocr = null)
         {
             var sanitizedError = Sanitize(errorMessage);
             if (!options.DryRun)
@@ -268,7 +366,18 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     extension,
                     extracted_chars = extractedChars,
                     max_file_bytes = options.MaxFileBytes,
-                    max_extracted_chars = options.MaxExtractedChars
+                    max_extracted_chars = options.MaxExtractedChars,
+                    ocr = ocr == null
+                        ? null
+                        : new
+                        {
+                            attempted = true,
+                            provider = ocr.Provider,
+                            languages = ocr.Languages,
+                            mean_confidence = ocr.MeanConfidence,
+                            duration_ms = ocr.DurationMs,
+                            success = ocr.Success
+                        }
                 };
 
                 var updateResult = await _documentIndexRepository.UpdateExtractionAsync(new RespuestaHistoricalDocumentIndexRecord
@@ -298,7 +407,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     && fragments.Count > 0
                     && (options.Force || record.fragment_count.GetValueOrDefault() == 0))
                 {
-                    var fragmentsResult = await PersistFragmentsAsync(record, options, fragments, extension);
+                    var fragmentsResult = await PersistFragmentsAsync(record, options, fragments, extension, ocr);
                     if (!fragmentsResult.success)
                     {
                         var fragmentErrorMessage = Sanitize(fragmentsResult.message ?? "No fue posible persistir fragmentos documentales");
@@ -321,7 +430,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 await InsertEventAsync(options, record, status, errorCode, sanitizedError);
             }
 
-            return BuildItem(record.stable_source_id, record, status, errorCode, sw, extension, fragments.Count, extractedChars);
+            return BuildItem(record.stable_source_id, record, status, errorCode, sw, extension, fragments.Count, extractedChars, ocr);
         }
 
         private static bool ShouldClearFragments(
@@ -367,7 +476,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             RespuestaHistoricalDocumentIndexRecord record,
             RespuestaHistoricalDocumentExtractionOptions options,
             List<RespuestaHistoricalDocumentExtractionFragment> fragments,
-            string? extension)
+            string? extension,
+            RespuestaHistoricalOcrResult? ocr)
         {
             if (options.Force)
             {
@@ -391,7 +501,20 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     sequence = fragment.Sequence,
                     fragment_text = fragment.Text,
                     token_estimate = Math.Max(1, fragment.Text.Length / 4),
-                    metadata_json = JsonSerializer.Serialize(new { extension }, JsonOptions),
+                    metadata_json = JsonSerializer.Serialize(new
+                    {
+                        extension,
+                        ocr = ocr == null
+                            ? null
+                            : new
+                            {
+                                attempted = true,
+                                provider = ocr.Provider,
+                                languages = ocr.Languages,
+                                mean_confidence = ocr.MeanConfidence,
+                                duration_ms = ocr.DurationMs
+                            }
+                    }, JsonOptions),
                     created_at = DateTime.UtcNow
                 }, options.DefaultDbAlias, options.RequestId);
 
@@ -411,6 +534,37 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 meta = new AppMeta { Status = "success", RequestId = options.RequestId, Total = inserted },
                 errors = []
             };
+        }
+
+        private Task InsertOcrEventAsync(
+            RespuestaHistoricalDocumentExtractionOptions options,
+            RespuestaHistoricalDocumentIndexRecord record,
+            string eventStatus,
+            string? errorCode,
+            string? errorMessage,
+            RespuestaHistoricalOcrResult? ocr)
+        {
+            return _eventRepository.InsertAsync(new RespuestaHistoricalContextEventRecord
+            {
+                operation_id = options.OperationId,
+                event_type = "document_extraction_ocr",
+                event_status = eventStatus,
+                id_respuesta_radicado = record.id_respuesta_radicado,
+                id_anexo_respuesta = record.id_anexo_respuesta,
+                id_documento = record.id_documento,
+                gabinete = record.gabinete,
+                payload_json = JsonSerializer.Serialize(new
+                {
+                    record.stable_source_id,
+                    provider = ocr?.Provider ?? options.OcrProvider,
+                    mean_confidence = ocr?.MeanConfidence,
+                    duration_ms = ocr?.DurationMs
+                }, JsonOptions),
+                error_code = errorCode,
+                error_message = Sanitize(errorMessage),
+                created_at = DateTime.UtcNow,
+                processed_at = DateTime.UtcNow
+            }, options.DefaultDbAlias, options.RequestId);
         }
 
         private async Task<FileResolutionResult> ResolveDocumentFileAsync(
@@ -633,6 +787,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             options.MaxExtractedChars = Math.Clamp(options.MaxExtractedChars, 1, 500_000);
             options.FragmentMaxChars = Math.Clamp(options.FragmentMaxChars, 250, 8_000);
             options.MaxFragments = Math.Clamp(options.MaxFragments, 1, 500);
+            options.OcrProvider = string.IsNullOrWhiteSpace(options.OcrProvider) ? "TesseractLocal" : options.OcrProvider.Trim();
         }
 
         private static AppResponses<RespuestaHistoricalDocumentExtractionBatchResult> ValidateOptions(
@@ -688,6 +843,23 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             {
                 result.FailedCount++;
             }
+
+            if (result.Items.LastOrDefault() is { OcrAttempted: true } last)
+            {
+                result.OcrProcessedCount++;
+                if (string.Equals(last.ExtractionStatus, RespuestaHistoricalDocumentExtractionStatuses.Ready, StringComparison.OrdinalIgnoreCase))
+                {
+                    result.OcrReadyCount++;
+                }
+                else if (string.Equals(last.ExtractionStatus, RespuestaHistoricalDocumentExtractionStatuses.PendingOcr, StringComparison.OrdinalIgnoreCase))
+                {
+                    result.OcrPendingCount++;
+                }
+                else if (string.Equals(last.ExtractionStatus, RespuestaHistoricalDocumentExtractionStatuses.Failed, StringComparison.OrdinalIgnoreCase))
+                {
+                    result.OcrFailedCount++;
+                }
+            }
         }
 
         private static RespuestaHistoricalDocumentExtractionItemResult BuildItem(
@@ -698,7 +870,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             Stopwatch sw,
             string? extension = null,
             int fragmentCount = 0,
-            int extractedChars = 0)
+            int extractedChars = 0,
+            RespuestaHistoricalOcrResult? ocr = null)
         {
             sw.Stop();
             return new RespuestaHistoricalDocumentExtractionItemResult
@@ -712,6 +885,9 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 ErrorCode = errorCode,
                 FragmentCount = fragmentCount,
                 ExtractedChars = extractedChars,
+                OcrAttempted = ocr != null,
+                OcrProvider = ocr?.Provider,
+                OcrMeanConfidence = ocr?.MeanConfidence,
                 DurationMs = sw.ElapsedMilliseconds
             };
         }
