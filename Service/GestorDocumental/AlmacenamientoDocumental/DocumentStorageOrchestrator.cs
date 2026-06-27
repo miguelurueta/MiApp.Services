@@ -221,7 +221,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                                 IdRegistroProduccionDocumental = transactionResult.IdRegistroProduccionDocumental,
                                 NombreArchivoFinal = physicalStatus.NombreArchivoFinal,
                                 RequestId = context.RequestId,
-                                Estado = physicalStatus.Estado
+                                Estado = physicalStatus.Estado,
+                                AnexoRespuestaMutationReport = transactionResult.AnexoRespuestaMutationReport,
+                                IndexProviderKey = ResolveIndexProviderKey(context),
+                                IndexResolved = context.CabinetIndexResolution != null,
+                                IndexSourceTrace = context.CabinetIndexResolution?.SourceTrace,
+                                WorkflowLogInserted = transactionResult.WorkflowLogInserted,
+                                IdTareaWorkflow = context.Command?.StorageWorkflow?.IdTareaWorkflow,
+                                IdRutaWorkflow = context.Command?.StorageWorkflow?.IdRutaWorkflow
                             };
                         }
                         finally
@@ -469,6 +476,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
 
             return hasSeed || (context.Command?.StorageCamposIndexacion?.Count ?? 0) > 0;
+        }
+
+        private static string? ResolveIndexProviderKey(StorageContext context)
+        {
+            return context.Command?.StorageCabinetIndexSeed?.ProviderKey
+                ?? context.StorageCabinetIndexSeed?.ProviderKey
+                ?? context.CabinetIndexProviderContext?.ProviderKey
+                ?? context.CabinetIndexResolution?.SourceModule;
         }
 
         private sealed class NoOpCabinetIndexResolutionPoint : ICabinetIndexResolutionPoint

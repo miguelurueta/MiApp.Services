@@ -166,20 +166,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             perfContext,
                             () => _orchestrator.ExecuteAsync(context));
 
-                        var response = new AlmacenarDocumentoResponse
-                        {
-                            IdAlmacen = result.IdAlmacen,
-                            IdRegistroProduccionDocumental = result.IdRegistroProduccionDocumental,
-                            NombreArchivoFinal = result.NombreArchivoFinal,
-                            RequestId = requestId
-                        };
+                        var response = BuildResponse(result);
 
                         return new AppResponses<AlmacenarDocumentoResponse?>
                         {
                             success = true,
                             message = "OK",
                             data = response,
-                            meta = new AppMeta { Status = "success", RequestId = requestId },
+                            meta = new AppMeta { Status = "success", RequestId = requestId, ResponseVersion = "1.1" },
                             errors = Array.Empty<object>()
                         };
                     });
@@ -317,6 +311,71 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
 
             return null;
+        }
+
+        private static AlmacenarDocumentoResponse BuildResponse(AlmacenarDocumentoResult result)
+        {
+            return new AlmacenarDocumentoResponse
+            {
+                Documento = new AlmacenarDocumentoInfo
+                {
+                    IdAlmacen = result.IdAlmacen,
+                    IdRegistroProduccionDocumental = result.IdRegistroProduccionDocumental,
+                    NombreArchivoFinal = result.NombreArchivoFinal
+                },
+                AnexoRespuesta = BuildAnexoRespuestaResponse(result),
+                Indice = BuildIndiceResponse(result),
+                Workflow = BuildWorkflowResponse(result)
+            };
+        }
+
+        private static AlmacenarDocumentoAnexoRespuestaInfo? BuildAnexoRespuestaResponse(AlmacenarDocumentoResult result)
+        {
+            var report = result.AnexoRespuestaMutationReport;
+            if (report == null)
+            {
+                return null;
+            }
+
+            return new AlmacenarDocumentoAnexoRespuestaInfo
+            {
+                IdAnexoRespuesta = report.IdAnexoRespuesta,
+                IdRespuestaRadicado = report.IdRespuestaRadicado,
+                IdAlmacen = report.IdAlmacen,
+                NombreGabinete = report.NombreGabinete,
+                NombreArchivo = report.NombreArchivo,
+                Created = report.AnexoRespuestaCreated
+            };
+        }
+
+        private static AlmacenarDocumentoIndiceInfo? BuildIndiceResponse(AlmacenarDocumentoResult result)
+        {
+            if (!result.IndexResolved && string.IsNullOrWhiteSpace(result.IndexProviderKey))
+            {
+                return null;
+            }
+
+            return new AlmacenarDocumentoIndiceInfo
+            {
+                ProviderKey = result.IndexProviderKey ?? string.Empty,
+                Resolved = result.IndexResolved,
+                SourceTrace = result.IndexSourceTrace
+            };
+        }
+
+        private static AlmacenarDocumentoWorkflowInfo? BuildWorkflowResponse(AlmacenarDocumentoResult result)
+        {
+            if (!result.WorkflowLogInserted && result.IdTareaWorkflow == null && result.IdRutaWorkflow == null)
+            {
+                return null;
+            }
+
+            return new AlmacenarDocumentoWorkflowInfo
+            {
+                LogInserted = result.WorkflowLogInserted,
+                IdTareaWorkflow = result.IdTareaWorkflow,
+                IdRutaWorkflow = result.IdRutaWorkflow
+            };
         }
 
         private static StorageContext BuildStorageContext(

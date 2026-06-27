@@ -473,6 +473,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             {
                 var duplicateReport = _anexoRespuestaMutationReportBuilder.Build(
                     context.RequestId,
+                    existing.IdAnexoRespuesta,
                     anexoRespuesta.IdRespuestaRadicado,
                     idAlmacen,
                     context.NombreGabinete,
@@ -523,6 +524,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.Usuario);
                 var report = _anexoRespuestaMutationReportBuilder.Build(
                     context.RequestId,
+                    idAnexoRespuesta,
                     anexoRespuesta.IdRespuestaRadicado,
                     idAlmacen,
                     context.NombreGabinete,
