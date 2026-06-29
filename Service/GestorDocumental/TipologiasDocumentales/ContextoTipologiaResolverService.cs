@@ -167,9 +167,21 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                 return ContextoTipologiaResuelto.NoResuelto(contextoNormalizado);
             }
 
+            var nombreRutaWorkflow = string.IsNullOrWhiteSpace(request.NombreRutaWorkflow)
+                ? await _repository.SolicitaNombreRutaWorkflowAsync(
+                    request.IdRutaWf!.Value,
+                    defaultWorkflowDbAlias,
+                    requestId)
+                : request.NombreRutaWorkflow.Trim();
+
+            if (string.IsNullOrWhiteSpace(nombreRutaWorkflow))
+            {
+                return ContextoTipologiaResuelto.NoResuelto(contextoNormalizado);
+            }
+
             var nombreTramite = await _repository.SolicitaNombreTramiteWorkflowAsync(
                 request.IdTareaWf!.Value,
-                request.NombreRutaWorkflow!,
+                nombreRutaWorkflow,
                 nombreCampo,
                 defaultWorkflowDbAlias,
                 requestId);
@@ -214,8 +226,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
         {
             return HasPositiveValue(request.IdTareaWf)
                 && request.IdRutaWf.HasValue
-                && request.IdRutaWf.Value > 0
-                && !string.IsNullOrWhiteSpace(request.NombreRutaWorkflow);
+                && request.IdRutaWf.Value > 0;
         }
 
         private static bool IsTramiteContext(string contexto)
