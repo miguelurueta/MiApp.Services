@@ -13,7 +13,8 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             SolicitaListaTipologiasDocumentalesRequest request,
             string defaultDbAlias,
             string requestId,
-            int? usuarioId = null);
+            int? usuarioId = null,
+            string? defaultWorkflowDbAlias = null);
     }
 
     public sealed class ServiceSolicitaListaTipologiasDocumentales : IServiceSolicitaListaTipologiasDocumentales
@@ -36,13 +37,16 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
         };
 
         private readonly ISolicitaListaTipologiasDocumentalesRepository _repository;
+        private readonly IContextoTipologiaResolverService _contextoResolver;
         private readonly ILogger<ServiceSolicitaListaTipologiasDocumentales> _logger;
 
         public ServiceSolicitaListaTipologiasDocumentales(
             ISolicitaListaTipologiasDocumentalesRepository repository,
+            IContextoTipologiaResolverService contextoResolver,
             ILogger<ServiceSolicitaListaTipologiasDocumentales> logger)
         {
             _repository = repository;
+            _contextoResolver = contextoResolver;
             _logger = logger;
         }
 
@@ -50,7 +54,8 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             SolicitaListaTipologiasDocumentalesRequest request,
             string defaultDbAlias,
             string requestId,
-            int? usuarioId = null)
+            int? usuarioId = null,
+            string? defaultWorkflowDbAlias = null)
         {
             var sw = Stopwatch.StartNew();
             var effectiveRequestId = TipologiasDocumentalesErrorResponseFactory.EnsureRequestId(requestId);
@@ -88,15 +93,30 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                     return Validation(TipologiasDocumentalesErrorCatalog.ParameterRequired, effectiveRequestId, parameterValidation);
                 }
 
+                var resolvedContext = await _contextoResolver.ResolverAsync(
+                    request!,
+                    normalizedContext,
+                    defaultDbAlias.Trim(),
+                    string.IsNullOrWhiteSpace(defaultWorkflowDbAlias) ? defaultDbAlias.Trim() : defaultWorkflowDbAlias.Trim(),
+                    effectiveRequestId,
+                    usuarioId);
+
+                if (!resolvedContext.Resuelto)
+                {
+                    return Validation(TipologiasDocumentalesErrorCatalog.ContextNotResolved, effectiveRequestId, "contexto");
+                }
+
                 _logger.LogInformation(
-                    "TipologiasDocumentales service query requestId={RequestId} usuarioId={UsuarioId} contexto={Contexto} alias={Alias} stage={Stage}",
+                    "tipologias.query.dispatch requestId={RequestId} usuarioId={UsuarioId} contextoSolicitado={ContextoSolicitado} contextoFinal={ContextoFinal} fuenteResolucion={FuenteResolucion} alias={Alias} stage={Stage}",
                     effectiveRequestId,
                     usuarioId,
-                    normalizedContext,
+                    resolvedContext.ContextoSolicitado,
+                    resolvedContext.ContextoFinal,
+                    resolvedContext.FuenteResolucion,
                     defaultDbAlias,
                     "service.repository");
 
-                var rows = await DispatchAsync(request!, normalizedContext, defaultDbAlias.Trim(), effectiveRequestId);
+                var rows = await DispatchAsync(request!, resolvedContext, defaultDbAlias.Trim(), effectiveRequestId);
 
                 // Todos los contextos devuelven tipo_doc_series.Id_Tipo_Doc_Series porque es el identificador canonico nuevo para carga documental; ID_TIPO_DOCUMENTAL_CHEQUEO solo pertenece a la lista legacy de chequeo y no forma parte del contrato publico.
                 var data = rows
@@ -108,10 +128,12 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
 
                 var metaStatus = data.Count == 0 ? "empty" : "success";
                 _logger.LogInformation(
-                    "TipologiasDocumentales service result requestId={RequestId} usuarioId={UsuarioId} contexto={Contexto} alias={Alias} stage={Stage} durationMs={DurationMs} metaStatus={MetaStatus} rows={Rows}",
+                    "tipologias.query.result requestId={RequestId} usuarioId={UsuarioId} contextoSolicitado={ContextoSolicitado} contextoFinal={ContextoFinal} fuenteResolucion={FuenteResolucion} alias={Alias} stage={Stage} durationMs={DurationMs} metaStatus={MetaStatus} rows={Rows}",
                     effectiveRequestId,
                     usuarioId,
-                    normalizedContext,
+                    resolvedContext.ContextoSolicitado,
+                    resolvedContext.ContextoFinal,
+                    resolvedContext.FuenteResolucion,
                     defaultDbAlias,
                     "service.result",
                     sw.ElapsedMilliseconds,
@@ -156,19 +178,20 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
 
         private Task<List<ResponseDropdownDto>> DispatchAsync(
             SolicitaListaTipologiasDocumentalesRequest request,
-            string contexto,
+            ContextoTipologiaResuelto resolvedContext,
             string defaultDbAlias,
             string requestId)
         {
+            var contexto = resolvedContext.ContextoFinal;
             return contexto switch
             {
-                ContextoProduccion => _repository.SolicitaPorProduccionExpedienteAsync(request.IdExpediente!.Value, defaultDbAlias, requestId),
-                ContextoRadicacion => _repository.SolicitaPorRadicacionTramiteAsync(request.IdTipoTramite!.Value, IsEntrante(request.TipoPlantillaTramite), defaultDbAlias, requestId),
-                ContextoWorkflow => _repository.SolicitaPorWorkflowTramiteAsync(request.IdTipoTramite!.Value, IsEntrante(request.TipoPlantillaTramite), defaultDbAlias, requestId),
-                ContextoTrdSerie => _repository.SolicitaPorSerieAsync(request.IdSerie!.Value, defaultDbAlias, requestId),
-                ContextoTrdSubSerie => _repository.SolicitaPorSubSerieAsync(request.IdSubSerie!.Value, defaultDbAlias, requestId),
-                ContextoMigracion when request.IdSubSerie.HasValue && request.IdSubSerie.Value > 0 => _repository.SolicitaPorSubSerieAsync(request.IdSubSerie.Value, defaultDbAlias, requestId),
-                ContextoMigracion => _repository.SolicitaPorSerieAsync(request.IdSerie!.Value, defaultDbAlias, requestId),
+                ContextoProduccion => _repository.SolicitaPorProduccionExpedienteAsync(resolvedContext.IdExpediente!.Value, defaultDbAlias, requestId),
+                ContextoRadicacion => _repository.SolicitaPorRadicacionTramiteAsync(resolvedContext.IdTipoTramite!.Value, IsEntrante(request.TipoPlantillaTramite), defaultDbAlias, requestId),
+                ContextoWorkflow => _repository.SolicitaPorWorkflowTramiteAsync(resolvedContext.IdTipoTramite!.Value, IsEntrante(request.TipoPlantillaTramite), defaultDbAlias, requestId),
+                ContextoTrdSerie => _repository.SolicitaPorSerieAsync(resolvedContext.IdSerie!.Value, defaultDbAlias, requestId),
+                ContextoTrdSubSerie => _repository.SolicitaPorSubSerieAsync(resolvedContext.IdSubSerie!.Value, defaultDbAlias, requestId),
+                ContextoMigracion when resolvedContext.IdSubSerie.HasValue && resolvedContext.IdSubSerie.Value > 0 => _repository.SolicitaPorSubSerieAsync(resolvedContext.IdSubSerie.Value, defaultDbAlias, requestId),
+                ContextoMigracion => _repository.SolicitaPorSerieAsync(resolvedContext.IdSerie!.Value, defaultDbAlias, requestId),
                 _ => Task.FromResult(new List<ResponseDropdownDto>())
             };
         }
@@ -177,11 +200,28 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             SolicitaListaTipologiasDocumentalesRequest request,
             string contexto)
         {
+            if (request.IdTipoTramite.HasValue && request.IdTipoTramite.Value <= 0)
+            {
+                return "idTipoTramite";
+            }
+
+            if (request.IdExpediente.HasValue && request.IdExpediente.Value <= 0)
+            {
+                return "idExpediente";
+            }
+
+            if (request.IdSerie.HasValue && request.IdSerie.Value <= 0)
+            {
+                return "idSerie";
+            }
+
+            if (request.IdSubSerie.HasValue && request.IdSubSerie.Value <= 0)
+            {
+                return "idSubSerie";
+            }
+
             return contexto switch
             {
-                ContextoProduccion when !HasPositiveValue(request.IdExpediente) => "idExpediente",
-                ContextoRadicacion when !HasPositiveValue(request.IdTipoTramite) => "idTipoTramite",
-                ContextoWorkflow when !HasPositiveValue(request.IdTipoTramite) => "idTipoTramite",
                 ContextoTrdSerie when !HasPositiveValue(request.IdSerie) => "idSerie",
                 ContextoTrdSubSerie when !HasPositiveValue(request.IdSubSerie) => "idSubSerie",
                 ContextoMigracion when !HasPositiveValue(request.IdSerie) && !HasPositiveValue(request.IdSubSerie) => "idSerie|idSubSerie",
