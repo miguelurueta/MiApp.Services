@@ -10,6 +10,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
         public const string ContextRequired = "TIPDOC-VAL-CONTEXT-REQUIRED";
         public const string ContextInvalid = "TIPDOC-VAL-CONTEXT-INVALID";
         public const string ParameterRequired = "TIPDOC-VAL-PARAM-REQUIRED";
+        public const string ContextNotResolved = "TIPDOC-CTX-NOT-RESOLVED";
         public const string RepositoryFailed = "TIPDOC-DB-QUERY-FAILED";
         public const string UnexpectedError = "TIPDOC-UNEXPECTED-ERROR";
 
@@ -20,6 +21,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                 D(ContextRequired, "Validation", "contexto", "Contexto requerido", "Debe indicar un contexto valido para consultar tipologias documentales", 400, "error"),
                 D(ContextInvalid, "Validation", "contexto", "Contexto invalido", "El contexto indicado no esta soportado", 400, "error"),
                 D(ParameterRequired, "Validation", "parametros", "Parametro requerido", "Debe completar los parametros requeridos por el contexto", 400, "error"),
+                D(ContextNotResolved, "Validation", "contexto", "Contexto documental no resuelto", "No fue posible resolver el contexto documental para consultar tipologias", 400, "error"),
                 D(RepositoryFailed, "Infrastructure", "repository", "Consulta de tipologias fallida", "No fue posible consultar las tipologias documentales", 500, "error"),
                 D(UnexpectedError, "Error", "tipologiasDocumentales", "Error inesperado en tipologias documentales", "Ocurrio un error inesperado al consultar tipologias documentales", 500, "error")
             }.ToDictionary(x => x.Code, StringComparer.OrdinalIgnoreCase);
