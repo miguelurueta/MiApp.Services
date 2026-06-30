@@ -103,7 +103,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
 
                 if (!resolvedContext.Resuelto)
                 {
-                    return Validation(TipologiasDocumentalesErrorCatalog.ContextNotResolved, effectiveRequestId, "contexto");
+                    return Validation(resolvedContext.ErrorCode ?? TipologiasDocumentalesErrorCatalog.ContextNotResolved, effectiveRequestId, resolvedContext.ErrorField ?? "contexto");
                 }
 
                 _logger.LogInformation(

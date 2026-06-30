@@ -77,6 +77,11 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                 {
                     return workflowResolution;
                 }
+
+                if (!string.IsNullOrWhiteSpace(workflowResolution.ErrorCode))
+                {
+                    return workflowResolution;
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(request.RadicadoExterno))
@@ -157,8 +162,87 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             string requestId,
             Stopwatch sw)
         {
+            _logger.LogInformation(
+                "tipologias.context.resolve.workflow.route_from_task.start requestId={RequestId} contexto={Contexto} workflowAlias={WorkflowAlias} idTareaWf={IdTareaWf} idRutaWfRequest={IdRutaWfRequest}",
+                requestId,
+                contextoNormalizado,
+                defaultWorkflowDbAlias,
+                request.IdTareaWf,
+                request.IdRutaWf);
+
+            // IdRutaWf is optional for public consumers. The workflow task is the source of truth, so the route is resolved from INICIO_TAREAS_WORKFLOW when the request omits it or sends zero.
+            var idRutaWfResolved = await _repository.SolicitaIdRutaWorkflowPorTareaAsync(
+                request.IdTareaWf!.Value,
+                defaultWorkflowDbAlias,
+                requestId);
+
+            if (!HasPositiveValue(idRutaWfResolved))
+            {
+                _logger.LogWarning(
+                    "tipologias.context.resolve.workflow.route_from_task.result requestId={RequestId} contexto={Contexto} workflowAlias={WorkflowAlias} idTareaWf={IdTareaWf} idRutaWfRequest={IdRutaWfRequest} idRutaWfResolved={IdRutaWfResolved} found={Found} durationMs={DurationMs} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                    requestId,
+                    contextoNormalizado,
+                    defaultWorkflowDbAlias,
+                    request.IdTareaWf,
+                    request.IdRutaWf,
+                    idRutaWfResolved,
+                    false,
+                    sw.ElapsedMilliseconds,
+                    TipologiasDocumentalesErrorCatalog.WorkflowRouteNotResolved,
+                    "error");
+
+                return new ContextoTipologiaResuelto
+                {
+                    Resuelto = false,
+                    ContextoSolicitado = contextoNormalizado,
+                    ContextoFinal = string.Empty,
+                    FuenteResolucion = "workflow-route-not-resolved",
+                    ErrorCode = TipologiasDocumentalesErrorCatalog.WorkflowRouteNotResolved,
+                    ErrorField = "idTareaWf"
+                };
+            }
+
+            if (request.IdRutaWf.HasValue && request.IdRutaWf.Value > 0 && request.IdRutaWf.Value != idRutaWfResolved.Value)
+            {
+                // A route sent by the client is treated as a hint only. It must match the route stored for the workflow task.
+                _logger.LogWarning(
+                    "tipologias.context.resolve.workflow.route_mismatch requestId={RequestId} contexto={Contexto} workflowAlias={WorkflowAlias} idTareaWf={IdTareaWf} idRutaWfRequest={IdRutaWfRequest} idRutaWfResolved={IdRutaWfResolved} durationMs={DurationMs} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                    requestId,
+                    contextoNormalizado,
+                    defaultWorkflowDbAlias,
+                    request.IdTareaWf,
+                    request.IdRutaWf,
+                    idRutaWfResolved,
+                    sw.ElapsedMilliseconds,
+                    TipologiasDocumentalesErrorCatalog.WorkflowRouteMismatch,
+                    "error");
+
+                return new ContextoTipologiaResuelto
+                {
+                    Resuelto = false,
+                    ContextoSolicitado = contextoNormalizado,
+                    ContextoFinal = string.Empty,
+                    FuenteResolucion = "workflow-route-mismatch",
+                    ErrorCode = TipologiasDocumentalesErrorCatalog.WorkflowRouteMismatch,
+                    ErrorField = "idRutaWf"
+                };
+            }
+
+            var idRutaWf = idRutaWfResolved.Value;
+
+            _logger.LogInformation(
+                "tipologias.context.resolve.workflow.route_from_task.result requestId={RequestId} contexto={Contexto} workflowAlias={WorkflowAlias} idTareaWf={IdTareaWf} idRutaWfRequest={IdRutaWfRequest} idRutaWfResolved={IdRutaWfResolved} found={Found} durationMs={DurationMs}",
+                requestId,
+                contextoNormalizado,
+                defaultWorkflowDbAlias,
+                request.IdTareaWf,
+                request.IdRutaWf,
+                idRutaWf,
+                true,
+                sw.ElapsedMilliseconds);
+
             var nombreCampo = await _repository.SolicitaNombreCampoTramiteRutaAsync(
-                request.IdRutaWf!.Value,
+                idRutaWf,
                 defaultWorkflowDbAlias,
                 requestId);
 
@@ -167,12 +251,10 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                 return ContextoTipologiaResuelto.NoResuelto(contextoNormalizado);
             }
 
-            var nombreRutaWorkflow = string.IsNullOrWhiteSpace(request.NombreRutaWorkflow)
-                ? await _repository.SolicitaNombreRutaWorkflowAsync(
-                    request.IdRutaWf!.Value,
-                    defaultWorkflowDbAlias,
-                    requestId)
-                : request.NombreRutaWorkflow.Trim();
+            var nombreRutaWorkflow = await _repository.SolicitaNombreRutaWorkflowAsync(
+                idRutaWf,
+                defaultWorkflowDbAlias,
+                requestId);
 
             if (string.IsNullOrWhiteSpace(nombreRutaWorkflow))
             {
@@ -218,15 +300,14 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                 ContextoWorkflow,
                 fuenteResolucion,
                 idTipoTramite: idTipoTramite,
+                idRutaWf: idRutaWf,
                 nombreTramite: nombreTramite,
                 durationMs: sw.ElapsedMilliseconds);
         }
 
         private static bool CanResolveWorkflow(SolicitaListaTipologiasDocumentalesRequest request)
         {
-            return HasPositiveValue(request.IdTareaWf)
-                && request.IdRutaWf.HasValue
-                && request.IdRutaWf.Value > 0;
+            return HasPositiveValue(request.IdTareaWf);
         }
 
         private static bool IsTramiteContext(string contexto)
@@ -244,6 +325,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             long? idExpediente = null,
             long? idSerie = null,
             long? idSubSerie = null,
+            int? idRutaWf = null,
             string? nombreTramite = null,
             long durationMs = 0)
         {
@@ -256,6 +338,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                 IdExpediente = idExpediente ?? request.IdExpediente,
                 IdSerie = idSerie ?? request.IdSerie,
                 IdSubSerie = idSubSerie ?? request.IdSubSerie,
+                IdRutaWf = idRutaWf ?? request.IdRutaWf,
                 NombreTramite = nombreTramite,
                 FuenteResolucion = fuenteResolucion,
                 DurationMs = durationMs
@@ -263,6 +346,11 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
         }
 
         private static bool HasPositiveValue(long? value)
+        {
+            return value.HasValue && value.Value > 0;
+        }
+
+        private static bool HasPositiveValue(int? value)
         {
             return value.HasValue && value.Value > 0;
         }
@@ -277,18 +365,26 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
         public long? IdExpediente { get; init; }
         public long? IdSerie { get; init; }
         public long? IdSubSerie { get; init; }
+        public int? IdRutaWf { get; init; }
         public string? NombreTramite { get; init; }
         public string FuenteResolucion { get; init; } = string.Empty;
         public long DurationMs { get; init; }
+        public string? ErrorCode { get; init; }
+        public string? ErrorField { get; init; }
 
-        public static ContextoTipologiaResuelto NoResuelto(string contextoSolicitado)
+        public static ContextoTipologiaResuelto NoResuelto(
+            string contextoSolicitado,
+            string? errorCode = null,
+            string? errorField = null)
         {
             return new ContextoTipologiaResuelto
             {
                 Resuelto = false,
                 ContextoSolicitado = contextoSolicitado,
                 ContextoFinal = string.Empty,
-                FuenteResolucion = "not-resolved"
+                FuenteResolucion = "not-resolved",
+                ErrorCode = errorCode,
+                ErrorField = errorField
             };
         }
     }
