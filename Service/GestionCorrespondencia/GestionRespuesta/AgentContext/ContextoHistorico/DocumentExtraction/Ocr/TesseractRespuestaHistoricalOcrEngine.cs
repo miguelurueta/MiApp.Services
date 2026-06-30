@@ -161,7 +161,9 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                         string.IsNullOrWhiteSpace(text) ? "OCR no produjo texto util" : "OCR produjo texto con baja confianza",
                         provider,
                         languages,
-                        sw.ElapsedMilliseconds);
+                        sw.ElapsedMilliseconds,
+                        text: text,
+                        meanConfidence: meanConfidence);
                 }
 
                 if (!_options.KeepArtifactsOnSuccess)
@@ -299,7 +301,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                         string.IsNullOrWhiteSpace(text) ? "OCR PDF no produjo texto util" : "OCR PDF produjo texto con baja confianza",
                         provider,
                         languages,
-                        sw.ElapsedMilliseconds);
+                        sw.ElapsedMilliseconds,
+                        text: text);
                 }
 
                 if (!_options.KeepArtifactsOnSuccess)

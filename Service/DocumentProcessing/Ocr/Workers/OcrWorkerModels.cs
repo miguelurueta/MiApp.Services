@@ -46,6 +46,12 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Workers
         public long OcrJobId { get; set; }
         public string OperationId { get; set; } = string.Empty;
         public string StableSourceId { get; set; } = string.Empty;
+        public string InputFilePath { get; set; } = string.Empty;
+        public string? InputFileHash { get; set; }
+        public ulong? InputFileSizeBytes { get; set; }
+        public string Provider { get; set; } = string.Empty;
+        public long? ProfileConfigId { get; set; }
+        public string? SelectedConfigJson { get; set; }
         public string DefaultDbAlias { get; set; } = string.Empty;
         public string Usuario { get; set; } = "system";
         public CancellationToken CancellationToken { get; set; }
