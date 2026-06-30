@@ -39,6 +39,9 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
         public long OcrJobId { get; set; }
         public string ArtifactType { get; set; } = string.Empty;
         public string InternalPath { get; set; } = string.Empty;
+        public string StorageProvider { get; set; } = "FileSystem";
+        public string StorageRootKey { get; set; } = "OCR_ARTIFACTS";
+        public string RelativePath { get; set; } = string.Empty;
         public string? ArtifactHash { get; set; }
         public ulong? SizeBytes { get; set; }
         public string? MimeType { get; set; }
@@ -54,6 +57,9 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
         public string StableSourceId { get; set; } = string.Empty;
         public string ArtifactType { get; set; } = string.Empty;
         public string SourceFilePath { get; set; } = string.Empty;
+        public string? Content { get; set; }
+        public string? FileName { get; set; }
+        public string Context { get; set; } = "DOCUMENT_PROCESSING";
         public string RetentionPolicy { get; set; } = "default";
         public string? MimeType { get; set; }
         public string DefaultDbAlias { get; set; } = string.Empty;
@@ -133,7 +139,19 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
         public long OcrJobId { get; set; }
         public string OperationId { get; set; } = string.Empty;
         public string StableSourceId { get; set; } = string.Empty;
+        public string StorageProvider { get; set; } = "FileSystem";
+        public string StorageRootKey { get; set; } = "OCR_ARTIFACTS";
+        public string RelativePath { get; set; } = string.Empty;
         public IReadOnlyList<OcrArtifactDescriptor> Artifacts { get; set; } = Array.Empty<OcrArtifactDescriptor>();
         public DateTime GeneratedAt { get; set; }
+    }
+
+    public sealed class OcrTextChunkResult
+    {
+        public bool Success { get; set; }
+        public int ChunkCount { get; set; }
+        public int CoveredCharacters { get; set; }
+        public string? ErrorCode { get; set; }
+        public string? ErrorMessage { get; set; }
     }
 }

@@ -31,6 +31,12 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Workers
             string defaultDbAlias,
             string usuario,
             CancellationToken cancellationToken = default);
+
+        Task<OcrWorkerExecutionResult> ExecuteJobAsync(
+            long ocrJobId,
+            string defaultDbAlias,
+            string usuario,
+            CancellationToken cancellationToken = default);
     }
 
     public interface IOcrJobProcessor
@@ -308,6 +314,36 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Workers
                 return new OcrWorkerExecutionResult { FinalStatus = "no_job" };
             }
 
+            return await ExecuteResolvedJobAsync(job, defaultDbAlias, usuario, cancellationToken);
+        }
+
+        public async Task<OcrWorkerExecutionResult> ExecuteJobAsync(
+            long ocrJobId,
+            string defaultDbAlias,
+            string usuario,
+            CancellationToken cancellationToken = default)
+        {
+            var job = await _jobRepository.GetByIdAsync(ocrJobId, defaultDbAlias);
+            if (job == null)
+            {
+                return new OcrWorkerExecutionResult
+                {
+                    OcrJobId = ocrJobId,
+                    FinalStatus = OcrJobStatuses.Failed,
+                    ErrorCode = "OCR_JOB_NOT_FOUND",
+                    ErrorMessage = "No se encontro el job OCR solicitado."
+                };
+            }
+
+            return await ExecuteResolvedJobAsync(job, defaultDbAlias, usuario, cancellationToken);
+        }
+
+        private async Task<OcrWorkerExecutionResult> ExecuteResolvedJobAsync(
+            OcrJob job,
+            string defaultDbAlias,
+            string usuario,
+            CancellationToken cancellationToken)
+        {
             var started = await _jobRepository.TryStartAsync(job, defaultDbAlias, usuario);
             if (!started)
             {
@@ -320,7 +356,9 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Workers
                 return new OcrWorkerExecutionResult
                 {
                     OcrJobId = job.Id,
-                    FinalStatus = "skipped"
+                    FinalStatus = "skipped",
+                    ErrorCode = "OCR_JOB_START_SKIPPED",
+                    ErrorMessage = "El job OCR no estaba en estado ejecutable."
                 };
             }
 
@@ -338,6 +376,12 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Workers
                     OcrJobId = job.Id,
                     OperationId = job.OperationId,
                     StableSourceId = job.StableSourceId,
+                    InputFilePath = job.InputFilePath,
+                    InputFileHash = job.InputFileHash,
+                    InputFileSizeBytes = job.InputFileSizeBytes,
+                    Provider = job.Provider,
+                    ProfileConfigId = job.ProfileConfigId,
+                    SelectedConfigJson = job.SelectedConfigJson,
                     DefaultDbAlias = defaultDbAlias,
                     Usuario = usuario,
                     CancellationToken = cancellationToken

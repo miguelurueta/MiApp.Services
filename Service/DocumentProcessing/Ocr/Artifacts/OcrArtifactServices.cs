@@ -1,7 +1,11 @@
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using MiApp.Models.Models.DocumentProcessing.Ocr;
 using MiApp.Repository.Repositorio.DocumentProcessing.Ocr.Configuration;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
 {
@@ -16,6 +20,25 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
             string operationId,
             string stableSourceId,
             string defaultDbAlias,
+            CancellationToken cancellationToken = default);
+
+        Task<OcrArtifactStoreResult> WriteManifestAsync(
+            long ocrJobId,
+            string operationId,
+            string stableSourceId,
+            string defaultDbAlias,
+            string usuario,
+            CancellationToken cancellationToken = default);
+    }
+
+    public interface IOcrTextChunkService
+    {
+        Task<OcrTextChunkResult> ChunkAsync(
+            long ocrJobId,
+            long artifactId,
+            string text,
+            string defaultDbAlias,
+            string usuario,
             CancellationToken cancellationToken = default);
     }
 
@@ -41,13 +64,16 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
     public sealed class OcrArtifactStore : IOcrArtifactStore
     {
         private readonly IOcrArtifactRepository _artifactRepository;
+        private readonly RespuestaHistoricalOcrOptions _options;
         private readonly ILogger<OcrArtifactStore> _logger;
 
         public OcrArtifactStore(
             IOcrArtifactRepository artifactRepository,
+            IOptions<RespuestaHistoricalOcrOptions> options,
             ILogger<OcrArtifactStore> logger)
         {
             _artifactRepository = artifactRepository;
+            _options = options?.Value ?? new RespuestaHistoricalOcrOptions();
             _logger = logger;
         }
 
@@ -63,14 +89,32 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
 
             try
             {
-                var fileInfo = new FileInfo(request.SourceFilePath);
-                var hash = await ComputeSha256Async(request.SourceFilePath, cancellationToken);
+                var storageTarget = ResolveStorageTarget(request);
+                if (_options.ArtifactStorage.CreateDirectories)
+                {
+                    Directory.CreateDirectory(storageTarget.DirectoryPath);
+                }
+
+                if (request.Content != null)
+                {
+                    await File.WriteAllTextAsync(storageTarget.FullPath, request.Content, Encoding.UTF8, cancellationToken);
+                }
+                else
+                {
+                    File.Copy(request.SourceFilePath, storageTarget.FullPath, overwrite: true);
+                }
+
+                var fileInfo = new FileInfo(storageTarget.FullPath);
+                var hash = await ComputeSha256Async(storageTarget.FullPath, cancellationToken);
                 var createdAt = DateTime.UtcNow;
                 var artifact = new OcrArtifact
                 {
                     OcrJobId = request.OcrJobId,
                     ArtifactType = request.ArtifactType.Trim(),
                     ArtifactPath = fileInfo.FullName,
+                    StorageProvider = ResolveProvider(),
+                    StorageRootKey = ResolveRootKey(),
+                    RelativePath = storageTarget.RelativePath,
                     ArtifactHash = hash,
                     SizeBytes = checked((ulong)fileInfo.Length),
                     MimeType = request.MimeType,
@@ -88,12 +132,14 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
                 var descriptor = ToDescriptor(artifact, artifactId);
 
                 _logger.LogInformation(
-                    "ocr_artifact_created operationId={OperationId} stableSourceId={StableSourceId} ocrJobId={OcrJobId} artifactType={ArtifactType} artifactPath={ArtifactPath} hash={ArtifactHash} size={SizeBytes} retentionPolicy={RetentionPolicy}",
+                    "ocr_artifact_created operationId={OperationId} stableSourceId={StableSourceId} ocrJobId={OcrJobId} artifactType={ArtifactType} storageProvider={StorageProvider} storageRootKey={StorageRootKey} relativePath={RelativePath} hash={ArtifactHash} size={SizeBytes} retentionPolicy={RetentionPolicy}",
                     request.OperationId,
                     request.StableSourceId,
                     request.OcrJobId,
                     descriptor.ArtifactType,
-                    descriptor.InternalPath,
+                    descriptor.StorageProvider,
+                    descriptor.StorageRootKey,
+                    descriptor.RelativePath,
                     descriptor.ArtifactHash,
                     descriptor.SizeBytes,
                     descriptor.RetentionPolicy);
@@ -126,14 +172,132 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
             CancellationToken cancellationToken = default)
         {
             var artifacts = await _artifactRepository.ListByJobAsync(ocrJobId, defaultDbAlias);
+            var root = ResolveRootPath();
+            var relativeJobDirectory = BuildRelativeJobDirectory(DateTime.UtcNow, "DOCUMENT_PROCESSING", ocrJobId);
             return new OcrArtifactManifest
             {
                 OcrJobId = ocrJobId,
                 OperationId = operationId,
                 StableSourceId = stableSourceId,
+                StorageProvider = ResolveProvider(),
+                StorageRootKey = ResolveRootKey(),
+                RelativePath = ToRelativePath(Path.Combine(relativeJobDirectory, "manifest.json")),
                 Artifacts = artifacts.Select(artifact => ToDescriptor(artifact, artifact.Id)).ToList(),
                 GeneratedAt = DateTime.UtcNow
             };
+        }
+
+        public async Task<OcrArtifactStoreResult> WriteManifestAsync(
+            long ocrJobId,
+            string operationId,
+            string stableSourceId,
+            string defaultDbAlias,
+            string usuario,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_options.ArtifactStorage.WriteManifest)
+            {
+                return Fail("OCR_MANIFEST_DISABLED", "La escritura de manifest OCR esta deshabilitada.");
+            }
+
+            var manifest = await BuildManifestAsync(ocrJobId, operationId, stableSourceId, defaultDbAlias, cancellationToken);
+            var payload = JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true });
+            return await StoreAsync(new OcrArtifactStoreRequest
+            {
+                OcrJobId = ocrJobId,
+                OperationId = operationId,
+                StableSourceId = stableSourceId,
+                ArtifactType = OcrArtifactTypes.ArtifactManifest,
+                Content = payload,
+                FileName = "manifest.json",
+                Context = "DOCUMENT_PROCESSING",
+                RetentionPolicy = "default",
+                MimeType = "application/json",
+                DefaultDbAlias = defaultDbAlias,
+                Usuario = usuario
+            }, cancellationToken);
+        }
+
+        private (string DirectoryPath, string FullPath, string RelativePath) ResolveStorageTarget(OcrArtifactStoreRequest request)
+        {
+            var root = ResolveRootPath();
+            var relativeDirectory = BuildRelativeJobDirectory(DateTime.UtcNow, request.Context, request.OcrJobId);
+            var fileName = ResolveFileName(request);
+            var relativePath = ToRelativePath(Path.Combine(relativeDirectory, fileName));
+            var directoryPath = Path.GetFullPath(Path.Combine(root, relativeDirectory));
+            if (!directoryPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Ruta de artefacto OCR invalida.");
+            }
+
+            return (directoryPath, Path.Combine(directoryPath, fileName), relativePath);
+        }
+
+        private string ResolveRootPath()
+        {
+            var configured = !string.IsNullOrWhiteSpace(_options.ArtifactStorage.RootPath)
+                ? _options.ArtifactStorage.RootPath
+                : _options.ArtifactsRootPath;
+            var root = string.IsNullOrWhiteSpace(configured)
+                ? Path.Combine(Path.GetTempPath(), "DocuArchiCore", "DocumentProcessing", "OcrArtifacts")
+                : configured.Trim();
+            return Path.GetFullPath(root);
+        }
+
+        private string ResolveProvider()
+        {
+            return string.IsNullOrWhiteSpace(_options.ArtifactStorage.Provider)
+                ? "FileSystem"
+                : _options.ArtifactStorage.Provider.Trim();
+        }
+
+        private string ResolveRootKey()
+        {
+            return string.IsNullOrWhiteSpace(_options.ArtifactStorage.RootKey)
+                ? "OCR_ARTIFACTS"
+                : _options.ArtifactStorage.RootKey.Trim();
+        }
+
+        private string BuildRelativeJobDirectory(DateTime createdAt, string? context, long ocrJobId)
+        {
+            var basePath = string.IsNullOrWhiteSpace(_options.ArtifactStorage.RelativeBasePath)
+                ? "OCR"
+                : _options.ArtifactStorage.RelativeBasePath.Trim();
+            return Path.Combine(
+                basePath,
+                createdAt.ToString("yyyy", System.Globalization.CultureInfo.InvariantCulture),
+                createdAt.ToString("MM", System.Globalization.CultureInfo.InvariantCulture),
+                createdAt.ToString("dd", System.Globalization.CultureInfo.InvariantCulture),
+                SanitizeSegment(context, "DOCUMENT_PROCESSING"),
+                ocrJobId.ToString("D10", System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        private static string ResolveFileName(OcrArtifactStoreRequest request)
+        {
+            if (!string.IsNullOrWhiteSpace(request.FileName))
+            {
+                return Path.GetFileName(request.FileName.Trim());
+            }
+
+            return request.ArtifactType switch
+            {
+                var type when string.Equals(type, OcrArtifactTypes.PlainText, StringComparison.OrdinalIgnoreCase) => "plain_text.txt",
+                var type when string.Equals(type, OcrArtifactTypes.ArtifactManifest, StringComparison.OrdinalIgnoreCase) => "manifest.json",
+                _ => Path.GetFileName(request.SourceFilePath)
+            };
+        }
+
+        private static string SanitizeSegment(string? value, string fallback)
+        {
+            var source = string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+            var invalid = Path.GetInvalidFileNameChars();
+            var chars = source.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray();
+            return new string(chars).ToUpperInvariant();
+        }
+
+        private static string ToRelativePath(string path)
+        {
+            return path.Replace('\\', '/');
         }
 
         private static async Task<string> ComputeSha256Async(
@@ -153,6 +317,9 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
                 OcrJobId = artifact.OcrJobId,
                 ArtifactType = artifact.ArtifactType,
                 InternalPath = artifact.ArtifactPath,
+                StorageProvider = string.IsNullOrWhiteSpace(artifact.StorageProvider) ? "FileSystem" : artifact.StorageProvider,
+                StorageRootKey = string.IsNullOrWhiteSpace(artifact.StorageRootKey) ? "OCR_ARTIFACTS" : artifact.StorageRootKey,
+                RelativePath = artifact.RelativePath ?? string.Empty,
                 ArtifactHash = artifact.ArtifactHash,
                 SizeBytes = artifact.SizeBytes,
                 MimeType = artifact.MimeType,
@@ -189,7 +356,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
                 return ("OCR_ARTIFACT_TYPE_INVALID", "Tipo de artefacto OCR no permitido.");
             }
 
-            if (string.IsNullOrWhiteSpace(request.SourceFilePath) || !File.Exists(request.SourceFilePath))
+            if (request.Content == null && (string.IsNullOrWhiteSpace(request.SourceFilePath) || !File.Exists(request.SourceFilePath)))
             {
                 return ("OCR_ARTIFACT_FILE_NOT_FOUND", "El archivo de artefacto OCR no existe.");
             }
@@ -205,6 +372,123 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
         private static OcrArtifactStoreResult Fail(string code, string message)
         {
             return new OcrArtifactStoreResult
+            {
+                Success = false,
+                ErrorCode = code,
+                ErrorMessage = message
+            };
+        }
+    }
+
+    public sealed class OcrTextChunkService : IOcrTextChunkService
+    {
+        private readonly IOcrTextChunkRepository _repository;
+        private readonly RespuestaHistoricalOcrOptions _options;
+        private readonly ILogger<OcrTextChunkService> _logger;
+
+        public OcrTextChunkService(
+            IOcrTextChunkRepository repository,
+            IOptions<RespuestaHistoricalOcrOptions> options,
+            ILogger<OcrTextChunkService> logger)
+        {
+            _repository = repository;
+            _options = options?.Value ?? new RespuestaHistoricalOcrOptions();
+            _logger = logger;
+        }
+
+        public async Task<OcrTextChunkResult> ChunkAsync(
+            long ocrJobId,
+            long artifactId,
+            string text,
+            string defaultDbAlias,
+            string usuario,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_options.TextChunking.Enabled)
+            {
+                return new OcrTextChunkResult { Success = true };
+            }
+
+            if (ocrJobId <= 0 || artifactId <= 0)
+            {
+                return Fail("OCR_CHUNK_REQUEST_INVALID", "ocrJobId y artifactId son obligatorios.");
+            }
+
+            var source = text ?? string.Empty;
+            if (source.Length == 0)
+            {
+                return new OcrTextChunkResult { Success = true };
+            }
+
+            var chunks = BuildChunks(ocrJobId, artifactId, source);
+            await _repository.CreateManyAsync(chunks, defaultDbAlias, usuario);
+
+            _logger.LogInformation(
+                "ocr_text_chunks_created ocrJobId={OcrJobId} artifactId={ArtifactId} chunkCount={ChunkCount} coveredCharacters={CoveredCharacters}",
+                ocrJobId,
+                artifactId,
+                chunks.Count,
+                source.Length);
+
+            return new OcrTextChunkResult
+            {
+                Success = true,
+                ChunkCount = chunks.Count,
+                CoveredCharacters = source.Length
+            };
+        }
+
+        private IReadOnlyList<OcrTextChunk> BuildChunks(long ocrJobId, long artifactId, string text)
+        {
+            var maxChars = Math.Max(1, _options.TextChunking.MaxCharsPerChunk);
+            var overlap = Math.Max(0, Math.Min(_options.TextChunking.OverlapChars, maxChars / 2));
+            var chunks = new List<OcrTextChunk>();
+            var index = 0;
+            var start = 0;
+            while (start < text.Length)
+            {
+                var length = Math.Min(maxChars, text.Length - start);
+                var value = text.Substring(start, length);
+                chunks.Add(new OcrTextChunk
+                {
+                    OcrJobId = ocrJobId,
+                    ArtifactId = artifactId,
+                    ChunkIndex = index++,
+                    ChunkText = value,
+                    ChunkHash = Sha256Text(value),
+                    CharStart = start,
+                    CharEnd = start + length,
+                    TokenCount = EstimateTokenCount(value),
+                    CreatedAt = DateTime.UtcNow
+                });
+
+                if (start + length >= text.Length)
+                {
+                    break;
+                }
+
+                start += Math.Max(1, length - overlap);
+            }
+
+            return chunks;
+        }
+
+        private static string Sha256Text(string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        }
+
+        private static int EstimateTokenCount(string value)
+        {
+            return string.IsNullOrWhiteSpace(value)
+                ? 0
+                : value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        }
+
+        private static OcrTextChunkResult Fail(string code, string message)
+        {
+            return new OcrTextChunkResult
             {
                 Success = false,
                 ErrorCode = code,
