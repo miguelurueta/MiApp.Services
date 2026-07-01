@@ -10,6 +10,24 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         public int ConversionTimeoutSeconds { get; set; } = 60;
         public long MaxConvertedFileBytes { get; set; } = 10 * 1024 * 1024;
         public bool CleanupArtifacts { get; set; } = true;
+        public OfficeArtifactStorageOptions ArtifactStorage { get; set; } = new();
+        public OfficeTextChunkOptions TextChunking { get; set; } = new();
+    }
+
+    public sealed class OfficeArtifactStorageOptions
+    {
+        public string Provider { get; set; } = "FileSystem";
+        public string RootKey { get; set; } = "OFFICE_ARTIFACTS";
+        public string RootPath { get; set; } = string.Empty;
+        public string RelativeBasePath { get; set; } = "OFFICE";
+        public bool CreateDirectories { get; set; } = true;
+    }
+
+    public sealed class OfficeTextChunkOptions
+    {
+        public bool Enabled { get; set; } = true;
+        public int MaxCharsPerChunk { get; set; } = 4_000;
+        public int OverlapChars { get; set; } = 200;
     }
 
     public sealed class RespuestaHistoricalOfficeTextExtractionRequest
