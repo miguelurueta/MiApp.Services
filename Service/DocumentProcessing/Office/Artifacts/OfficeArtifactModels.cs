@@ -9,6 +9,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
         public const string ConversionStdoutLog = "conversion_stdout_log";
         public const string ConversionStderrLog = "conversion_stderr_log";
         public const string ConversionManifest = "conversion_manifest";
+        public const string PdfaValidationReport = "pdfa_validation_report";
         public const string FailureLog = "failure_log";
         public const string QualityReport = "quality_report";
 
@@ -21,6 +22,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
             ConversionStdoutLog,
             ConversionStderrLog,
             ConversionManifest,
+            PdfaValidationReport,
             FailureLog,
             QualityReport
         };

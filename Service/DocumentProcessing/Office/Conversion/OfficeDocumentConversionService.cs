@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using MiApp.Services.Service.DocumentProcessing.Office.Extraction;
 using Microsoft.Extensions.Logging;
@@ -37,6 +36,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
         public bool PdfaRequested { get; set; }
         public bool PdfaValidated { get; set; }
         public string? PdfaVersion { get; set; }
+        public string? PdfaValidationReportPath { get; set; }
         public string? StdoutLogPath { get; set; }
         public string? StderrLogPath { get; set; }
         public string? ManifestPath { get; set; }
@@ -46,10 +46,17 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
 
     public sealed class OfficeDocumentConversionService : IOfficeDocumentConversionService
     {
+        private readonly IOfficeDocumentConverter _converter;
+        private readonly IOfficePdfaValidator _pdfaValidator;
         private readonly ILogger<OfficeDocumentConversionService> _logger;
 
-        public OfficeDocumentConversionService(ILogger<OfficeDocumentConversionService> logger)
+        public OfficeDocumentConversionService(
+            IOfficeDocumentConverter converter,
+            IOfficePdfaValidator pdfaValidator,
+            ILogger<OfficeDocumentConversionService> logger)
         {
+            _converter = converter;
+            _pdfaValidator = pdfaValidator;
             _logger = logger;
         }
 
@@ -68,20 +75,6 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
                 return Fail(request, mode, OfficeJobStatuses.Failed, OfficeErrorCodes.FileNotFound, "El archivo Office de entrada no existe.");
             }
 
-            if (mode == "pdfa")
-            {
-                var unavailable = Fail(request, mode, OfficeJobStatuses.PdfaUnavailable, OfficeErrorCodes.PdfaUnavailable, "PDF/A requiere validador disponible; no se simula exito PDF/A.");
-                unavailable.PdfaRequested = true;
-                unavailable.PdfaVersion = string.IsNullOrWhiteSpace(request.PdfaVersion) ? "PDF/A" : request.PdfaVersion.Trim();
-                await WriteManifestAsync(request, unavailable, cancellationToken);
-                return unavailable;
-            }
-
-            if (string.IsNullOrWhiteSpace(request.ConverterExecutablePath) || !File.Exists(request.ConverterExecutablePath))
-            {
-                return Fail(request, mode, OfficeJobStatuses.ConverterUnavailable, OfficeErrorCodes.ConverterUnavailable, "LibreOffice no esta configurado o no existe.");
-            }
-
             var workDir = ResolveWorkDirectory(request);
             Directory.CreateDirectory(workDir);
             var stdoutPath = Path.Combine(workDir, "stdout.log");
@@ -97,13 +90,17 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
 
             var result = mode switch
             {
-                "pdf" => await ConvertWithLibreOfficeAsync(request, workDir, stdoutPath, stderrPath, cancellationToken),
-                "docx" => await ConvertWithLibreOfficeAsync(request, workDir, stdoutPath, stderrPath, cancellationToken),
+                "pdf" or "pdfa" or "docx" => await ConvertWithDelegatedServiceAsync(request, mode, workDir, stdoutPath, stderrPath, cancellationToken),
                 _ => Fail(request, mode, OfficeJobStatuses.ConversionFailed, OfficeErrorCodes.ConversionFailed, "Modo de conversion Office no soportado.")
             };
 
             result.StdoutLogPath = File.Exists(stdoutPath) ? stdoutPath : null;
             result.StderrLogPath = File.Exists(stderrPath) ? stderrPath : null;
+            if (result.Success && mode == "pdfa")
+            {
+                result = await ValidatePdfaAsync(request, result, workDir, cancellationToken);
+            }
+
             await WriteManifestAsync(request, result, cancellationToken);
 
             if (result.Success)
@@ -129,58 +126,36 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
             return result;
         }
 
-        private async Task<OfficeConversionResult> ConvertWithLibreOfficeAsync(
+        private async Task<OfficeConversionResult> ConvertWithDelegatedServiceAsync(
             OfficeConversionRequest request,
+            string mode,
             string workDir,
             string stdoutPath,
             string stderrPath,
             CancellationToken cancellationToken)
         {
-            var mode = NormalizeMode(request.OutputDocumentMode);
-            var targetExtension = mode == "docx" ? "docx" : "pdf";
-            var outputPath = Path.Combine(
-                workDir,
-                Path.GetFileNameWithoutExtension(request.InputFilePath) + "." + targetExtension);
-
-            var startInfo = new ProcessStartInfo
+            var converterResult = await _converter.ConvertAsync(new OfficeDocumentConverterRequest
             {
-                FileName = request.ConverterExecutablePath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("--headless");
-            startInfo.ArgumentList.Add("--nologo");
-            startInfo.ArgumentList.Add("--nofirststartwizard");
-            startInfo.ArgumentList.Add("--convert-to");
-            startInfo.ArgumentList.Add(targetExtension);
-            startInfo.ArgumentList.Add("--outdir");
-            startInfo.ArgumentList.Add(workDir);
-            startInfo.ArgumentList.Add(request.InputFilePath);
+                InputFilePath = request.InputFilePath,
+                OutputDirectory = workDir,
+                OutputDocumentMode = mode == "pdfa" ? "pdf" : mode,
+                ConverterExecutablePath = request.ConverterExecutablePath,
+                StdoutLogPath = stdoutPath,
+                StderrLogPath = stderrPath,
+                TimeoutSeconds = request.TimeoutSeconds
+            }, cancellationToken);
 
-            using var process = new Process { StartInfo = startInfo };
-            process.Start();
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            var timeout = TimeSpan.FromSeconds(Math.Max(1, request.TimeoutSeconds));
-            var waitTask = process.WaitForExitAsync(cancellationToken);
-            var completed = await Task.WhenAny(waitTask, Task.Delay(timeout, cancellationToken));
-            if (!ReferenceEquals(completed, waitTask) && !process.HasExited)
+            if (!converterResult.Success)
             {
-                process.Kill(entireProcessTree: true);
-                await File.WriteAllTextAsync(stderrPath, "LibreOffice conversion timeout.", cancellationToken);
-                return Fail(request, mode, OfficeJobStatuses.ConversionFailed, OfficeErrorCodes.ConversionTimeout, "La conversion Office excedio el tiempo permitido.");
-            }
-
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            await File.WriteAllTextAsync(stdoutPath, stdout ?? string.Empty, cancellationToken);
-            await File.WriteAllTextAsync(stderrPath, stderr ?? string.Empty, cancellationToken);
-
-            if (process.ExitCode != 0 || !File.Exists(outputPath))
-            {
-                return Fail(request, mode, OfficeJobStatuses.ConversionFailed, OfficeErrorCodes.ConversionFailed, "LibreOffice no genero el artefacto solicitado.");
+                var status = string.Equals(converterResult.ErrorCode, OfficeErrorCodes.ConverterUnavailable, StringComparison.OrdinalIgnoreCase)
+                    ? OfficeJobStatuses.ConverterUnavailable
+                    : OfficeJobStatuses.ConversionFailed;
+                return Fail(
+                    request,
+                    mode,
+                    status,
+                    converterResult.ErrorCode ?? OfficeErrorCodes.ConversionFailed,
+                    converterResult.ErrorMessage ?? "No fue posible convertir el documento Office.");
             }
 
             return new OfficeConversionResult
@@ -188,11 +163,62 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
                 Success = true,
                 Status = OfficeJobStatuses.ConversionCompleted,
                 OutputDocumentMode = mode,
-                OutputFilePath = outputPath,
-                OutputMimeType = mode == "docx"
-                    ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    : "application/pdf"
+                OutputFilePath = converterResult.OutputFilePath,
+                OutputMimeType = converterResult.OutputMimeType,
+                PdfaRequested = mode == "pdfa",
+                PdfaVersion = request.PdfaVersion
             };
+        }
+
+        private async Task<OfficeConversionResult> ValidatePdfaAsync(
+            OfficeConversionRequest request,
+            OfficeConversionResult result,
+            string workDir,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(result.OutputFilePath) || !File.Exists(result.OutputFilePath))
+            {
+                return Fail(request, "pdfa", OfficeJobStatuses.ConversionFailed, OfficeErrorCodes.ConversionFailed, "No existe PDF generado para validar PDF/A.");
+            }
+
+            var reportPath = Path.Combine(workDir, "pdfa-validation-report.txt");
+            var validation = await _pdfaValidator.ValidateAsync(new OfficePdfaValidationRequest
+            {
+                InputPdfPath = result.OutputFilePath,
+                PdfaVersion = string.IsNullOrWhiteSpace(request.PdfaVersion) ? "PDF/A" : request.PdfaVersion.Trim(),
+                ReportPath = reportPath
+            }, cancellationToken);
+
+            result.PdfaRequested = true;
+            result.PdfaVersion = string.IsNullOrWhiteSpace(request.PdfaVersion) ? "PDF/A" : request.PdfaVersion.Trim();
+            result.PdfaValidationReportPath = validation.ReportPath;
+
+            if (!validation.IsAvailable)
+            {
+                result.Success = false;
+                result.Status = OfficeJobStatuses.PdfaUnavailable;
+                result.PdfaValidated = false;
+                result.ErrorCode = OfficeErrorCodes.PdfaUnavailable;
+                result.ErrorMessage = validation.ErrorMessage ?? "Validador PDF/A no disponible.";
+                return result;
+            }
+
+            if (!validation.IsValid)
+            {
+                result.Success = false;
+                result.Status = OfficeJobStatuses.ConversionFailed;
+                result.PdfaValidated = false;
+                result.ErrorCode = validation.ErrorCode ?? OfficeErrorCodes.PdfaValidationFailed;
+                result.ErrorMessage = validation.ErrorMessage ?? "La validacion PDF/A fallo.";
+                return result;
+            }
+
+            result.Success = true;
+            result.Status = OfficeJobStatuses.ConversionCompleted;
+            result.PdfaValidated = true;
+            result.ErrorCode = null;
+            result.ErrorMessage = null;
+            return result;
         }
 
         private async Task WriteManifestAsync(
@@ -216,6 +242,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
                 result.PdfaRequested,
                 result.PdfaValidated,
                 result.PdfaVersion,
+                result.PdfaValidationReportPath,
                 result.ErrorCode,
                 createdAtUtc = DateTime.UtcNow
             };
