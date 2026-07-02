@@ -2,12 +2,15 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Extraction
 {
     public static class OfficeJobStatuses
     {
+        public const string Queued = "queued";
         public const string Pending = "pending";
         public const string Processing = "processing";
         public const string Ready = "ready";
         public const string Unsupported = "unsupported";
         public const string Failed = "failed";
         public const string LowQuality = "low_quality";
+        public const string RetryPending = "retry_pending";
+        public const string Cancelled = "cancelled";
         public const string ConverterUnavailable = "converter_unavailable";
         public const string ConversionStarted = "conversion_started";
         public const string ConversionCompleted = "conversion_completed";
