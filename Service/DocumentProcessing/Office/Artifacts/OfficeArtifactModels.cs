@@ -3,15 +3,25 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
     public static class OfficeArtifactTypes
     {
         public const string PlainText = "plain_text";
-        public const string ArtifactManifest = "artifact_manifest";
-        public const string ConvertedDocument = "converted_document";
+        public const string ConvertedDocx = "converted_docx";
+        public const string ConvertedPdf = "converted_pdf";
+        public const string ConvertedPdfa = "converted_pdfa";
+        public const string ConversionStdoutLog = "conversion_stdout_log";
+        public const string ConversionStderrLog = "conversion_stderr_log";
+        public const string ConversionManifest = "conversion_manifest";
+        public const string FailureLog = "failure_log";
         public const string QualityReport = "quality_report";
 
         public static readonly IReadOnlySet<string> Allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             PlainText,
-            ArtifactManifest,
-            ConvertedDocument,
+            ConvertedDocx,
+            ConvertedPdf,
+            ConvertedPdfa,
+            ConversionStdoutLog,
+            ConversionStderrLog,
+            ConversionManifest,
+            FailureLog,
             QualityReport
         };
     }
@@ -44,9 +54,11 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
         public string? FileName { get; set; }
         public string Context { get; set; } = "DOCUMENT_PROCESSING";
         public string RetentionPolicy { get; set; } = "default";
+        public bool IsTemporary { get; set; }
         public string? MimeType { get; set; }
         public string DefaultDbAlias { get; set; } = string.Empty;
         public string Usuario { get; set; } = "system";
+        public Dictionary<string, string>? Metadata { get; set; }
     }
 
     public sealed class OfficeArtifactStoreResult
@@ -55,6 +67,23 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
         public OfficeArtifactDescriptor? Artifact { get; set; }
         public string? ErrorCode { get; set; }
         public string? ErrorMessage { get; set; }
+    }
+
+    public sealed class OfficeRetentionPolicyRequest
+    {
+        public string ArtifactType { get; set; } = string.Empty;
+        public string ArtifactPolicy { get; set; } = "default";
+        public string RetentionPolicy { get; set; } = "default";
+        public bool IsFailureArtifact { get; set; }
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class OfficeRetentionDecision
+    {
+        public string EffectiveRetentionPolicy { get; set; } = "default";
+        public bool IsTemporary { get; set; }
+        public DateTime? ExpiresAt { get; set; }
+        public bool PreserveFailureLogs { get; set; }
     }
 
     public sealed class OfficeTextChunkResult

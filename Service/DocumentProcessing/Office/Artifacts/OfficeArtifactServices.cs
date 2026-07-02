@@ -26,6 +26,11 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
             CancellationToken cancellationToken = default);
     }
 
+    public interface IOfficeRetentionPolicyResolver
+    {
+        OfficeRetentionDecision Resolve(OfficeRetentionPolicyRequest request);
+    }
+
     public sealed class OfficeArtifactStore : IOfficeArtifactStore
     {
         private readonly IOfficeArtifactRepository _artifactRepository;
@@ -191,7 +196,10 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
             return request.ArtifactType switch
             {
                 var type when string.Equals(type, OfficeArtifactTypes.PlainText, StringComparison.OrdinalIgnoreCase) => "plain_text.txt",
-                var type when string.Equals(type, OfficeArtifactTypes.ArtifactManifest, StringComparison.OrdinalIgnoreCase) => "manifest.json",
+                var type when string.Equals(type, OfficeArtifactTypes.ConversionManifest, StringComparison.OrdinalIgnoreCase) => "manifest.json",
+                var type when string.Equals(type, OfficeArtifactTypes.ConversionStdoutLog, StringComparison.OrdinalIgnoreCase) => "stdout.log",
+                var type when string.Equals(type, OfficeArtifactTypes.ConversionStderrLog, StringComparison.OrdinalIgnoreCase) => "stderr.log",
+                var type when string.Equals(type, OfficeArtifactTypes.FailureLog, StringComparison.OrdinalIgnoreCase) => "failure.log",
                 _ => Path.GetFileName(request.SourceFilePath)
             };
         }
@@ -403,6 +411,69 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Artifacts
                 ErrorCode = code,
                 ErrorMessage = message
             };
+        }
+    }
+
+    public sealed class OfficeRetentionPolicyResolver : IOfficeRetentionPolicyResolver
+    {
+        public OfficeRetentionDecision Resolve(OfficeRetentionPolicyRequest request)
+        {
+            var createdAt = request.CreatedAt == default ? DateTime.UtcNow : request.CreatedAt;
+            var artifactPolicy = Normalize(request.ArtifactPolicy, "default");
+            var retentionPolicy = Normalize(request.RetentionPolicy, artifactPolicy);
+            var failureArtifact = request.IsFailureArtifact
+                || string.Equals(request.ArtifactType, OfficeArtifactTypes.FailureLog, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(request.ArtifactType, OfficeArtifactTypes.ConversionStderrLog, StringComparison.OrdinalIgnoreCase);
+
+            if (failureArtifact)
+            {
+                return new OfficeRetentionDecision
+                {
+                    EffectiveRetentionPolicy = retentionPolicy == "success_minimal" ? "failure_diagnostic" : retentionPolicy,
+                    IsTemporary = false,
+                    ExpiresAt = null,
+                    PreserveFailureLogs = true
+                };
+            }
+
+            return retentionPolicy switch
+            {
+                "temporary_7d" => new OfficeRetentionDecision
+                {
+                    EffectiveRetentionPolicy = retentionPolicy,
+                    IsTemporary = true,
+                    ExpiresAt = createdAt.AddDays(7),
+                    PreserveFailureLogs = false
+                },
+                "success_minimal" => new OfficeRetentionDecision
+                {
+                    EffectiveRetentionPolicy = retentionPolicy,
+                    IsTemporary = false,
+                    ExpiresAt = null,
+                    PreserveFailureLogs = false
+                },
+                "audit_full" => new OfficeRetentionDecision
+                {
+                    EffectiveRetentionPolicy = retentionPolicy,
+                    IsTemporary = false,
+                    ExpiresAt = null,
+                    PreserveFailureLogs = true
+                },
+                _ => new OfficeRetentionDecision
+                {
+                    EffectiveRetentionPolicy = "default",
+                    IsTemporary = false,
+                    ExpiresAt = null,
+                    PreserveFailureLogs = false
+                }
+            };
+        }
+
+        private static string Normalize(string? value, string fallback)
+        {
+            return string.IsNullOrWhiteSpace(value)
+                ? fallback
+                : value.Trim().ToLowerInvariant();
         }
     }
 }
