@@ -12,6 +12,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         public bool CleanupArtifacts { get; set; } = true;
         public OfficeArtifactStorageOptions ArtifactStorage { get; set; } = new();
         public OfficeTextChunkOptions TextChunking { get; set; } = new();
+        public OfficePdfaValidationOptions PdfaValidation { get; set; } = new();
     }
 
     public sealed class OfficeArtifactStorageOptions
@@ -28,6 +29,12 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         public bool Enabled { get; set; } = true;
         public int MaxCharsPerChunk { get; set; } = 4_000;
         public int OverlapChars { get; set; } = 200;
+    }
+
+    public sealed class OfficePdfaValidationOptions
+    {
+        public string ExecutablePath { get; set; } = string.Empty;
+        public int TimeoutSeconds { get; set; } = 60;
     }
 
     public sealed class RespuestaHistoricalOfficeTextExtractionRequest

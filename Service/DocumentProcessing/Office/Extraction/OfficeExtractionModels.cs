@@ -9,6 +9,10 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Extraction
         public const string Failed = "failed";
         public const string LowQuality = "low_quality";
         public const string ConverterUnavailable = "converter_unavailable";
+        public const string ConversionStarted = "conversion_started";
+        public const string ConversionCompleted = "conversion_completed";
+        public const string ConversionFailed = "conversion_failed";
+        public const string PdfaUnavailable = "pdfa_unavailable";
     }
 
     public static class OfficeErrorCodes
@@ -22,6 +26,16 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Extraction
         public const string InvalidSafePath = "OFFICE_INVALID_SAFE_PATH";
         public const string ProfileNotFound = "OFFICE_PROFILE_NOT_FOUND";
         public const string ProviderTimeout = "OFFICE_PROVIDER_TIMEOUT";
+        public const string ConversionDisabled = "OFFICE_CONVERSION_DISABLED";
+        public const string ConverterUnavailable = "OFFICE_CONVERTER_UNAVAILABLE";
+        public const string ConversionFailed = "OFFICE_CONVERSION_FAILED";
+        public const string ConversionTimeout = "OFFICE_CONVERSION_TIMEOUT";
+        public const string PdfaUnavailable = "OFFICE_PDFA_UNAVAILABLE";
+        public const string PdfaValidationFailed = "OFFICE_PDFA_VALIDATION_FAILED";
+        public const string ArtifactWriteFailed = "OFFICE_ARTIFACT_WRITE_FAILED";
+        public const string ArtifactHashFailed = "OFFICE_ARTIFACT_HASH_FAILED";
+        public const string RetentionPolicyNotFound = "OFFICE_RETENTION_POLICY_NOT_FOUND";
+        public const string RetentionApplyFailed = "OFFICE_RETENTION_APPLY_FAILED";
     }
 
     public sealed class OfficeExtractionRequest
