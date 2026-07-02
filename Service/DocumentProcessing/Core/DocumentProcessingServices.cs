@@ -72,6 +72,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
         private readonly IDocumentProcessingRepository _repository;
         private readonly IEnumerable<IDocumentProcessingSourceResolver> _sourceResolvers;
         private readonly IOcrDocumentProcessorAdapter _ocrAdapter;
+        private readonly IOfficeDocumentProcessorAdapter _officeAdapter;
         private readonly IOcrJobWorker _ocrWorker;
         private readonly IOcrArtifactReflectionService _ocrArtifactReflectionService;
         private readonly RespuestaHistoricalOcrOptions _ocrOptions;
@@ -81,6 +82,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             IDocumentProcessingRepository repository,
             IEnumerable<IDocumentProcessingSourceResolver> sourceResolvers,
             IOcrDocumentProcessorAdapter ocrAdapter,
+            IOfficeDocumentProcessorAdapter officeAdapter,
             IOcrJobWorker ocrWorker,
             IOcrArtifactReflectionService ocrArtifactReflectionService,
             IOptions<RespuestaHistoricalOcrOptions> ocrOptions,
@@ -89,6 +91,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             _repository = repository;
             _sourceResolvers = sourceResolvers;
             _ocrAdapter = ocrAdapter;
+            _officeAdapter = officeAdapter;
             _ocrWorker = ocrWorker;
             _ocrArtifactReflectionService = ocrArtifactReflectionService;
             _ocrOptions = ocrOptions?.Value ?? new RespuestaHistoricalOcrOptions();
@@ -132,7 +135,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             }
 
             var processorType = SelectProcessor(source.FileExtension);
-            var initialStatus = processorType == DocumentProcessingProcessors.Ocr
+            var initialStatus = processorType is DocumentProcessingProcessors.Ocr or DocumentProcessingProcessors.Office
                 ? DocumentProcessingStatuses.Queued
                 : DocumentProcessingStatuses.Unsupported;
 
@@ -146,6 +149,64 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 MetadataJson = SafeMetadata(request.Metadata),
                 CreatedAt = DateTime.UtcNow
             }, request.DefaultDbAlias, request.Usuario);
+
+            if (processorType == DocumentProcessingProcessors.Office)
+            {
+                var office = await _officeAdapter.ProcessAsync(new OfficeProcessorAdapterRequest
+                {
+                    DocprocJobId = jobId,
+                    OperationId = operationId,
+                    StableSourceId = source.StableSourceId,
+                    InputFilePath = source.InputFilePath,
+                    FileExtension = source.FileExtension,
+                    InputFileHash = source.InputFileHash,
+                    FileSizeBytes = source.FileSizeBytes,
+                    RequestedProfileKey = request.RequestedProfileKey,
+                    Metadata = request.Metadata,
+                    DefaultDbAlias = request.DefaultDbAlias,
+                    Usuario = request.Usuario,
+                    UsuarioId = request.UsuarioId
+                }, cancellationToken);
+
+                await _repository.AttachProcessorAsync(
+                    jobId,
+                    DocumentProcessingProcessors.Office,
+                    office.OfficeJobId,
+                    office.Status,
+                    request.DefaultDbAlias,
+                    request.Usuario);
+
+                await _repository.CreateEventAsync(new DocumentProcessingEvent
+                {
+                    DocprocJobId = jobId,
+                    EventType = "docproc_office_job_created",
+                    EventStatus = office.Status,
+                    Message = office.OfficeJobId?.ToString(),
+                    ErrorCode = office.ErrorCode,
+                    CreatedAt = DateTime.UtcNow
+                }, request.DefaultDbAlias, request.Usuario);
+
+                if (office.Status != DocumentProcessingStatuses.Queued)
+                {
+                    await _repository.FailJobAsync(
+                        jobId,
+                        office.Status,
+                        office.ErrorCode ?? "DOCPROC_OFFICE_QUEUE_FAILED",
+                        office.ErrorMessage ?? "No fue posible encolar el job Office.",
+                        request.DefaultDbAlias,
+                        request.Usuario);
+                }
+
+                _logger.LogInformation(
+                    "docproc_office_job_created operationId={OperationId} stableSourceId={StableSourceId} docprocJobId={DocprocJobId} officeJobId={OfficeJobId} sourceType={SourceType}",
+                    operationId,
+                    source.StableSourceId,
+                    jobId,
+                    office.OfficeJobId,
+                    source.SourceType);
+
+                return Accepted(jobId, office.Status, DocumentProcessingProcessors.Office);
+            }
 
             if (processorType != DocumentProcessingProcessors.Ocr)
             {
@@ -358,9 +419,12 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
         private static string SelectProcessor(string extension)
         {
             var normalized = NormalizeExtension(extension);
-            return normalized is "pdf" or "tif" or "tiff" or "jpg" or "jpeg" or "png" or "bmp"
-                ? DocumentProcessingProcessors.Ocr
-                : DocumentProcessingProcessors.Unsupported;
+            return normalized switch
+            {
+                "pdf" or "tif" or "tiff" or "jpg" or "jpeg" or "png" or "bmp" => DocumentProcessingProcessors.Ocr,
+                "doc" or "docx" or "xls" or "xlsx" or "ppt" or "pptx" or "odt" or "ods" or "odp" or "txt" or "csv" or "tsv" => DocumentProcessingProcessors.Office,
+                _ => DocumentProcessingProcessors.Unsupported
+            };
         }
 
         private static string NormalizeExtension(string extension)
