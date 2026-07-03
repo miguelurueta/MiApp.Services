@@ -138,7 +138,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
             {
                 InputFilePath = request.InputFilePath,
                 OutputDirectory = workDir,
-                OutputDocumentMode = mode == "pdfa" ? "pdf" : mode,
+                OutputDocumentMode = mode,
                 ConverterExecutablePath = request.ConverterExecutablePath,
                 StdoutLogPath = stdoutPath,
                 StderrLogPath = stderrPath,

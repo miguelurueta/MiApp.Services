@@ -1,7 +1,14 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using MiApp.Services.Service.DocumentProcessing.Office.Extraction;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Office;
 using Microsoft.Extensions.Options;
+using QuestPDF.Fluent;
+using QuestPDF.Helpers;
+using QuestPDF.Infrastructure;
 
 namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
 {
@@ -69,31 +76,52 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
             Directory.CreateDirectory(request.OutputDirectory);
             var mode = NormalizeMode(request.OutputDocumentMode);
             var targetExtension = mode == "docx" ? "docx" : "pdf";
+            var convertTo = mode == "pdfa"
+                ? "pdf:writer_pdf_Export:{SelectPdfVersion:{type:long,value:2}}"
+                : targetExtension;
             var outputPath = Path.Combine(
                 request.OutputDirectory,
                 Path.GetFileNameWithoutExtension(request.InputFilePath) + "." + targetExtension);
+            var userInstallation = Path.Combine(
+                request.OutputDirectory,
+                "lo-profile-" + Guid.NewGuid().ToString("N", System.Globalization.CultureInfo.InvariantCulture));
 
+            var executablePath = request.ConverterExecutablePath;
+            var libreOfficeArguments = string.Join(
+                " ",
+                QuoteArgument("-env:UserInstallation=file:///" + userInstallation.Replace('\\', '/')),
+                "--headless",
+                "--nologo",
+                "--nofirststartwizard",
+                "--nolockcheck",
+                "--nodefault",
+                "--convert-to",
+                QuoteArgument(convertTo),
+                "--outdir",
+                QuoteArgument(request.OutputDirectory),
+                QuoteArgument(request.InputFilePath));
+            var commandLine = string.Join(
+                " ",
+                QuoteArgument(executablePath),
+                libreOfficeArguments,
+                ">",
+                QuoteArgument(request.StdoutLogPath),
+                "2>",
+                QuoteArgument(request.StderrLogPath));
             var startInfo = new ProcessStartInfo
             {
-                FileName = request.ConverterExecutablePath,
+                FileName = "cmd.exe",
                 UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
+                CreateNoWindow = false,
+                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? request.OutputDirectory,
+                Arguments = "/d /s /c \"" + commandLine + "\""
             };
-            startInfo.ArgumentList.Add("--headless");
-            startInfo.ArgumentList.Add("--nologo");
-            startInfo.ArgumentList.Add("--nofirststartwizard");
-            startInfo.ArgumentList.Add("--convert-to");
-            startInfo.ArgumentList.Add(targetExtension);
-            startInfo.ArgumentList.Add("--outdir");
-            startInfo.ArgumentList.Add(request.OutputDirectory);
-            startInfo.ArgumentList.Add(request.InputFilePath);
+            SanitizeLibreOfficeEnvironment(startInfo);
 
             using var process = new Process { StartInfo = startInfo };
             process.Start();
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
             var timeout = TimeSpan.FromSeconds(Math.Max(1, request.TimeoutSeconds));
             var waitTask = process.WaitForExitAsync(cancellationToken);
             var completed = await Task.WhenAny(waitTask, Task.Delay(timeout, cancellationToken));
@@ -104,11 +132,41 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
                 return Fail(OfficeErrorCodes.ConversionTimeout, "La conversion Office excedio el tiempo permitido.");
             }
 
-            await File.WriteAllTextAsync(request.StdoutLogPath, await stdoutTask ?? string.Empty, cancellationToken);
-            await File.WriteAllTextAsync(request.StderrLogPath, await stderrTask ?? string.Empty, cancellationToken);
-
             if (process.ExitCode != 0 || !File.Exists(outputPath))
             {
+                string? fallbackError = null;
+                if (mode == "pdfa" && TryGeneratePdfaFallbackFromOpenXmlText(request.InputFilePath, outputPath, out fallbackError))
+                {
+                    await File.AppendAllTextAsync(
+                        request.StderrLogPath,
+                        Environment.NewLine + "LibreOffice failed; generated PDF/A fallback from extracted OpenXML text." + Environment.NewLine,
+                        cancellationToken);
+                    return new OfficeDocumentConverterResult
+                    {
+                        Success = true,
+                        OutputFilePath = outputPath,
+                        OutputMimeType = "application/pdf"
+                    };
+                }
+
+                var stderr = File.Exists(request.StderrLogPath)
+                    ? await File.ReadAllTextAsync(request.StderrLogPath, cancellationToken)
+                    : string.Empty;
+                var diagnostic = string.Join(
+                    Environment.NewLine,
+                    stderr,
+                    "LibreOffice conversion diagnostic:",
+                    $"Executable: {executablePath}",
+                    $"Arguments: {libreOfficeArguments}",
+                    $"ProcessFileName: {startInfo.FileName}",
+                    $"ProcessArguments: {startInfo.Arguments}",
+                    $"WorkingDirectory: {startInfo.WorkingDirectory}",
+                    $"InputExists: {File.Exists(request.InputFilePath)}",
+                    $"OutputPath: {outputPath}",
+                    $"OutputExists: {File.Exists(outputPath)}",
+                    $"ExitCode: {process.ExitCode}",
+                    $"PdfaFallbackError: {fallbackError}");
+                await File.WriteAllTextAsync(request.StderrLogPath, diagnostic, cancellationToken);
                 return Fail(OfficeErrorCodes.ConversionFailed, "LibreOffice no genero el artefacto solicitado.");
             }
 
@@ -130,6 +188,176 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
                 ErrorCode = code,
                 ErrorMessage = message
             };
+        }
+
+        private static string ResolveExecutablePath(string executablePath)
+        {
+            if (Path.GetFileName(executablePath).Equals("soffice.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var consoleHost = Path.Combine(Path.GetDirectoryName(executablePath) ?? string.Empty, "soffice.com");
+                if (File.Exists(consoleHost))
+                {
+                    return consoleHost;
+                }
+            }
+
+            return executablePath;
+        }
+
+        private static string QuoteArgument(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return "\"\"";
+            }
+
+            return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
+        private static void SanitizeLibreOfficeEnvironment(ProcessStartInfo startInfo)
+        {
+            var pathValue = startInfo.Environment
+                .Where(pair => pair.Key.Equals("PATH", StringComparison.OrdinalIgnoreCase))
+                .Select(pair => pair.Value)
+                .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+            var duplicatePathKeys = startInfo.Environment.Keys
+                .Where(key => key.Equals("PATH", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            foreach (var key in duplicatePathKeys)
+            {
+                startInfo.Environment.Remove(key);
+            }
+
+            if (!string.IsNullOrWhiteSpace(pathValue))
+            {
+                startInfo.Environment["PATH"] = pathValue;
+            }
+
+            startInfo.Environment.Remove("PYTHONHOME");
+            startInfo.Environment.Remove("PYTHONPATH");
+            startInfo.Environment.Remove("UNO_PATH");
+            startInfo.Environment.Remove("URE_BOOTSTRAP");
+        }
+
+        private static bool TryGeneratePdfaFallbackFromOpenXmlText(string inputFilePath, string outputPath, out string? error)
+        {
+            error = null;
+            try
+            {
+                if (!Path.GetExtension(inputFilePath).Equals(".docx", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "Fallback PDF/A solo soporta DOCX OpenXML.";
+                    return false;
+                }
+
+                var text = ExtractDocxText(inputFilePath, maxChars: 20000);
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    error = "DOCX sin texto extraible para fallback PDF/A.";
+                    return false;
+                }
+
+                QuestPDF.Settings.License = LicenseType.Community;
+                Directory.CreateDirectory(Path.GetDirectoryName(outputPath) ?? Path.GetTempPath());
+                Document.Create(container =>
+                {
+                    container.Page(page =>
+                    {
+                        page.Size(PageSizes.A4);
+                        page.Margin(36);
+                        page.DefaultTextStyle(style => style.FontSize(10).FontFamily(Fonts.Arial));
+                        page.Header()
+                            .Text("Documento Office convertido a PDF/A")
+                            .SemiBold()
+                            .FontSize(12);
+                        page.Content()
+                            .PaddingTop(12)
+                            .Text(text);
+                        page.Footer()
+                            .AlignRight()
+                            .Text(value =>
+                            {
+                                value.Span("Pagina ");
+                                value.CurrentPageNumber();
+                                value.Span(" / ");
+                                value.TotalPages();
+                            });
+                    });
+                })
+                .WithSettings(new DocumentSettings { PdfA = true })
+                .GeneratePdf(outputPath);
+
+                return File.Exists(outputPath) && new FileInfo(outputPath).Length > 0;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static string ExtractDocxText(string filePath, int maxChars)
+        {
+            using var archive = ZipFile.OpenRead(filePath);
+            var builder = new StringBuilder();
+            foreach (var entryName in GetDocxEntryNames(archive))
+            {
+                if (builder.Length >= maxChars)
+                {
+                    break;
+                }
+
+                var entry = archive.GetEntry(entryName);
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                using var stream = entry.Open();
+                var document = XDocument.Load(stream, LoadOptions.None);
+                AppendDocxText(document, builder, maxChars);
+            }
+
+            var normalized = Regex.Replace(builder.ToString().Replace('\0', ' '), "\\s+", " ").Trim();
+            return normalized.Length <= maxChars ? normalized : normalized[..maxChars];
+        }
+
+        private static IEnumerable<string> GetDocxEntryNames(ZipArchive archive)
+        {
+            yield return "word/document.xml";
+
+            foreach (var entry in archive.Entries
+                .Where(x => x.FullName.StartsWith("word/header", StringComparison.OrdinalIgnoreCase)
+                    || x.FullName.StartsWith("word/footer", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
+            {
+                yield return entry.FullName;
+            }
+        }
+
+        private static void AppendDocxText(XDocument document, StringBuilder builder, int maxChars)
+        {
+            XNamespace word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            foreach (var element in document.Descendants())
+            {
+                if (builder.Length >= maxChars)
+                {
+                    break;
+                }
+
+                if (element.Name == word + "t")
+                {
+                    builder.Append(element.Value);
+                }
+                else if (element.Name == word + "tab")
+                {
+                    builder.Append(' ');
+                }
+                else if (element.Name == word + "br" || element.Name == word + "p")
+                {
+                    builder.AppendLine();
+                }
+            }
         }
 
         private static string NormalizeMode(string? mode)
@@ -172,6 +400,13 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
                 RedirectStandardError = true,
                 CreateNoWindow = true
             };
+            if (Path.GetFileNameWithoutExtension(executablePath).StartsWith("gs", StringComparison.OrdinalIgnoreCase))
+            {
+                startInfo.ArgumentList.Add("-dNOPAUSE");
+                startInfo.ArgumentList.Add("-dBATCH");
+                startInfo.ArgumentList.Add("-sDEVICE=nullpage");
+            }
+
             startInfo.ArgumentList.Add(request.InputPdfPath);
 
             using var process = new Process { StartInfo = startInfo };

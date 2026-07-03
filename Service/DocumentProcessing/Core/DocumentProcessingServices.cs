@@ -3,9 +3,12 @@ using MiApp.DTOs.DTOs.DocumentProcessing.Ocr;
 using MiApp.Models.Models.DocumentProcessing.Core;
 using MiApp.Repository.Repositorio.DocumentProcessing.Core;
 using MiApp.Repository.Repositorio.DocumentProcessing.Ocr.Configuration;
+using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
+using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Services.Service.DocumentProcessing.Ocr.Configuration;
 using MiApp.Services.Service.DocumentProcessing.Ocr.Workers;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -422,7 +425,10 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             return normalized switch
             {
                 "pdf" or "tif" or "tiff" or "jpg" or "jpeg" or "png" or "bmp" => DocumentProcessingProcessors.Ocr,
-                "doc" or "docx" or "xls" or "xlsx" or "ppt" or "pptx" or "odt" or "ods" or "odp" or "txt" or "csv" or "tsv" => DocumentProcessingProcessors.Office,
+                "doc" or "docx" or "docm" or "dotx" or "dotm"
+                    or "xls" or "xlsx" or "xlsm"
+                    or "ppt"
+                    or "rtf" or "txt" or "csv" or "tsv" => DocumentProcessingProcessors.Office,
                 _ => DocumentProcessingProcessors.Unsupported
             };
         }
@@ -531,6 +537,8 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
 
     public sealed class PhysicalPathDocumentProcessingSourceResolver : IDocumentProcessingSourceResolver
     {
+        private static readonly string DefaultSafeRoot = Path.GetFullPath(Path.GetTempPath());
+
         public bool CanResolve(string sourceType)
         {
             return string.Equals(sourceType, DocumentProcessingSources.PhysicalPath, StringComparison.OrdinalIgnoreCase);
@@ -545,11 +553,58 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 return Task.FromResult(DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.PhysicalPath, "DOCPROC_PHYSICAL_PATH_REQUIRED", "Ruta fisica requerida."));
             }
 
-            var fullPath = Path.GetFullPath(request.FilePath);
+            if (!Path.IsPathRooted(request.FilePath))
+            {
+                return Task.FromResult(DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.PhysicalPath, "DOCPROC_PHYSICAL_PATH_NOT_ROOTED", "Ruta fisica absoluta requerida."));
+            }
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(request.FilePath);
+            }
+            catch (Exception)
+            {
+                return Task.FromResult(DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.PhysicalPath, "DOCPROC_PHYSICAL_PATH_INVALID", "Ruta fisica invalida."));
+            }
+
+            var allowedRoot = ResolveAllowedRoot(request.Metadata);
+            if (!IsUnderRoot(fullPath, allowedRoot))
+            {
+                return Task.FromResult(DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.PhysicalPath, "DOCPROC_PHYSICAL_PATH_OUTSIDE_ROOT", "Ruta fisica fuera de raiz segura."));
+            }
+
+            if (!File.Exists(fullPath))
+            {
+                return Task.FromResult(DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.PhysicalPath, "DOCPROC_PHYSICAL_PATH_NOT_FOUND", "Archivo fisico no existe."));
+            }
+
             return Task.FromResult(DocumentProcessingSourceResolutionFactory.FromPath(
                 DocumentProcessingSources.PhysicalPath,
                 request.StableSourceId ?? $"physical-path:{Path.GetFileName(fullPath)}",
                 fullPath));
+        }
+
+        private static string ResolveAllowedRoot(IReadOnlyDictionary<string, string>? metadata)
+        {
+            if (metadata != null
+                && (metadata.TryGetValue("allowedPhysicalPathRoot", out var allowedRoot)
+                    || metadata.TryGetValue("physicalPathRoot", out allowedRoot))
+                && !string.IsNullOrWhiteSpace(allowedRoot))
+            {
+                return Path.GetFullPath(allowedRoot.Trim());
+            }
+
+            return DefaultSafeRoot;
+        }
+
+        private static bool IsUnderRoot(string fullPath, string rootPath)
+        {
+            var normalizedRoot = Path.GetFullPath(rootPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var normalizedPath = Path.GetFullPath(fullPath);
+            return normalizedPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -596,6 +651,110 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 DocumentProcessingSources.StoredDocument,
                 "DOCPROC_STORED_RESOLVER_NOT_CONFIGURED",
                 "Resolver de documento almacenado no registrado para este entorno."));
+        }
+    }
+
+    public sealed class StoredDocumentDocumentProcessingResolver : IDocumentProcessingStoredDocumentResolver
+    {
+        private readonly IReemplazoPdfDocumentLocationRepository _locationRepository;
+        private readonly IStorageRouteRepository _routeRepository;
+        private readonly IStorageFolderLegacyPolicy _folderPolicy;
+        private readonly IStoragePathResolver _pathResolver;
+
+        public StoredDocumentDocumentProcessingResolver(
+            IReemplazoPdfDocumentLocationRepository locationRepository,
+            IStorageRouteRepository routeRepository,
+            IStorageFolderLegacyPolicy folderPolicy,
+            IStoragePathResolver pathResolver)
+        {
+            _locationRepository = locationRepository;
+            _routeRepository = routeRepository;
+            _folderPolicy = folderPolicy;
+            _pathResolver = pathResolver;
+        }
+
+        public async Task<DocumentProcessingSourceResolution> ResolveAsync(
+            StoredDocumentReference reference,
+            string defaultDbAlias,
+            int? usuarioId,
+            CancellationToken cancellationToken = default)
+        {
+            if (usuarioId.GetValueOrDefault() <= 0)
+            {
+                return DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.StoredDocument, "DOCPROC_USER_REQUIRED", "Usuario requerido para resolver documento almacenado.");
+            }
+
+            if (string.IsNullOrWhiteSpace(reference.Gabinete) || reference.IdDocumento <= 0)
+            {
+                return DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.StoredDocument, "DOCPROC_STORED_REFERENCE_INVALID", "Referencia de documento almacenado invalida.");
+            }
+
+            var gabinete = reference.Gabinete.Trim();
+            var alias = string.IsNullOrWhiteSpace(reference.Alias) ? defaultDbAlias : reference.Alias.Trim();
+            var location = await _locationRepository.GetLocationByIdAsync(gabinete, reference.IdDocumento, alias);
+            if (location == null)
+            {
+                return DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.StoredDocument, "DOCPROC_STORED_DOCUMENT_NOT_FOUND", "Documento almacenado no encontrado.");
+            }
+
+            if (location.Disco <= 0 || location.Carpeta <= 0 || location.Paginas < 0)
+            {
+                return DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.StoredDocument, "DOCPROC_STORED_LOCATION_INVALID", "Metadata fisica del documento almacenado invalida.");
+            }
+
+            var routes = await _routeRepository.GetRoutesAsync(gabinete, alias);
+            foreach (var route in routes.Where(x => x != null && !string.IsNullOrWhiteSpace(x.RutaAlmacenamiento)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var folder = _folderPolicy.ResolveFolder(route.RutaAlmacenamiento, gabinete, location.Disco, location.Carpeta);
+                var relativeFolder = Path.GetRelativePath(route.RutaAlmacenamiento, folder.RutaFinal);
+                var finalFolder = _pathResolver.ResolveSafePath(route.RutaAlmacenamiento, relativeFolder);
+                if (!Directory.Exists(finalFolder))
+                {
+                    continue;
+                }
+
+                var file = ResolvePrimaryStoredFile(finalFolder, reference.IdDocumento, location.Paginas);
+                if (string.IsNullOrWhiteSpace(file))
+                {
+                    continue;
+                }
+
+                return DocumentProcessingSourceResolutionFactory.FromPath(
+                    DocumentProcessingSources.StoredDocument,
+                    reference.StableSourceId ?? $"stored-document:{gabinete}:{reference.IdDocumento}",
+                    file);
+            }
+
+            return DocumentProcessingSourceResolutionFactory.Fail(DocumentProcessingSources.StoredDocument, "DOCPROC_STORED_FILE_NOT_FOUND", "Archivo fisico del documento almacenado no encontrado.");
+        }
+
+        private static string? ResolvePrimaryStoredFile(string folder, long idDocumento, int paginas)
+        {
+            var baseName = $"DIG{idDocumento:D8}";
+            var candidates = Directory.GetFiles(folder, $"{baseName}.*", SearchOption.TopDirectoryOnly)
+                .Where(f => !string.Equals(Path.GetExtension(f), ".xml", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (candidates.Count == 0)
+            {
+                return null;
+            }
+
+            var primaryTif = candidates.FirstOrDefault(f =>
+                string.Equals(Path.GetExtension(f), ".tif", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(Path.GetExtension(f), ".tiff", StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrWhiteSpace(primaryTif))
+            {
+                return primaryTif;
+            }
+
+            return candidates
+                .OrderByDescending(f => string.Equals(Path.GetExtension(f), ".pdf", StringComparison.OrdinalIgnoreCase))
+                .ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .First();
         }
     }
 

@@ -5,6 +5,7 @@ using MiApp.Models.Models.DocumentProcessing.Office;
 using MiApp.Repository.Repositorio.DocumentProcessing.Office.Configuration;
 using MiApp.Services.Service.DocumentProcessing.Office.Artifacts;
 using MiApp.Services.Service.DocumentProcessing.Office.Configuration;
+using MiApp.Services.Service.DocumentProcessing.Office.Conversion;
 using MiApp.Services.Service.DocumentProcessing.Office.Extraction;
 using MiApp.Services.Service.DocumentProcessing.Office.Quality;
 using Microsoft.Extensions.Logging;
@@ -367,6 +368,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
         private readonly IOfficeTextQualityEvaluator _qualityEvaluator;
         private readonly IOfficeArtifactStore _artifactStore;
         private readonly IOfficeTextChunkService _chunkService;
+        private readonly IOfficeDocumentConversionService _conversionService;
         private readonly ILogger<OfficeJobProcessor> _logger;
 
         public OfficeJobProcessor(
@@ -375,6 +377,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
             IOfficeTextQualityEvaluator qualityEvaluator,
             IOfficeArtifactStore artifactStore,
             IOfficeTextChunkService chunkService,
+            IOfficeDocumentConversionService conversionService,
             ILogger<OfficeJobProcessor> logger)
         {
             _jobRepository = jobRepository;
@@ -382,6 +385,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
             _qualityEvaluator = qualityEvaluator;
             _artifactStore = artifactStore;
             _chunkService = chunkService;
+            _conversionService = conversionService;
             _logger = logger;
         }
 
@@ -453,6 +457,20 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
                     return await FailAsync(request, OfficeJobStatuses.Failed, chunks.ErrorCode ?? "OFFICE_CHUNK_FAILED", chunks.ErrorMessage ?? "No fue posible segmentar texto Office.", stopwatch);
                 }
 
+                var artifactIds = new List<long> { artifact.Artifact.ArtifactId.Value };
+                var conversionArtifacts = await CreateConversionArtifactsAsync(request, snapshot, stopwatch, cancellationToken);
+                if (!conversionArtifacts.Success)
+                {
+                    return await FailAsync(
+                        request,
+                        conversionArtifacts.Status,
+                        conversionArtifacts.ErrorCode ?? OfficeErrorCodes.ConversionFailed,
+                        conversionArtifacts.ErrorMessage ?? "No fue posible generar artefactos de conversion Office.",
+                        stopwatch);
+                }
+
+                artifactIds.AddRange(conversionArtifacts.ArtifactIds);
+
                 await _jobRepository.CompleteAsync(new OfficeJob
                 {
                     Id = request.OfficeJobId,
@@ -479,7 +497,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
                     CompletedCount = 1,
                     FinalStatus = OfficeJobStatuses.Ready,
                     Duration = stopwatch.Elapsed,
-                    ArtifactIds = new[] { artifact.Artifact.ArtifactId.Value },
+                    ArtifactIds = artifactIds,
                     Items = new[]
                     {
                         ToStatusItem(request, OfficeJobStatuses.Ready, chunks.ChunkCount)
@@ -539,6 +557,122 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
             };
         }
 
+        private async Task<OfficeConversionArtifactsResult> CreateConversionArtifactsAsync(
+            OfficeJobProcessorRequest request,
+            OfficeConfigurationSnapshotDto? snapshot,
+            Stopwatch stopwatch,
+            CancellationToken cancellationToken)
+        {
+            var mode = NormalizeOutputDocumentMode(snapshot?.OutputDocumentMode);
+            if (mode == "none")
+            {
+                return OfficeConversionArtifactsResult.Ok(Array.Empty<long>());
+            }
+
+            var conversion = await _conversionService.ConvertAsync(new OfficeConversionRequest
+            {
+                OfficeJobId = request.OfficeJobId,
+                OperationId = request.OperationId,
+                StableSourceId = request.StableSourceId,
+                InputFilePath = request.InputFilePath,
+                InputExtension = ResolveExtension(request),
+                OutputDocumentMode = mode,
+                ArtifactsRoot = snapshot?.ArtifactsRoot ?? string.Empty,
+                Provider = request.Provider,
+                ConverterExecutablePath = snapshot?.LibreOfficeExecutablePath ?? string.Empty,
+                TimeoutSeconds = Math.Max(1, snapshot?.TimeoutSeconds ?? 60)
+            }, cancellationToken);
+
+            if (!conversion.Success)
+            {
+                return OfficeConversionArtifactsResult.Fail(
+                    conversion.Status,
+                    conversion.ErrorCode ?? OfficeErrorCodes.ConversionFailed,
+                    conversion.ErrorMessage ?? "Conversion Office fallo.");
+            }
+
+            var artifactIds = new List<long>();
+            if (!string.IsNullOrWhiteSpace(conversion.OutputFilePath) && File.Exists(conversion.OutputFilePath))
+            {
+                var outputArtifact = await _artifactStore.StoreAsync(new OfficeArtifactStoreRequest
+                {
+                    OfficeJobId = request.OfficeJobId,
+                    OperationId = request.OperationId,
+                    StableSourceId = request.StableSourceId,
+                    ArtifactType = mode == "pdfa" ? OfficeArtifactTypes.ConvertedPdfa : OfficeArtifactTypes.ConvertedPdf,
+                    SourceFilePath = conversion.OutputFilePath,
+                    FileName = Path.GetFileName(conversion.OutputFilePath),
+                    Context = "DOCUMENT_PROCESSING",
+                    RetentionPolicy = snapshot?.ArtifactPolicy ?? "default",
+                    MimeType = conversion.OutputMimeType ?? "application/pdf",
+                    DefaultDbAlias = request.DefaultDbAlias,
+                    Usuario = request.Usuario
+                }, cancellationToken);
+
+                if (!outputArtifact.Success || outputArtifact.Artifact?.ArtifactId == null)
+                {
+                    return OfficeConversionArtifactsResult.Fail(
+                        OfficeJobStatuses.Failed,
+                        outputArtifact.ErrorCode ?? OfficeErrorCodes.ArtifactWriteFailed,
+                        outputArtifact.ErrorMessage ?? "No fue posible persistir PDF/PDF-A Office.");
+                }
+
+                artifactIds.Add(outputArtifact.Artifact.ArtifactId.Value);
+            }
+
+            await StoreOptionalArtifactAsync(request, snapshot, artifactIds, conversion.ManifestPath, OfficeArtifactTypes.ConversionManifest, "manifest.json", "application/json", cancellationToken);
+            await StoreOptionalArtifactAsync(request, snapshot, artifactIds, conversion.StdoutLogPath, OfficeArtifactTypes.ConversionStdoutLog, "stdout.log", "text/plain", cancellationToken);
+            await StoreOptionalArtifactAsync(request, snapshot, artifactIds, conversion.StderrLogPath, OfficeArtifactTypes.ConversionStderrLog, "stderr.log", "text/plain", cancellationToken);
+            await StoreOptionalArtifactAsync(request, snapshot, artifactIds, conversion.PdfaValidationReportPath, OfficeArtifactTypes.PdfaValidationReport, "pdfa-validation-report.txt", "text/plain", cancellationToken);
+
+            _logger.LogInformation(
+                "office_conversion_artifacts_created operationId={OperationId} stableSourceId={StableSourceId} officeJobId={OfficeJobId} outputDocumentMode={OutputDocumentMode} artifactCount={ArtifactCount} durationMs={DurationMs}",
+                request.OperationId,
+                request.StableSourceId,
+                request.OfficeJobId,
+                mode,
+                artifactIds.Count,
+                stopwatch.ElapsedMilliseconds);
+
+            return OfficeConversionArtifactsResult.Ok(artifactIds);
+        }
+
+        private async Task StoreOptionalArtifactAsync(
+            OfficeJobProcessorRequest request,
+            OfficeConfigurationSnapshotDto? snapshot,
+            List<long> artifactIds,
+            string? sourceFilePath,
+            string artifactType,
+            string fileName,
+            string mimeType,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
+            {
+                return;
+            }
+
+            var stored = await _artifactStore.StoreAsync(new OfficeArtifactStoreRequest
+            {
+                OfficeJobId = request.OfficeJobId,
+                OperationId = request.OperationId,
+                StableSourceId = request.StableSourceId,
+                ArtifactType = artifactType,
+                SourceFilePath = sourceFilePath,
+                FileName = fileName,
+                Context = "DOCUMENT_PROCESSING",
+                RetentionPolicy = snapshot?.ArtifactPolicy ?? "default",
+                MimeType = mimeType,
+                DefaultDbAlias = request.DefaultDbAlias,
+                Usuario = request.Usuario
+            }, cancellationToken);
+
+            if (stored.Success && stored.Artifact?.ArtifactId != null)
+            {
+                artifactIds.Add(stored.Artifact.ArtifactId.Value);
+            }
+        }
+
         private static OfficeConfigurationSnapshotDto? ReadSnapshot(string? json)
         {
             if (string.IsNullOrWhiteSpace(json))
@@ -577,6 +711,13 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
             };
         }
 
+        private static string NormalizeOutputDocumentMode(string? mode)
+        {
+            return string.IsNullOrWhiteSpace(mode)
+                ? "none"
+                : mode.Trim().ToLowerInvariant();
+        }
+
         private static OfficeJobStatusItem ToStatusItem(
             OfficeJobProcessorRequest request,
             string status,
@@ -596,6 +737,35 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
                 ErrorMessage = errorMessage,
                 TextChunkCount = chunkCount,
                 FinishedAt = DateTime.UtcNow
+            };
+        }
+    }
+
+    internal sealed class OfficeConversionArtifactsResult
+    {
+        public bool Success { get; set; }
+        public string Status { get; set; } = OfficeJobStatuses.Ready;
+        public IReadOnlyList<long> ArtifactIds { get; set; } = Array.Empty<long>();
+        public string? ErrorCode { get; set; }
+        public string? ErrorMessage { get; set; }
+
+        public static OfficeConversionArtifactsResult Ok(IReadOnlyList<long> artifactIds)
+        {
+            return new OfficeConversionArtifactsResult
+            {
+                Success = true,
+                ArtifactIds = artifactIds
+            };
+        }
+
+        public static OfficeConversionArtifactsResult Fail(string status, string errorCode, string errorMessage)
+        {
+            return new OfficeConversionArtifactsResult
+            {
+                Success = false,
+                Status = status,
+                ErrorCode = errorCode,
+                ErrorMessage = errorMessage
             };
         }
     }
