@@ -29,6 +29,12 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             "RADICADO",
             "ENLASE"
         };
+        private static readonly HashSet<string> DocumentRelationScopeWhitelist = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "documentsOnly",
+            "includeResponseAttachments",
+            "responseAttachmentsOnly"
+        };
 
         private readonly IListaDocumentosRadicadosRepository _repository;
         private readonly ILogger<ListaDocumentosRadicadoService> _logger;
@@ -63,13 +69,15 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 }
 
                 _logger.LogInformation(
-                    "ListaDocumentosRadicados query iniciada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, page={Page}, pageSize={PageSize}",
+                    "ListaDocumentosRadicados query iniciada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, documentRelationScope={DocumentRelationScope}, enablePagination={EnablePagination}, page={Page}, pageSize={PageSize}",
                     idUsuarioGestion,
                     defaultDbAlias,
                     req.ViewMode,
                     req.NombreGabinete,
                     req.CampoRadicado,
                     req.Radicado,
+                    req.DocumentRelationScope,
+                    req.EnablePagination ?? true,
                     req.Page,
                     req.PageSize);
 
@@ -86,7 +94,8 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     };
                 }
 
-                var rows = MapRows(repoResult.data, req.ViewMode, req.NombreGabinete);
+                var totalRecords = repoResult.data?.TotalRecords ?? 0;
+                var rows = MapRows(repoResult.data?.Rows, req.ViewMode, req.NombreGabinete);
 
                 if (string.Equals(req.ViewMode, "hierarchical", StringComparison.OrdinalIgnoreCase)
                     && !string.IsNullOrWhiteSpace(req.ParentRowId))
@@ -94,10 +103,11 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     rows = [];
                 }
 
+                totalRecords = Math.Max(totalRecords, rows.Count);
                 object payload;
                 if (req.IncludeConfig)
                 {
-                    payload = BuildTable(req, rows);
+                    payload = BuildTable(req, rows, totalRecords);
                 }
                 else
                 {
@@ -110,21 +120,24 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                             {
                                 Page = req.Page <= 0 ? 1 : req.Page,
                                 PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
-                                Total = rows.Count
+                                Total = totalRecords
                             }
                             : null
                     };
                 }
 
                 _logger.LogInformation(
-                    "ListaDocumentosRadicados query finalizada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, rowCount={RowCount}",
+                    "ListaDocumentosRadicados query finalizada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, documentRelationScope={DocumentRelationScope}, enablePagination={EnablePagination}, rowCount={RowCount}, totalRecords={TotalRecords}",
                     idUsuarioGestion,
                     defaultDbAlias,
                     req.ViewMode,
                     req.NombreGabinete,
                     req.CampoRadicado,
                     req.Radicado,
-                    rows.Count);
+                    req.DocumentRelationScope,
+                    req.EnablePagination ?? true,
+                    rows.Count,
+                    totalRecords);
 
                 return new AppResponses<object>
                 {
@@ -134,7 +147,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     meta = new AppMeta
                     {
                         Status = "success",
-                        Total = rows.Count,
+                        Total = totalRecords,
                         Page = req.Page <= 0 ? 1 : req.Page,
                         PageSize = req.PageSize <= 0 ? 25 : req.PageSize
                     },
@@ -244,6 +257,9 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             req.CampoRadicado = req.CampoRadicado?.Trim() ?? string.Empty;
             req.Radicado = req.Radicado?.Trim() ?? string.Empty;
             req.TableId = req.TableId?.Trim() ?? string.Empty;
+            req.DocumentRelationScope = string.IsNullOrWhiteSpace(req.DocumentRelationScope)
+                ? "documentsOnly"
+                : req.DocumentRelationScope.Trim();
 
             if (!IsSupportedViewMode(req.ViewMode))
             {
@@ -290,6 +306,11 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 return Validation("Radicado", "Radicado requerido");
             }
 
+            if (!DocumentRelationScopeWhitelist.Contains(req.DocumentRelationScope))
+            {
+                return Validation("DocumentRelationScope", "DocumentRelationScope invalido");
+            }
+
             req.CampoRadicado = req.CampoRadicado.ToUpperInvariant();
             return null;
         }
@@ -333,21 +354,22 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             return rows;
         }
 
-        private static DynamicUiTableDto BuildTable(ListaDocumentosRadicadosTreeQueryRequestDto req, List<UiRowDto> rows)
+        private static DynamicUiTableDto BuildTable(ListaDocumentosRadicadosTreeQueryRequestDto req, List<UiRowDto> rows, int totalRecords)
         {
             var enablePagination = req.EnablePagination ?? true;
             var enableColumnFilters = req.EnableColumnFilters ?? true;
             if (string.Equals(req.ViewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase))
             {
-                return BuildFlatDocumentsTable(req, rows, enablePagination, enableColumnFilters);
+                return BuildFlatDocumentsTable(req, rows, totalRecords, enablePagination, enableColumnFilters);
             }
 
-            return BuildHierarchicalTable(req, rows, enablePagination, enableColumnFilters);
+            return BuildHierarchicalTable(req, rows, totalRecords, enablePagination, enableColumnFilters);
         }
 
         private static DynamicUiTableDto BuildFlatDocumentsTable(
             ListaDocumentosRadicadosTreeQueryRequestDto req,
             List<UiRowDto> rows,
+            int totalRecords,
             bool enablePagination,
             bool enableColumnFilters)
         {
@@ -448,7 +470,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     {
                         Page = req.Page <= 0 ? 1 : req.Page,
                         PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
-                        Total = rows.Count
+                        Total = totalRecords
                     }
                     : null,
                 Sorting = new SortingDto
@@ -462,6 +484,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         private static DynamicUiTableDto BuildHierarchicalTable(
             ListaDocumentosRadicadosTreeQueryRequestDto req,
             List<UiRowDto> rows,
+            int totalRecords,
             bool enablePagination,
             bool enableColumnFilters)
         {
@@ -488,7 +511,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     {
                         Page = req.Page <= 0 ? 1 : req.Page,
                         PageSize = req.PageSize <= 0 ? 25 : req.PageSize,
-                        Total = rows.Count
+                        Total = totalRecords
                     }
                     : null,
                 Sorting = new SortingDto
