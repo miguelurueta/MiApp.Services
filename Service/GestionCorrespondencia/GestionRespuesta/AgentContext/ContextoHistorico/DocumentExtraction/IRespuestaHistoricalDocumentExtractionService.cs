@@ -13,6 +13,8 @@ using MiApp.Models.Models.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.DocumentProcessing.Adapters;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.DocumentProcessing.Requests;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Office;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
@@ -40,6 +42,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private readonly IStoragePathResolver _pathResolver;
         private readonly IRespuestaHistoricalOfficeTextExtractor _officeTextExtractor;
         private readonly IRespuestaHistoricalOcrEngine _ocrEngine;
+        private readonly IRespuestaHistoricalDocumentProcessingAdapter? _documentProcessingAdapter;
+        private readonly RespuestaHistoricalDocumentProcessingRequestFactory? _documentProcessingRequestFactory;
         private readonly ILogger<RespuestaHistoricalDocumentExtractionService> _logger;
 
         public RespuestaHistoricalDocumentExtractionService(
@@ -52,7 +56,9 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             IStoragePathResolver pathResolver,
             IRespuestaHistoricalOfficeTextExtractor officeTextExtractor,
             IRespuestaHistoricalOcrEngine ocrEngine,
-            ILogger<RespuestaHistoricalDocumentExtractionService> logger)
+            ILogger<RespuestaHistoricalDocumentExtractionService> logger,
+            IRespuestaHistoricalDocumentProcessingAdapter? documentProcessingAdapter = null,
+            RespuestaHistoricalDocumentProcessingRequestFactory? documentProcessingRequestFactory = null)
         {
             _documentIndexRepository = documentIndexRepository;
             _eventRepository = eventRepository;
@@ -63,6 +69,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             _pathResolver = pathResolver;
             _officeTextExtractor = officeTextExtractor;
             _ocrEngine = ocrEngine;
+            _documentProcessingAdapter = documentProcessingAdapter;
+            _documentProcessingRequestFactory = documentProcessingRequestFactory;
             _logger = logger;
         }
 
@@ -185,6 +193,26 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
 
                 var extension = Path.GetExtension(resolution.FilePath!).ToLowerInvariant();
                 var hash = ComputeHash(resolution.FilePath!);
+                if (_documentProcessingAdapter != null && _documentProcessingRequestFactory != null)
+                {
+                    var docprocRequest = _documentProcessingRequestFactory.FromDocumentIndex(record, options, sourceKind: record.source_type);
+                    var docproc = await _documentProcessingAdapter.ProcessAsync(docprocRequest);
+                    return await PersistTerminalAsync(
+                        record,
+                        options,
+                        docproc.NormalizedStatus,
+                        docproc.ErrorCode,
+                        docproc.UserMessage,
+                        hash,
+                        [],
+                        location.Paginas,
+                        sw,
+                        extension,
+                        0,
+                        null,
+                        docproc);
+                }
+
                 if (IsImageExtension(extension))
                 {
                     if (options.IncludeOcr)
@@ -347,7 +375,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             Stopwatch sw,
             string? extension = null,
             int extractedChars = 0,
-            RespuestaHistoricalOcrResult? ocr = null)
+            RespuestaHistoricalOcrResult? ocr = null,
+            RespuestaHistoricalDocumentProcessingResult? documentProcessing = null)
         {
             var sanitizedError = Sanitize(errorMessage);
             if (!options.DryRun)
@@ -377,6 +406,30 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                             mean_confidence = ocr.MeanConfidence,
                             duration_ms = ocr.DurationMs,
                             success = ocr.Success
+                        },
+                    document_processing = documentProcessing == null
+                        ? null
+                        : new
+                        {
+                            id_respuesta_radicado = documentProcessing.IdRespuestaRadicado,
+                            id_anexo_respuesta = documentProcessing.IdAnexoRespuesta,
+                            stable_source_id = documentProcessing.StableSourceId,
+                            docproc_job_id = documentProcessing.DocprocJobId,
+                            processor_type = documentProcessing.ProcessorType,
+                            processor_job_id = documentProcessing.ProcessorJobId,
+                            operation_id = options.OperationId,
+                            normalized_status = documentProcessing.NormalizedStatus,
+                            original_status = documentProcessing.OriginalStatus,
+                            error_code = documentProcessing.ErrorCode,
+                            success = documentProcessing.Success,
+                            artifacts = documentProcessing.Artifacts.Select(x => new
+                            {
+                                docproc_artifact_id = x.DocprocArtifactId,
+                                artifact_type = x.ArtifactType,
+                                logical_ref = x.LogicalRef,
+                                artifact_hash = x.ArtifactHash,
+                                size_bytes = x.SizeBytes
+                            }).ToList()
                         }
                 };
 
