@@ -97,6 +97,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 OperationId = operationId,
                 RequestId = context.RequestId,
                 DefaultDbAlias = context.DefaultDbAlias,
+                UsuarioId = context.UsuarioId,
                 Documents = distinct
                     .Select(x => new RespuestaHistoricalDocumentExtractionReference { StableSourceId = x.stable_source_id })
                     .ToList(),
