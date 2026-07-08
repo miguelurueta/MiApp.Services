@@ -55,6 +55,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             {
                 Success = normalized is RespuestaHistoricalDocumentExtractionStatuses.Ready
                     or RespuestaHistoricalDocumentExtractionStatuses.PendingOcr
+                    or RespuestaHistoricalDocumentExtractionStatuses.LowQuality
                     or RespuestaHistoricalDocumentExtractionStatuses.Unsupported
                     or RespuestaHistoricalDocumentExtractionStatuses.SkippedDuplicate,
                 IdRespuestaRadicado = request.IdRespuestaRadicado,
@@ -87,8 +88,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 "skipped_duplicate" => RespuestaHistoricalDocumentExtractionStatuses.SkippedDuplicate,
                 "pending_dependency" => RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
                 "pending_ocr" => RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
-                "warning" => RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
-                DocumentProcessingStatuses.LowQuality => RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
+                "warning" => RespuestaHistoricalDocumentExtractionStatuses.LowQuality,
+                DocumentProcessingStatuses.LowQuality => RespuestaHistoricalDocumentExtractionStatuses.LowQuality,
                 DocumentProcessingStatuses.Queued => RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
                 DocumentProcessingStatuses.Processing => RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
                 DocumentProcessingStatuses.RetryPending => RespuestaHistoricalDocumentExtractionStatuses.PendingOcr,
