@@ -2,6 +2,7 @@
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.DTOs.DTOs.Workflow.RutaTrabajo;
+using MiApp.Models.Models.GestorDocumental.Common.Audit;
 using MiApp.Models.Models.Radicacion.TipoTramite;
 using MiApp.Models.Models.Workflow.Flujo;
 using MiApp.Models.Models.Workflow.Grupo;
@@ -89,6 +90,16 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _gruposWorkflowRepository = gruposWorkflowRepository;
         }
 
+        /// <summary>
+        /// Registra una radicacion entrante conservando la modalidad funcional de plantilla como configuracion
+        /// y enviando a Q07 el modulo tecnico legacy de auditoria RADICACION.
+        /// </summary>
+        /// <param name="request">Solicitud canonica de radicacion entrante recibida desde el contrato publico actual.</param>
+        /// <param name="idUsuarioGestion">Usuario de gestion autenticado que origina la operacion.</param>
+        /// <param name="defaultDbAlias">Alias de base de datos de Gestion Documental.</param>
+        /// <param name="ipUsuario">IP del usuario para auditoria transaccional.</param>
+        /// <param name="tipoModuloRadicacion">Tipo de modulo funcional de radicacion recibido por query string.</param>
+        /// <returns>Respuesta AppResponses con radicado creado o error controlado de validacion/transaccion.</returns>
         public async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
             RegistrarRadicacionEntranteRequestDto request,
             int idUsuarioGestion,
@@ -259,11 +270,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         $"No existe configuración de tipo de radicación para la plantilla {requestCanonico.IdPlantilla} y tipo {tipoRadicacionPlantilla}");
                 }
 
-                var moduloRegistro = configuracionPlantilla.data.Descripcion_tipo_radicacion?.Trim();
-                if (string.IsNullOrWhiteSpace(moduloRegistro))
+                var descripcionTipoRadicacion = configuracionPlantilla.data.Descripcion_tipo_radicacion?.Trim();
+                if (string.IsNullOrWhiteSpace(descripcionTipoRadicacion))
                 {
                     return Validation("Descripcion_tipo_radicacion", "Descripcion_tipo_radicacion no configurada");
                 }
+                var moduloRegistro = AuditModuleCatalog.Radicacion;
 
                 var actividadInicioFlujo = await ValidarActividadInicioFlujoAsync(requestCanonico);
                 if (!actividadInicioFlujo.success)
