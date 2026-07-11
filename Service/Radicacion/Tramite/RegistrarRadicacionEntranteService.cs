@@ -294,6 +294,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
                 var moduloRegistro = AuditModuleCatalog.Radicacion;
 
+                NormalizarFlujoWorkflowDesdeBackend(requestCanonico, citaEstructuraTipoDoEntrante.data);
+
                 var actividadInicioFlujo = await ValidarActividadInicioFlujoAsync(requestCanonico);
                 if (!actividadInicioFlujo.success)
                 {
@@ -472,7 +474,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     && registroResult.data != null
                     && RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante.data)
                     && workflowValidation.data != null
-                    && actividadInicioFlujo.data != null
+                    && PuedeRegistrarTareaWorkflow(requestCanonico, actividadInicioFlujo.data)
                     && usuarioWorkflowInterno != null
                     && localGruposWorkflow != null
                     && (existenciaWorkflowResult.data?.IdTareaWorkflow ?? 0) == 0)
@@ -986,8 +988,39 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         private static bool RequiereWorkflowPorTipoEnvio(TipoDocEntrante citaEstructuraTipoDoEntrante)
         {
-            return citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2
-                || citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 3;
+            return citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2;
+        }
+
+        private static void NormalizarFlujoWorkflowDesdeBackend(
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            TipoDocEntrante citaEstructuraTipoDoEntrante)
+        {
+            if (!RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante))
+            {
+                return;
+            }
+
+            if ((requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0) > 0)
+            {
+                return;
+            }
+
+            var idFlujoBackend = citaEstructuraTipoDoEntrante.ID_WF_FLUJOS_TRABAJO.GetValueOrDefault();
+            if (idFlujoBackend <= 0)
+            {
+                return;
+            }
+
+            requestCanonico.RE_flujo_trabajo ??= new FlujoTrabajoRadicacionDto();
+            requestCanonico.RE_flujo_trabajo.id_tipo_flujo_workflow = idFlujoBackend;
+        }
+
+        private static bool PuedeRegistrarTareaWorkflow(
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            SolicitaDatosActividadInicioFlujo? actividadInicioFlujo)
+        {
+            var idFlujoTrabajo = requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0;
+            return idFlujoTrabajo <= 0 || actividadInicioFlujo != null;
         }
 
         private async Task<AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>?> ConsultarExistenciaRadicadoRutaWorkflowAsync(
@@ -1101,7 +1134,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             RegistrarRadicacionEntranteRequestDto requestCanonico,
             TipoDocEntrante tipoDocEntrante,
             ValidaPreRegistroWorkflowResultDto workflowValidation,
-            SolicitaDatosActividadInicioFlujo actividadInicioFlujo,
+            SolicitaDatosActividadInicioFlujo? actividadInicioFlujo,
             UsuarioWorkflow usuarioWorkflowInterno,
             GruposWorkflow gruposWorkflow)
         {
@@ -1167,24 +1200,27 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
 
                 var idFlujoTrabajo = requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0;
-                if (idFlujoTrabajo <= 0)
+                if (idFlujoTrabajo > 0 && actividadInicioFlujo == null)
                 {
                     return new AppResponses<RegistroTareaWorkflowResultDto>
                     {
                         success = false,
-                        message = "IdTipoFlujoWorkflow requerido para registrar tarea workflow",
+                        message = "Actividad inicio flujo requerida para registrar tarea workflow",
                         errors =
                         [
                             new AppError
                             {
-                                Field = "id_tipo_flujo_workflow",
-                                Message = "IdTipoFlujoWorkflow requerido para registrar tarea workflow",
+                                Field = "SolicitaDatosActividadInicioFlujo",
+                                Message = "Actividad inicio flujo requerida para registrar tarea workflow",
                                 Type = "Validation"
                             }
                         ],
                         data = null
                     };
                 }
+
+                var idActividadFlujoTrabajo = idFlujoTrabajo > 0 ? actividadInicioFlujo!.IdActividadFlujoTrabajo : 0;
+                var idUsuarioWorkflowFlujoTrabajo = idFlujoTrabajo > 0 ? actividadInicioFlujo!.IdUsuarioWorkflowFlujoTrabajo : 0;
 
                 return await _registroRadicadoTareaWorkflowRepository.RegistrarTareaWorkflowAsync(
                     rutaWorkflow.id_Ruta,
@@ -1194,8 +1230,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     gruposWorkflow.id_Actividad,
                     usuarioWorkflowInterno.idU_suario,
                     idFlujoTrabajo,
-                    actividadInicioFlujo.IdActividadFlujoTrabajo,
-                    actividadInicioFlujo.IdUsuarioWorkflowFlujoTrabajo,
+                    idActividadFlujoTrabajo,
+                    idUsuarioWorkflowFlujoTrabajo,
                     0,
                     tipoDocEntrante.activo_modulo_respuesta,
                     0,
@@ -1315,7 +1351,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 return await _raRadEstadosModuloRadicacionRepository.ActualizaEstadoModuloRadicacio(
                     defaultDbAlias,
                     idEstadoRadicado,
-                    1,
+                    0,
                     registroTareaWorkflowResult.idTareaWorkflow);
             }
             catch (Exception ex)
