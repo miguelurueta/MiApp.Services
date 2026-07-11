@@ -20,6 +20,11 @@ using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
 using MiApp.Services.Service.Usuario;
 using MiApp.Services.Service.Workflow.RutaTrabajo;
 
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
 namespace MiApp.Services.Service.Radicacion.Tramite
 {
     public interface IRegistrarRadicacionEntranteService
@@ -34,6 +39,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
     public sealed class RegistrarRadicacionEntranteService : IRegistrarRadicacionEntranteService
     {
+        private static readonly JsonSerializerOptions E2EDumpJsonOptions = new(JsonSerializerDefaults.Web)
+        {
+            WriteIndented = true,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        };
+
         private readonly IDetallePlantillaRadicadoR _detallePlantillaRadicadoRepository;
         private readonly IRemitDestInternoR _remitDestInternoRepository;
         private readonly ISystemPlantillaRadicadoR _systemPlantillaRadicadoRepository;
@@ -51,6 +62,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IRegistroRadicadoTareaWorkflowRepository? _registroRadicadoTareaWorkflowRepository;
         private readonly IUsuarioWorkflowR? _usuarioWorkflowRepository;
         private readonly IGruposWorkflowR? _gruposWorkflowRepository;
+        private readonly ILogger<RegistrarRadicacionEntranteService>? _logger;
+        private readonly IConfiguration? _configuration;
 
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
@@ -69,7 +82,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             ISolicitaExistenciaRadicadoRutaWorkflowService? solicitaExistenciaRadicadoRutaWorkflowService = null,
             IRegistroRadicadoTareaWorkflowRepository? registroRadicadoTareaWorkflowRepository = null,
             IUsuarioWorkflowR? usuarioWorkflowRepository = null,
-            IGruposWorkflowR? gruposWorkflowRepository = null)
+            IGruposWorkflowR? gruposWorkflowRepository = null,
+            ILogger<RegistrarRadicacionEntranteService>? logger = null,
+            IConfiguration? configuration = null)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -88,6 +103,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _registroRadicadoTareaWorkflowRepository = registroRadicadoTareaWorkflowRepository;
             _usuarioWorkflowRepository = usuarioWorkflowRepository;
             _gruposWorkflowRepository = gruposWorkflowRepository;
+            _logger = logger;
+            _configuration = configuration;
         }
 
         /// <summary>
@@ -277,6 +294,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
                 var moduloRegistro = AuditModuleCatalog.Radicacion;
 
+                NormalizarFlujoWorkflowDesdeBackend(requestCanonico, citaEstructuraTipoDoEntrante.data);
+
                 var actividadInicioFlujo = await ValidarActividadInicioFlujoAsync(requestCanonico);
                 if (!actividadInicioFlujo.success)
                 {
@@ -363,6 +382,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
                 var localGruposWorkflow = validacionActividadRelacionadaGrupo.GruposWorkflow;
 
+                var e2eDumpResult = await DumpRadicacionEntranteE2ERequestAsync(
+                    requestCanonico,
+                    idUsuarioGestion,
+                    idUsuarioRadicacion,
+                    defaultDbAlias,
+                    ipUsuario,
+                    moduloRegistro,
+                    estructuraPlantilla.data,
+                    camposDinamicos.Data,
+                    parametrosBackendResult.data,
+                    citaEstructuraTipoDoEntrante.data);
+                if (e2eDumpResult != null)
+                {
+                    return e2eDumpResult;
+                }
+
                 var registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
                     requestCanonico,
                     idUsuarioRadicacion,
@@ -439,7 +474,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     && registroResult.data != null
                     && RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante.data)
                     && workflowValidation.data != null
-                    && actividadInicioFlujo.data != null
+                    && PuedeRegistrarTareaWorkflow(requestCanonico, actividadInicioFlujo.data)
                     && usuarioWorkflowInterno != null
                     && localGruposWorkflow != null
                     && (existenciaWorkflowResult.data?.IdTareaWorkflow ?? 0) == 0)
@@ -953,8 +988,39 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         private static bool RequiereWorkflowPorTipoEnvio(TipoDocEntrante citaEstructuraTipoDoEntrante)
         {
-            return citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2
-                || citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 3;
+            return citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2;
+        }
+
+        private static void NormalizarFlujoWorkflowDesdeBackend(
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            TipoDocEntrante citaEstructuraTipoDoEntrante)
+        {
+            if (!RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante))
+            {
+                return;
+            }
+
+            if ((requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0) > 0)
+            {
+                return;
+            }
+
+            var idFlujoBackend = citaEstructuraTipoDoEntrante.ID_WF_FLUJOS_TRABAJO.GetValueOrDefault();
+            if (idFlujoBackend <= 0)
+            {
+                return;
+            }
+
+            requestCanonico.RE_flujo_trabajo ??= new FlujoTrabajoRadicacionDto();
+            requestCanonico.RE_flujo_trabajo.id_tipo_flujo_workflow = idFlujoBackend;
+        }
+
+        private static bool PuedeRegistrarTareaWorkflow(
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            SolicitaDatosActividadInicioFlujo? actividadInicioFlujo)
+        {
+            var idFlujoTrabajo = requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0;
+            return idFlujoTrabajo <= 0 || actividadInicioFlujo != null;
         }
 
         private async Task<AppResponses<SolicitaExistenciaRadicadoRutaWorkflowDto>?> ConsultarExistenciaRadicadoRutaWorkflowAsync(
@@ -1068,7 +1134,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             RegistrarRadicacionEntranteRequestDto requestCanonico,
             TipoDocEntrante tipoDocEntrante,
             ValidaPreRegistroWorkflowResultDto workflowValidation,
-            SolicitaDatosActividadInicioFlujo actividadInicioFlujo,
+            SolicitaDatosActividadInicioFlujo? actividadInicioFlujo,
             UsuarioWorkflow usuarioWorkflowInterno,
             GruposWorkflow gruposWorkflow)
         {
@@ -1134,24 +1200,27 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
 
                 var idFlujoTrabajo = requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow ?? 0;
-                if (idFlujoTrabajo <= 0)
+                if (idFlujoTrabajo > 0 && actividadInicioFlujo == null)
                 {
                     return new AppResponses<RegistroTareaWorkflowResultDto>
                     {
                         success = false,
-                        message = "IdTipoFlujoWorkflow requerido para registrar tarea workflow",
+                        message = "Actividad inicio flujo requerida para registrar tarea workflow",
                         errors =
                         [
                             new AppError
                             {
-                                Field = "id_tipo_flujo_workflow",
-                                Message = "IdTipoFlujoWorkflow requerido para registrar tarea workflow",
+                                Field = "SolicitaDatosActividadInicioFlujo",
+                                Message = "Actividad inicio flujo requerida para registrar tarea workflow",
                                 Type = "Validation"
                             }
                         ],
                         data = null
                     };
                 }
+
+                var idActividadFlujoTrabajo = idFlujoTrabajo > 0 ? actividadInicioFlujo!.IdActividadFlujoTrabajo : 0;
+                var idUsuarioWorkflowFlujoTrabajo = idFlujoTrabajo > 0 ? actividadInicioFlujo!.IdUsuarioWorkflowFlujoTrabajo : 0;
 
                 return await _registroRadicadoTareaWorkflowRepository.RegistrarTareaWorkflowAsync(
                     rutaWorkflow.id_Ruta,
@@ -1161,8 +1230,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     gruposWorkflow.id_Actividad,
                     usuarioWorkflowInterno.idU_suario,
                     idFlujoTrabajo,
-                    actividadInicioFlujo.IdActividadFlujoTrabajo,
-                    actividadInicioFlujo.IdUsuarioWorkflowFlujoTrabajo,
+                    idActividadFlujoTrabajo,
+                    idUsuarioWorkflowFlujoTrabajo,
                     0,
                     tipoDocEntrante.activo_modulo_respuesta,
                     0,
@@ -1282,7 +1351,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 return await _raRadEstadosModuloRadicacionRepository.ActualizaEstadoModuloRadicacio(
                     defaultDbAlias,
                     idEstadoRadicado,
-                    1,
+                    0,
                     registroTareaWorkflowResult.idTareaWorkflow);
             }
             catch (Exception ex)
@@ -1419,6 +1488,135 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 ],
                 data = null
             };
+        }
+
+        private async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>?> DumpRadicacionEntranteE2ERequestAsync(
+            RegistrarRadicacionEntranteRequestDto requestCanonico,
+            int idUsuarioGestion,
+            int idUsuarioRadicacion,
+            string defaultDbAlias,
+            string ipUsuario,
+            string moduloRegistro,
+            object? estructuraPlantilla,
+            object? camposDinamicos,
+            object? parametrosBackend,
+            object? tipoDocumentoEntrante)
+        {
+            if (!IsDevelopmentRuntime())
+            {
+                return null;
+            }
+
+            var enabled = _configuration?.GetValue<bool>("Radicacion:E2ERequestDump:Enabled") ?? false;
+            if (!enabled)
+            {
+                return null;
+            }
+
+            var dumpDir = _configuration?["Radicacion:E2ERequestDump:Directory"];
+            if (string.IsNullOrWhiteSpace(dumpDir))
+            {
+                dumpDir = Environment.GetEnvironmentVariable("DOCUARCHI_RADICACION_E2E_DUMP_DIR");
+            }
+
+            if (string.IsNullOrWhiteSpace(dumpDir))
+            {
+                return Validation(
+                    "Radicacion:E2ERequestDump:Directory",
+                    "Captura E2E activa, pero no se configuro el directorio de salida. No se ejecuto la radicacion.");
+            }
+
+            try
+            {
+                Directory.CreateDirectory(dumpDir);
+
+                var payload = new
+                {
+                    capturedAt = DateTimeOffset.Now,
+                    service = nameof(RegistrarRadicacionEntranteService),
+                    method = nameof(RegistrarRadicacionEntranteAsync),
+                    call = new
+                    {
+                        idUsuarioGestion,
+                        idUsuarioRadicacion,
+                        defaultDbAlias,
+                        ipUsuario,
+                        tipoModuloRadicacion = requestCanonico.tipoModuloRadicacion,
+                        moduloRegistro
+                    },
+                    request = requestCanonico,
+                    repositoryCall = new
+                    {
+                        repository = nameof(_registrarRepository),
+                        method = nameof(_registrarRepository.RegistrarRadicacionEntranteAsync),
+                        parameters = new
+                        {
+                            requestCanonico,
+                            idUsuarioRadicacion,
+                            idUsuarioGestion,
+                            defaultDbAlias,
+                            ipUsuario,
+                            tipoModuloRadicacion = requestCanonico.tipoModuloRadicacion,
+                            moduloRegistro,
+                            estructuraPlantilla,
+                            camposDinamicos,
+                            parametrosBackend,
+                            tipoDocumentoEntrante
+                        }
+                    }
+                };
+
+                var timestamp = DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss-fff");
+                var filePath = Path.Combine(dumpDir, $"radicacion-entrante-e2e-{timestamp}.json");
+                var json = JsonSerializer.Serialize(payload, E2EDumpJsonOptions);
+
+                await File.WriteAllTextAsync(filePath, json);
+                _logger?.LogInformation("Radicacion entrante E2E request dump generado en {FilePath}", filePath);
+
+                return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                {
+                    success = false,
+                    message = $"Captura E2E generada en {filePath}. Radicacion real omitida por configuracion de desarrollo.",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "Radicacion:E2ERequestDump:Enabled",
+                            Message = "Modo captura E2E activo. No se ejecuto la radicacion real.",
+                            Type = "E2ERequestDump"
+                        }
+                    ],
+                    data = null!
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "No se pudo generar el dump E2E de radicacion entrante.");
+
+                return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                {
+                    success = false,
+                    message = "No se pudo generar el dump E2E de radicacion entrante. No se ejecuto la radicacion real.",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "Radicacion:E2ERequestDump",
+                            Message = ex.Message,
+                            Type = "E2ERequestDump"
+                        }
+                    ],
+                    data = null!
+                };
+            }
+        }
+
+        private static bool IsDevelopmentRuntime()
+        {
+            var environmentName = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+                ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
+
+            return string.Equals(environmentName, "Development", StringComparison.OrdinalIgnoreCase);
         }
 
         private static RegistrarRadicacionEntranteRequestDto CanonicalizarRequest(RegistrarRadicacionEntranteRequestDto request)
