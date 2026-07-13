@@ -251,22 +251,43 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                             rollbackExecuted));
                 }
 
-                var nuevoNumeroImagenes = lockedDisk.NumeroImagenes - paginasLiberadas;
-                var nuevoNumPagCarp = lockedDisk.NumPagCarp - paginasLiberadas;
-                if (nuevoNumeroImagenes < 0)
+                var nuevoNumeroImagenes = lockedDisk.NumeroImagenes;
+                if (lockedDisk.NumeroImagenes > paginasLiberadas)
                 {
-                    transaction.Rollback();
-                    return StorageDeleteTransactionResult.Fail(
-                        "DELETE_DB_INCONSISTENT_STATE",
-                        "NUMERO_IMAGENES no puede quedar negativo");
+                    nuevoNumeroImagenes = lockedDisk.NumeroImagenes - paginasLiberadas;
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        "Delete legacy parity warning: NUMERO_IMAGENES is not decremented during delete requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} disco={Disco} numPagCarp={NumPagCarp} paginasLiberadas={PaginasLiberadas} numeroImagenes={NumeroImagenes} durationMs={DurationMs} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        lockedDocument.Disco,
+                        lockedDisk.NumPagCarp,
+                        paginasLiberadas,
+                        lockedDisk.NumeroImagenes,
+                        cleanupStopwatch.ElapsedMilliseconds,
+                        string.Empty,
+                        "legacy_parity_numero_imagenes_preserved");
                 }
 
-                if (nuevoNumPagCarp < 0)
+                if (lockedDisk.NumPagCarp <= 0 || lockedDisk.NumPagCarp < paginasLiberadas)
                 {
-                    transaction.Rollback();
-                    return StorageDeleteTransactionResult.Fail(
-                        "DELETE_DB_INCONSISTENT_STATE",
-                        "NUMPAG_CARP no puede quedar negativo");
+                    _logger.LogWarning(
+                        "Delete legacy parity warning: NUMPAG_CARP is not decremented during delete requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} disco={Disco} numPagCarp={NumPagCarp} paginasLiberadas={PaginasLiberadas} numeroImagenes={NumeroImagenes} durationMs={DurationMs} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                        requestId,
+                        context.UsuarioId,
+                        lockedDocument.IdAlmacen,
+                        snapshot.NombreGabinete,
+                        lockedDocument.Disco,
+                        lockedDisk.NumPagCarp,
+                        paginasLiberadas,
+                        lockedDisk.NumeroImagenes,
+                        cleanupStopwatch.ElapsedMilliseconds,
+                        string.Empty,
+                        "legacy_parity_numpag_carp_preserved");
                 }
 
                 var deleteRows = await _writeRepository.DeleteDocumentAsync(
@@ -296,21 +317,6 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                     return StorageDeleteTransactionResult.Fail(
                         "DELETE_DB_CONCURRENCY_CONFLICT",
                         "No se actualizó exactamente una fila de disco_detalle");
-                }
-
-                var diskFolderUpdateRows = await _writeRepository.UpdateDiskFolderPagesAsync(
-                    snapshot.NombreGabinete,
-                    lockedDocument.Disco,
-                    nuevoNumPagCarp,
-                    connection,
-                    transaction);
-
-                if (diskFolderUpdateRows != 1)
-                {
-                    transaction.Rollback();
-                    return StorageDeleteTransactionResult.Fail(
-                        "DELETE_DB_CONCURRENCY_CONFLICT",
-                        "No se actualizó exactamente una fila de NUMPAG_CARP");
                 }
 
                 if (responseAttachmentRowsFound > 0)
@@ -679,7 +685,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
                         ["lock_disk"] = 1,
                         ["delete_document"] = deleteRows,
                         ["update_disk"] = diskUpdateRows,
-                        ["update_disk_folder_pages"] = diskFolderUpdateRows,
+                        ["update_disk_folder_pages"] = 0,
                         ["annul_inventario"] = inventarioRows,
                         ["delete_indice"] = indiceRows,
                         ["update_expediente_indice"] = expedienteIndiceRows,

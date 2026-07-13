@@ -106,7 +106,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             {
                 return _errorFactory.ToStorageError(
                     StorageAnexoRespuestaErrorCatalog.Inactive,
-                    "La respuesta padre tiene un estado no elegible para anexos");
+                    BuildParentNotEligibleUserDetail(parent));
             }
 
             return null;
@@ -204,6 +204,26 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
                 Message = StorageErrorResponseFactory.Sanitize(detail),
                 Phase = StoragePhase.Validation
             });
+        }
+
+        private static string BuildParentNotEligibleUserDetail(StorageAnexoRespuestaParentValidationRow parent)
+        {
+            if (parent.IdRespuestaRadicado <= 0)
+            {
+                return "No se pudo identificar la respuesta a la que se quiere adjuntar el documento.";
+            }
+
+            if (parent.EstadoRespuesta is null or <= 0)
+            {
+                return "La respuesta asociada esta inactiva o anulada. Verifica que la respuesta este activa antes de adjuntar documentos.";
+            }
+
+            if (parent.EstadoAprobacion < 0)
+            {
+                return "La respuesta asociada tiene un estado de aprobacion que no permite anexos. Verifica o actualiza la aprobacion antes de adjuntar documentos.";
+            }
+
+            return "La respuesta asociada no esta habilitada para recibir anexos. Verifica su estado antes de adjuntar documentos.";
         }
     }
 }
