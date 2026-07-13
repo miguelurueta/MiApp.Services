@@ -634,7 +634,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             StorageAnexoRespuestaMutationReport? report = null,
             Exception? innerException = null)
         {
-            var message = $"{StorageAnexoRespuestaErrorCatalog.Resolve(code).TechnicalMessage}: {StorageErrorResponseFactory.Sanitize(detail)}";
+            var descriptor = StorageAnexoRespuestaErrorCatalog.Resolve(code);
+            var sanitizedDetail = StorageErrorResponseFactory.Sanitize(detail);
+            var message = string.IsNullOrWhiteSpace(sanitizedDetail)
+                ? descriptor.TechnicalMessage
+                : sanitizedDetail.StartsWith(descriptor.TechnicalMessage, StringComparison.OrdinalIgnoreCase)
+                    ? sanitizedDetail
+                    : $"{descriptor.TechnicalMessage}: {sanitizedDetail}";
             var exception = innerException == null
                 ? new StorageTransactionException(message)
                 : new StorageTransactionException(message, innerException);
