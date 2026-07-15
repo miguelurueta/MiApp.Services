@@ -24,6 +24,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
     public sealed class ValidaDimensionCamposService : IValidaDimensionCamposService
     {
+        private const int AsuntoMaxLength = 60;
+
+        private static readonly HashSet<string> CamposResueltosPorBackend =
+            new(StringComparer.OrdinalIgnoreCase)
+            {
+                "Destinatario_Cor"
+            };
+
         private readonly IValidaDimensionCamposRepository _repository;
 
         public ValidaDimensionCamposService(IValidaDimensionCamposRepository repository)
@@ -102,24 +110,37 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     }
                 }
 
+                var camposValidados = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var campo in camposEntrada)
                 {
-                    if (!camposPermitidos.Contains(campo.Key))
+                    var nombreCampo = CanonicalizarCampoDimension(campo.Key);
+                    if (!camposPermitidos.Contains(nombreCampo))
                     {
                         continue;
                     }
 
-                    if (!longitudesResult.data.TryGetValue(campo.Key, out var maxLength) || maxLength <= 0)
+                    if (CamposResueltosPorBackend.Contains(nombreCampo))
                     {
                         continue;
                     }
 
+                    if (!camposValidados.Add(nombreCampo))
+                    {
+                        continue;
+                    }
+
+                    if (!longitudesResult.data.TryGetValue(nombreCampo, out var maxLength) || maxLength <= 0)
+                    {
+                        continue;
+                    }
+
+                    maxLength = ResolverLongitudMaxima(nombreCampo, maxLength);
                     var valor = campo.Value?.ToString() ?? string.Empty;
                     if (valor.Length > maxLength)
                     {
-                        var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campo.Key, detallePlantilla);
+                        var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(nombreCampo, detallePlantilla);
                         errores.Add(ValidationHelper.CreateError(
-                            campo.Key,
+                            nombreCampo,
                             AliasCamposRadicacionEntrante.ConstruirMensajeValidacion(aliasCampo, "MaxLength"),
                             "MaxLength",
                             valor));
@@ -157,6 +178,20 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     data = []
                 };
             }
+        }
+
+        private static string CanonicalizarCampoDimension(string nombreCampo)
+        {
+            return string.Equals(nombreCampo, "ASUNTO", StringComparison.OrdinalIgnoreCase)
+                ? "Asunto"
+                : nombreCampo;
+        }
+
+        private static int ResolverLongitudMaxima(string nombreCampo, int maxLength)
+        {
+            return string.Equals(nombreCampo, "Asunto", StringComparison.OrdinalIgnoreCase)
+                ? Math.Min(maxLength, AsuntoMaxLength)
+                : maxLength;
         }
 
         private static AppResponses<List<ValidationError>?> ValidationFail(List<ValidationError> errores)
