@@ -12,6 +12,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
         public ulong? InputFileSizeBytes { get; set; }
         public string FileExtension { get; set; } = string.Empty;
         public string? RequestedProfileKey { get; set; }
+        public IReadOnlyList<string> RequestedOutput { get; set; } = Array.Empty<string>();
         public string DefaultDbAlias { get; set; } = string.Empty;
         public string Usuario { get; set; } = "system";
         public int? UsuarioId { get; set; }

@@ -86,6 +86,10 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
         public long ArtifactId { get; set; }
         public string Type { get; set; } = string.Empty;
         public string AccessPolicy { get; set; } = string.Empty;
+        public string ArtifactPath { get; set; } = string.Empty;
+        public string? ArtifactHash { get; set; }
+        public ulong? SizeBytes { get; set; }
+        public string? MimeType { get; set; }
     }
 
     public sealed class DocumentProcessingError

@@ -42,6 +42,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
         public string? InputFileHash { get; set; }
         public ulong? FileSizeBytes { get; set; }
         public string? RequestedProfileKey { get; set; }
+        public IReadOnlyList<string> RequestedOutput { get; set; } = Array.Empty<string>();
         public IReadOnlyDictionary<string, string>? Metadata { get; set; }
         public string DefaultDbAlias { get; set; } = string.Empty;
         public string Usuario { get; set; } = "system";
@@ -89,6 +90,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 InputFileSizeBytes = request.FileSizeBytes,
                 FileExtension = request.FileExtension,
                 RequestedProfileKey = request.RequestedProfileKey,
+                RequestedOutput = request.RequestedOutput,
                 DefaultDbAlias = request.DefaultDbAlias,
                 Usuario = request.Usuario,
                 UsuarioId = request.UsuarioId,

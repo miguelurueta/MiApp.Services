@@ -98,6 +98,8 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
                     resolved.UserMessage ?? "No fue posible resolver perfil Office.");
             }
 
+            ApplyRequestedOutputPolicy(request, resolved.Snapshot);
+
             var job = new OfficeJob
             {
                 OperationId = request.OperationId.Trim(),
@@ -270,6 +272,34 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Workers
         private static string NormalizeUser(string? usuario)
         {
             return string.IsNullOrWhiteSpace(usuario) ? "system" : usuario.Trim();
+        }
+
+        private static void ApplyRequestedOutputPolicy(
+            OfficeQueueJobRequest request,
+            OfficeConfigurationSnapshotDto snapshot)
+        {
+            if (request.RequestedOutput == null || request.RequestedOutput.Count == 0)
+            {
+                return;
+            }
+
+            if (!request.RequestedOutput.Any(IsConvertedDocumentOutput))
+            {
+                snapshot.OutputDocumentMode = "none";
+            }
+        }
+
+        private static bool IsConvertedDocumentOutput(string? output)
+        {
+            var normalized = (output ?? string.Empty).Trim().ToLowerInvariant();
+            return normalized is "pdf"
+                or "pdfa"
+                or "docx"
+                or "converted_pdf"
+                or "converted_pdfa"
+                or "converted_docx"
+                or "office_pdf"
+                or "office_pdfa";
         }
     }
 
