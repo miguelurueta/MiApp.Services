@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using MiApp.Models.Models.GestionCorrespondencia.AgentContext.ContextoHistorico;
 using MiApp.Services.Service.DocumentProcessing.Core;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.DocumentProcessing.Mappers;
@@ -63,7 +64,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     result.ProcessorType,
                     result.NormalizedStatus);
 
-                var status = await _documentProcessingService.GetJobAsync(accepted.JobId, request.DefaultAlias ?? string.Empty, cancellationToken);
+                var status = await WaitForTerminalStatusAsync(accepted.JobId, request.DefaultAlias ?? string.Empty, cancellationToken);
                 if (status != null)
                 {
                     _logger.LogInformation(
@@ -76,6 +77,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                         status.ProcessorType);
 
                     result = _resultMapper.FromStatus(request, status);
+                    result.ExtractedText = await TryReadPlainTextAsync(result, cancellationToken);
                 }
 
                 sw.Stop();
@@ -117,6 +119,81 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     ErrorCode = "CTX_HIST_DOCPROC_FAILED",
                     UserMessage = message
                 };
+            }
+        }
+
+        private async Task<DocumentProcessingJobStatus?> WaitForTerminalStatusAsync(
+            long jobId,
+            string defaultAlias,
+            CancellationToken cancellationToken)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(120);
+            DocumentProcessingJobStatus? last = null;
+
+            do
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                last = await _documentProcessingService.GetJobAsync(jobId, defaultAlias, cancellationToken);
+                if (last == null || !IsPending(last.Status))
+                {
+                    return last;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            }
+            while (DateTime.UtcNow < deadline);
+
+            return last;
+        }
+
+        private static bool IsPending(string? status)
+        {
+            return status?.Trim().ToLowerInvariant() is DocumentProcessingStatuses.Queued
+                or DocumentProcessingStatuses.Processing
+                or DocumentProcessingStatuses.RetryPending;
+        }
+
+        private async Task<string?> TryReadPlainTextAsync(
+            RespuestaHistoricalDocumentProcessingResult result,
+            CancellationToken cancellationToken)
+        {
+            if (!string.Equals(result.NormalizedStatus, RespuestaHistoricalDocumentExtractionStatuses.Ready, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            var artifact = result.Artifacts.FirstOrDefault(x =>
+                string.Equals(x.ArtifactType, "plain_text", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(x.ArtifactPath));
+            if (artifact == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                var path = Path.GetFullPath(artifact.ArtifactPath!);
+                if (!File.Exists(path))
+                {
+                    _logger.LogWarning(
+                        "ctx_hist_docproc_plain_text_missing stableSourceId={StableSourceId} docprocJobId={DocprocJobId} artifactId={ArtifactId}",
+                        result.StableSourceId,
+                        result.DocprocJobId,
+                        artifact.DocprocArtifactId);
+                    return null;
+                }
+
+                return await File.ReadAllTextAsync(path, Encoding.UTF8, cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "ctx_hist_docproc_plain_text_read_failed stableSourceId={StableSourceId} docprocJobId={DocprocJobId} artifactId={ArtifactId}",
+                    result.StableSourceId,
+                    result.DocprocJobId,
+                    artifact.DocprocArtifactId);
+                return null;
             }
         }
 

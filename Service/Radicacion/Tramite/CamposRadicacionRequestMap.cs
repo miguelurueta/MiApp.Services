@@ -23,7 +23,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             SetIfHasValue(map, "System_Plantilla_Radicado_id_Plantilla", request.IdPlantilla);
             SetIfHasValue(map, "Numero_Folios", request.numeroFolios);
             SetIfHasText(map, "Destinatario_Cor", request.Destinatario?.Destinatario);
-            SetIfHasText(map, "Remitente_Cor", request.Remitente?.Nombre);
+            SetIfHasText(map, "Remitente_Cor", ResolveRemitenteNombre(request.Remitente?.Nombre));
             SetIfHasText(map, "ANEXOS_COR", request.ANEXOS_COR);
             SetIfHasText(map, "Anexos_Cor", request.ANEXOS_COR);
             SetIfHasText(map, "ASUNTO", request.ASUNTO);
@@ -63,6 +63,20 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             {
                 map[key] = value.Value;
             }
+        }
+
+        private static string ResolveRemitenteNombre(string? value)
+        {
+            var raw = value?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return string.Empty;
+            }
+
+            var separatorIndex = raw.IndexOf('|');
+            return separatorIndex < 0
+                ? raw
+                : raw[..separatorIndex].Trim();
         }
     }
 }

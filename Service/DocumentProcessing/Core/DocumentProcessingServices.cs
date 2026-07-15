@@ -165,6 +165,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                     InputFileHash = source.InputFileHash,
                     FileSizeBytes = source.FileSizeBytes,
                     RequestedProfileKey = request.RequestedProfileKey,
+                    RequestedOutput = request.RequestedOutput ?? Array.Empty<string>(),
                     Metadata = request.Metadata,
                     DefaultDbAlias = request.DefaultDbAlias,
                     Usuario = request.Usuario,
@@ -371,7 +372,11 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 {
                     ArtifactId = x.Id,
                     Type = x.ArtifactType,
-                    AccessPolicy = x.AccessPolicy
+                    AccessPolicy = x.AccessPolicy,
+                    ArtifactPath = x.ArtifactPath,
+                    ArtifactHash = x.ArtifactHash,
+                    SizeBytes = x.SizeBytes,
+                    MimeType = x.MimeType
                 }).ToList(),
                 Errors = string.IsNullOrWhiteSpace(job.ErrorCode)
                     ? Array.Empty<DocumentProcessingError>()

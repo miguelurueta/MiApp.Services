@@ -72,7 +72,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 {
                     DocprocArtifactId = x.ArtifactId,
                     ArtifactType = x.Type,
-                    LogicalRef = x.AccessPolicy
+                    LogicalRef = x.AccessPolicy,
+                    ArtifactHash = x.ArtifactHash,
+                    SizeBytes = x.SizeBytes,
+                    MimeType = x.MimeType,
+                    ArtifactPath = x.ArtifactPath
                 }).ToList()
             };
         }

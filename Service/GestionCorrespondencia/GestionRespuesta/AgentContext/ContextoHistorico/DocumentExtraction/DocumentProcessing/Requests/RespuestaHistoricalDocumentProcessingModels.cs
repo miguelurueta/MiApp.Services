@@ -32,6 +32,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         public string? ErrorCode { get; set; }
         public string? UserMessage { get; set; }
         public string? OriginalStatus { get; set; }
+        public string? ExtractedText { get; set; }
         public IReadOnlyList<RespuestaHistoricalDocumentProcessingArtifactRef> Artifacts { get; set; } = Array.Empty<RespuestaHistoricalDocumentProcessingArtifactRef>();
     }
 
@@ -42,5 +43,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         public string? LogicalRef { get; set; }
         public string? ArtifactHash { get; set; }
         public ulong? SizeBytes { get; set; }
+        public string? MimeType { get; set; }
+        public string? ArtifactPath { get; set; }
     }
 }

@@ -14,6 +14,7 @@ using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.Agent
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.StorageRoute;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ReemplazoPdf;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.DocumentProcessing.Adapters;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.DocumentProcessing.Persistence;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.DocumentProcessing.Requests;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Office;
@@ -44,6 +45,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private readonly IRespuestaHistoricalOcrEngine _ocrEngine;
         private readonly IRespuestaHistoricalDocumentProcessingAdapter? _documentProcessingAdapter;
         private readonly RespuestaHistoricalDocumentProcessingRequestFactory? _documentProcessingRequestFactory;
+        private readonly IRespuestaHistoricalDocumentProcessingPersistenceService? _documentProcessingPersistenceService;
         private readonly ILogger<RespuestaHistoricalDocumentExtractionService> _logger;
 
         public RespuestaHistoricalDocumentExtractionService(
@@ -58,7 +60,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             IRespuestaHistoricalOcrEngine ocrEngine,
             ILogger<RespuestaHistoricalDocumentExtractionService> logger,
             IRespuestaHistoricalDocumentProcessingAdapter? documentProcessingAdapter = null,
-            RespuestaHistoricalDocumentProcessingRequestFactory? documentProcessingRequestFactory = null)
+            RespuestaHistoricalDocumentProcessingRequestFactory? documentProcessingRequestFactory = null,
+            IRespuestaHistoricalDocumentProcessingPersistenceService? documentProcessingPersistenceService = null)
         {
             _documentIndexRepository = documentIndexRepository;
             _eventRepository = eventRepository;
@@ -71,6 +74,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             _ocrEngine = ocrEngine;
             _documentProcessingAdapter = documentProcessingAdapter;
             _documentProcessingRequestFactory = documentProcessingRequestFactory;
+            _documentProcessingPersistenceService = documentProcessingPersistenceService;
             _logger = logger;
         }
 
@@ -197,6 +201,13 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 {
                     var docprocRequest = _documentProcessingRequestFactory.FromDocumentIndex(record, options, sourceKind: record.source_type);
                     var docproc = await _documentProcessingAdapter.ProcessAsync(docprocRequest);
+                    if (_documentProcessingPersistenceService != null
+                        && string.Equals(docproc.NormalizedStatus, RespuestaHistoricalDocumentExtractionStatuses.Ready, StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(docproc.ExtractedText))
+                    {
+                        return await PersistDocumentProcessingResultAsync(record, options, docproc, sw, extension);
+                    }
+
                     return await PersistTerminalAsync(
                         record,
                         options,
@@ -484,6 +495,54 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             }
 
             return BuildItem(record.stable_source_id, record, status, errorCode, sw, extension, fragments.Count, extractedChars, ocr);
+        }
+
+        private async Task<RespuestaHistoricalDocumentExtractionItemResult> PersistDocumentProcessingResultAsync(
+            RespuestaHistoricalDocumentIndexRecord record,
+            RespuestaHistoricalDocumentExtractionOptions options,
+            RespuestaHistoricalDocumentProcessingResult documentProcessing,
+            Stopwatch sw,
+            string? extension)
+        {
+            if (_documentProcessingPersistenceService == null)
+            {
+                return BuildItem(record.stable_source_id, record, RespuestaHistoricalDocumentExtractionStatuses.Failed, "CTX_HIST_DOCPROC_PERSISTENCE_UNAVAILABLE", sw, extension);
+            }
+
+            var result = await _documentProcessingPersistenceService.PersistAsync(
+                new RespuestaHistoricalDocumentProcessingPersistenceRequest
+                {
+                    IdRespuestaRadicado = record.id_respuesta_radicado.GetValueOrDefault(),
+                    IdAnexoRespuesta = record.id_anexo_respuesta,
+                    DocumentContextId = record.id,
+                    OperationId = options.OperationId,
+                    StableSourceId = record.stable_source_id,
+                    DocprocJobId = documentProcessing.DocprocJobId,
+                    ProcessorType = documentProcessing.ProcessorType,
+                    ProcessorJobId = documentProcessing.ProcessorJobId,
+                    DocumentProcessingStatus = documentProcessing.OriginalStatus ?? documentProcessing.NormalizedStatus,
+                    ExtractedText = documentProcessing.ExtractedText,
+                    Artifacts = documentProcessing.Artifacts,
+                    ErrorCode = documentProcessing.ErrorCode,
+                    UserMessage = documentProcessing.UserMessage,
+                    UsuarioId = options.UsuarioId,
+                    RequestId = options.RequestId,
+                    DefaultDbAlias = options.DefaultDbAlias,
+                    FragmentMaxChars = options.FragmentMaxChars,
+                    MaxFragments = options.MaxFragments,
+                    Metadata = documentProcessing.Artifacts
+                        .Where(x => !string.IsNullOrWhiteSpace(x.ArtifactType) && !string.IsNullOrWhiteSpace(x.ArtifactHash))
+                        .GroupBy(x => x.ArtifactType, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(x => $"artifact_{x.Key}_hash", x => x.First().ArtifactHash!, StringComparer.OrdinalIgnoreCase)
+                },
+                CancellationToken.None);
+
+            if (!result.Success)
+            {
+                return BuildItem(record.stable_source_id, record, RespuestaHistoricalDocumentExtractionStatuses.Failed, result.ErrorCode ?? "CTX_HIST_DOCPROC_PERSIST_FAILED", sw, extension);
+            }
+
+            return BuildItem(record.stable_source_id, record, result.ExtractionStatus, result.ErrorCode, sw, extension, result.FragmentCount);
         }
 
         private static bool ShouldClearFragments(
