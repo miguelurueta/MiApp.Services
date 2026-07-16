@@ -36,7 +36,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             var startedAt = DateTime.UtcNow;
             try
             {
-                var validation = ValidateRequest(request, defaultDbAlias, requestId);
+                var validation = ValidateRequest(request, defaultDbAlias, usuarioId, requestId);
                 if (!validation.success)
                 {
                     return validation;
@@ -74,8 +74,9 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 }
 
                 var documents = documentResult.data ?? [];
-                response.Respuestas = contextRows.Select(MapContextItem).ToList();
-                response.Documentos = documents.Select(x => MapDocument(x, request!.IncluirFragmentos)).ToList();
+                response.Respuestas = contextRows.Select(x => MapContextItem(x, request!.IncluirResumen)).ToList();
+                response.Documentos = documents.Select(x => MapDocument(x, request!.IncluirResumen, request!.IncluirFragmentos)).ToList();
+                response.Fuentes = BuildSources(response.Respuestas, response.Documentos, response.Limits.Truncated);
                 response.SourceCoverage.RespuestasEncontradas = response.Respuestas.Count;
                 response.SourceCoverage.DocumentosEncontrados = response.Documentos.Count;
                 response.SourceCoverage.DocumentosPendientes = documents.Count(x =>
@@ -84,7 +85,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 response.SourceCoverage.DocumentosFallidos = documents.Count(x =>
                     string.Equals(x.ExtractionStatus, "failed", StringComparison.OrdinalIgnoreCase));
                 response.SourceCoverage.UsaSoloReadModel = true;
+                response.SourceCoverage.Truncated = response.Limits.Truncated || documents.Count >= normalized.MaxDocumentos;
+                response.SourceCoverage.FragmentosOmitidos = !request.IncluirFragmentos;
+                response.SourceCoverage.ResumenOmitido = !request.IncluirResumen;
                 response.ContextStatus = ResolveContextStatus(contextRows, documents);
+                response.SourceCoverage.AfirmacionesSinSoporte = response.ContextStatus is "partial" or "empty";
 
                 if (!request.IncluirUrlsTemporales)
                 {
@@ -92,15 +97,24 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 }
 
                 response.Warnings.Add("El historico es referencia institucional y no prueba los hechos del caso actual.");
+                response.Warnings.Add("El contexto historico es referencia institucional/precedente operativo; no debe usarse como unica fuente para afirmaciones facticas del borrador.");
 
                 _logger.LogInformation(
-                    "RespuestaHistoricalContextService requestId={RequestId} usuarioId={UsuarioId} alias={Alias} status={Status} respuestas={Respuestas} documentos={Documentos} durationMs={DurationMs}",
+                    "RespuestaHistoricalContextService requestId={RequestId} usuarioId={UsuarioId} alias={Alias} status={Status} metaStatus={MetaStatus} errorCode={ErrorCode} filtros={Filtros} respuestas={Respuestas} documentos={Documentos} fuentes={Fuentes} fragmentos={Fragmentos} truncado={Truncado} fragmentosOmitidos={FragmentosOmitidos} resumenOmitido={ResumenOmitido} durationMs={DurationMs}",
                     requestId,
                     usuarioId,
                     defaultDbAlias,
                     response.ContextStatus,
+                    response.ContextStatus,
+                    "none",
+                    BuildSafeFilterSummary(normalized),
                     response.Respuestas.Count,
                     response.Documentos.Count,
+                    response.Fuentes.Count,
+                    response.Documentos.Sum(x => x.Fragmentos.Count),
+                    response.SourceCoverage.Truncated,
+                    response.SourceCoverage.FragmentosOmitidos,
+                    response.SourceCoverage.ResumenOmitido,
                     (DateTime.UtcNow - startedAt).TotalMilliseconds);
 
                 return Success(response, "OK", requestId);
@@ -118,6 +132,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private static AppResponses<RespuestaHistoricalContextResponseDto> ValidateRequest(
             RespuestaHistoricalContextRequestDto? request,
             string defaultDbAlias,
+            int usuarioId,
             string requestId)
         {
             if (request == null)
@@ -128,6 +143,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             if (string.IsNullOrWhiteSpace(defaultDbAlias))
             {
                 return Failure(RespuestaHistoricalContextErrorCatalog.MissingDefaultAlias, requestId, "DefaultDbAlias requerido", null);
+            }
+
+            if (usuarioId <= 0)
+            {
+                return Failure(RespuestaHistoricalContextErrorCatalog.InvalidUsuario, requestId, "UsuarioId invalido", null);
             }
 
             if (!HasAnyFilter(request))
@@ -218,7 +238,9 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             return response;
         }
 
-        private static RespuestaHistoricalContextItemDto MapContextItem(RespuestaHistoricalContextReadModel row)
+        private static RespuestaHistoricalContextItemDto MapContextItem(
+            RespuestaHistoricalContextReadModel row,
+            bool incluirResumen)
         {
             return new RespuestaHistoricalContextItemDto
             {
@@ -235,29 +257,63 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 QualityScore = row.QualityScore,
                 CompletenessScore = row.CompletenessScore,
                 FreshnessScore = row.FreshnessScore,
-                SummaryText = row.SummaryText
+                SummaryText = incluirResumen ? row.SummaryText : null
             };
         }
 
         private static RespuestaHistoricalDocumentContextDto MapDocument(
             RespuestaHistoricalDocumentReadModel row,
+            bool incluirResumen,
             bool incluirFragmentos)
         {
+            var fragmentos = incluirFragmentos ? ParseFragments(row.FragmentsJson) : [];
             return new RespuestaHistoricalDocumentContextDto
             {
                 SourceId = $"documento:{row.Id}",
                 StableSourceId = row.StableSourceId,
-                FragmentId = null,
+                FragmentId = fragmentos.Count > 0 ? BuildFragmentId(row.StableSourceId, row.Id, 1) : null,
                 IdRespuestaRadicado = row.IdRespuestaRadicado,
                 SourceType = row.SourceType,
                 IdDocumento = row.IdDocumento,
                 Gabinete = row.Gabinete,
                 ExtractionStatus = row.ExtractionStatus,
-                SummaryText = row.SummaryText,
-                Fragmentos = incluirFragmentos ? ParseFragments(row.FragmentsJson) : [],
+                SummaryText = incluirResumen ? row.SummaryText : null,
+                Fragmentos = fragmentos,
                 PageCount = row.PageCount,
                 FragmentCount = row.FragmentCount
             };
+        }
+
+        private static List<RespuestaHistoricalSourceDto> BuildSources(
+            IReadOnlyCollection<RespuestaHistoricalContextItemDto> respuestas,
+            IReadOnlyCollection<RespuestaHistoricalDocumentContextDto> documentos,
+            bool truncated)
+        {
+            var sources = respuestas
+                .Select(x => new RespuestaHistoricalSourceDto
+                {
+                    SourceId = x.SourceId,
+                    StableSourceId = x.SourceId,
+                    SourceType = "respuesta",
+                    IdRespuestaRadicado = x.IdRespuestaRadicado,
+                    Usage = "reference",
+                    Truncated = truncated
+                })
+                .ToList();
+
+            sources.AddRange(documentos.Select(x => new RespuestaHistoricalSourceDto
+            {
+                SourceId = x.SourceId,
+                StableSourceId = string.IsNullOrWhiteSpace(x.StableSourceId) ? x.SourceId : x.StableSourceId,
+                FragmentId = x.FragmentId,
+                SourceType = string.IsNullOrWhiteSpace(x.SourceType) ? "documento" : x.SourceType,
+                IdRespuestaRadicado = x.IdRespuestaRadicado,
+                IdDocumento = x.IdDocumento,
+                Usage = "reference",
+                Truncated = truncated
+            }));
+
+            return sources;
         }
 
         private static string ResolveContextStatus(
@@ -271,7 +327,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
 
             if (contextRows.Any(x => string.Equals(x.ContextStatus, "failed", StringComparison.OrdinalIgnoreCase)))
             {
-                return "failed";
+                return "partial";
             }
 
             if (contextRows.Any(x => string.Equals(x.ContextStatus, "stale", StringComparison.OrdinalIgnoreCase)))
@@ -324,6 +380,22 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             {
                 return [];
             }
+        }
+
+        private static string BuildFragmentId(string? stableSourceId, long id, int index)
+        {
+            var source = string.IsNullOrWhiteSpace(stableSourceId) ? $"documento:{id}" : stableSourceId.Trim();
+            return $"{source}:fragment:{index}";
+        }
+
+        private static string BuildSafeFilterSummary(RespuestaHistoricalContextQuery query)
+        {
+            return $"tramiteDocumento={HasValue(query.TramiteDocumento)};radicado={HasValue(query.Radicado)};idTareaWf={query.IdTareaWf.GetValueOrDefault() > 0};idRespuestaRadicado={query.IdRespuestaRadicado.GetValueOrDefault() > 0};maxRespuestas={query.MaxRespuestas};maxDocumentos={query.MaxDocumentos}";
+        }
+
+        private static bool HasValue(string? value)
+        {
+            return !string.IsNullOrWhiteSpace(value);
         }
 
         private static AppResponses<RespuestaHistoricalContextResponseDto> Success(
