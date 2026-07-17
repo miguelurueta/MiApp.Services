@@ -14,8 +14,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         /// </summary>
         /// <param name="idTipoTramite">Identificacion del tipo de tramite.</param>
         /// <param name="defaultDbAlias">Alias de conexion a la base de datos.</param>
+        /// <param name="fechaBase">Fecha base opcional para calcular desde un radicado existente.</param>
         /// <returns>Respuesta AppResponses con el DTO de fecha limite.</returns>
-        Task<AppResponses<FechaLimiteRespuestaDto>> SolicitaFechaLimiteRespuesta(int idTipoTramite, string defaultDbAlias);
+        Task<AppResponses<FechaLimiteRespuestaDto>> SolicitaFechaLimiteRespuesta(
+            int idTipoTramite,
+            string defaultDbAlias,
+            DateTime? fechaBase = null);
     }
 
     public sealed class FechaLimiteRespuestaService : IFechaLimiteRespuestaService
@@ -49,8 +53,30 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _todayProvider = todayProvider;
         }
 
-        public async Task<AppResponses<FechaLimiteRespuestaDto>> SolicitaFechaLimiteRespuesta(int idTipoTramite, string defaultDbAlias)
+        public async Task<AppResponses<FechaLimiteRespuestaDto>> SolicitaFechaLimiteRespuesta(
+            int idTipoTramite,
+            string defaultDbAlias,
+            DateTime? fechaBase = null)
         {
+            if (idTipoTramite <= 0)
+            {
+                return new AppResponses<FechaLimiteRespuestaDto>
+                {
+                    success = false,
+                    message = "IdTipoTramite requerido",
+                    errors =
+                    [
+                        new AppError
+                        {
+                            Field = "idTipoTramite",
+                            Message = "IdTipoTramite requerido",
+                            Type = "Validation"
+                        }
+                    ],
+                    data = null!
+                };
+            }
+
             if (string.IsNullOrWhiteSpace(defaultDbAlias))
             {
                 return new AppResponses<FechaLimiteRespuestaDto>
@@ -124,7 +150,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
 
                 var feriados = BuildHolidaySet(feriadosResult.data ?? []);
-                var fechaLimite = CalculateBusinessDueDate(_todayProvider().Date, diasResult.data, feriados);
+                var startDate = (fechaBase ?? _todayProvider()).Date;
+                var fechaLimite = CalculateBusinessDueDate(startDate, diasResult.data, feriados);
 
                 var model = new FechaLimiteRespuestaModel
                 {
@@ -142,7 +169,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     data = _mapper.Map<FechaLimiteRespuestaDto>(model)
                 };
             }
-            catch (Exception ex)
+            catch
             {
                 return new AppResponses<FechaLimiteRespuestaDto>
                 {
@@ -153,7 +180,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         new AppError
                         {
                             Field = "IdTipoTramite",
-                            Message = ex.Message,
+                            Message = "Error calculando fecha limite de respuesta",
                             Type = "Exception"
                         }
                     ],
