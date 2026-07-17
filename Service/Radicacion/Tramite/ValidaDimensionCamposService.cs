@@ -25,6 +25,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
     public sealed class ValidaDimensionCamposService : IValidaDimensionCamposService
     {
         private const int AsuntoMaxLength = 60;
+        private const int AnexosMaxLength = 60;
 
         private static readonly HashSet<string> CamposResueltosPorBackend =
             new(StringComparer.OrdinalIgnoreCase)
@@ -182,16 +183,32 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         private static string CanonicalizarCampoDimension(string nombreCampo)
         {
-            return string.Equals(nombreCampo, "ASUNTO", StringComparison.OrdinalIgnoreCase)
-                ? "Asunto"
-                : nombreCampo;
+            if (string.Equals(nombreCampo, "ASUNTO", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Asunto";
+            }
+
+            if (string.Equals(nombreCampo, "ANEXOS_COR", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Anexos_Cor";
+            }
+
+            return nombreCampo;
         }
 
         private static int ResolverLongitudMaxima(string nombreCampo, int maxLength)
         {
-            return string.Equals(nombreCampo, "Asunto", StringComparison.OrdinalIgnoreCase)
-                ? Math.Min(maxLength, AsuntoMaxLength)
-                : maxLength;
+            if (string.Equals(nombreCampo, "Asunto", StringComparison.OrdinalIgnoreCase))
+            {
+                return Math.Min(maxLength, AsuntoMaxLength);
+            }
+
+            if (string.Equals(nombreCampo, "Anexos_Cor", StringComparison.OrdinalIgnoreCase))
+            {
+                return Math.Min(maxLength, AnexosMaxLength);
+            }
+
+            return maxLength;
         }
 
         private static AppResponses<List<ValidationError>?> ValidationFail(List<ValidationError> errores)

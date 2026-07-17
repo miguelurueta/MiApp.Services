@@ -696,7 +696,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     control_tip_correo = 0,
                     tipo_campo = "VARCHAR",
                     ComportamientoCampo = "AUTOCOMPLETE",
-                    max_leng_campo = 40,
+                    max_leng_campo = 60,
                     name_space_campo = "",
                     name_tab_control = "",
                     dbms_control = defaultDbAlias,
