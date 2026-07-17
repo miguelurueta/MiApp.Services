@@ -10,6 +10,7 @@ using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.PlantillaValidacion;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Services.Service.Radicacion.PlantillaValidacion;
+using MiApp.Services.Service.Radicacion.Tramite.Configuracion;
 
 namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 {
@@ -29,6 +30,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
         private readonly IPlantillaValidacionR _IPlantillaValidacionR;
         private readonly ICamposPlantillaValidacionR _CamposPlantillaValidacionR;
         private readonly IRaValoresCamposSeleccionPlantillaRadicadoR _IRaValoresCamposSeleccionPlantillaRadicadoR;
+        private readonly IRadicacionCampoFijoPolicyService _campoFijoPolicy;
         
         public PlantillaRadicacionL(
             ISystemPlantillaRadicadoR iSystemPlantillaRadicadoR,
@@ -40,7 +42,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             ICamposPlantillaValidacionR camposPlantillaValidacionR,
             IRaValoresCamposSeleccionPlantillaRadicadoR iRaValoresCamposSeleccionPlantillaRadicadoR
 ,
-            IPlantillaValidacionL plantillaValidacionL)
+            IPlantillaValidacionL plantillaValidacionL,
+            IRadicacionCampoFijoPolicyService? campoFijoPolicy = null)
         {
             _ISystemPlantillaRadicadoR = iSystemPlantillaRadicadoR;
             _IDetallePlantillaRadicadoR = iDetallePlantillaRadicadoR;
@@ -50,6 +53,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             _IPlantillaValidacionR = iPlantillaValidacionR;
             _CamposPlantillaValidacionR = camposPlantillaValidacionR;
             _IRaValoresCamposSeleccionPlantillaRadicadoR = iRaValoresCamposSeleccionPlantillaRadicadoR;
+            _campoFijoPolicy = campoFijoPolicy ?? new RadicacionCampoFijoPolicyService();
            
         }
 
@@ -362,7 +366,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     control_tip_correo = 0,
                     tipo_campo = "VARCHAR",
                     ComportamientoCampo = "AUTOCOMPLETE",
-                    max_leng_campo = 60,
+                    max_leng_campo = _campoFijoPolicy.ResolverMaxLengthOrDefault("Asunto", 60),
                     name_space_campo = "",
                     name_tab_control = "div_datos_registro_tramite",
                     dbms_control = defaultDbAlias,
@@ -696,7 +700,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     control_tip_correo = 0,
                     tipo_campo = "VARCHAR",
                     ComportamientoCampo = "AUTOCOMPLETE",
-                    max_leng_campo = 60,
+                    max_leng_campo = _campoFijoPolicy.ResolverMaxLengthOrDefault("Anexos_Cor", 60),
                     name_space_campo = "",
                     name_tab_control = "",
                     dbms_control = defaultDbAlias,

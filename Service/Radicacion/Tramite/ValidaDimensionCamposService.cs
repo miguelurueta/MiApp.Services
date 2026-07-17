@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.Repository.ErrorController;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
+using MiApp.Services.Service.Radicacion.Tramite.Configuracion;
 
 namespace MiApp.Services.Service.Radicacion.Tramite
 {
@@ -24,9 +25,6 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
     public sealed class ValidaDimensionCamposService : IValidaDimensionCamposService
     {
-        private const int AsuntoMaxLength = 60;
-        private const int AnexosMaxLength = 60;
-
         private static readonly HashSet<string> CamposResueltosPorBackend =
             new(StringComparer.OrdinalIgnoreCase)
             {
@@ -34,10 +32,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             };
 
         private readonly IValidaDimensionCamposRepository _repository;
+        private readonly IRadicacionCampoFijoPolicyService _campoFijoPolicy;
 
-        public ValidaDimensionCamposService(IValidaDimensionCamposRepository repository)
+        public ValidaDimensionCamposService(
+            IValidaDimensionCamposRepository repository,
+            IRadicacionCampoFijoPolicyService? campoFijoPolicy = null)
         {
             _repository = repository;
+            _campoFijoPolicy = campoFijoPolicy ?? new RadicacionCampoFijoPolicyService();
         }
 
         /// <summary>
@@ -139,7 +141,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     var valor = campo.Value?.ToString() ?? string.Empty;
                     if (valor.Length > maxLength)
                     {
-                        var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(nombreCampo, detallePlantilla);
+                        var aliasCampo = ResolverAliasCampo(nombreCampo, detallePlantilla);
                         errores.Add(ValidationHelper.CreateError(
                             nombreCampo,
                             AliasCamposRadicacionEntrante.ConstruirMensajeValidacion(aliasCampo, "MaxLength"),
@@ -181,34 +183,30 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
-        private static string CanonicalizarCampoDimension(string nombreCampo)
+        private string CanonicalizarCampoDimension(string nombreCampo)
         {
-            if (string.Equals(nombreCampo, "ASUNTO", StringComparison.OrdinalIgnoreCase))
-            {
-                return "Asunto";
-            }
-
-            if (string.Equals(nombreCampo, "ANEXOS_COR", StringComparison.OrdinalIgnoreCase))
-            {
-                return "Anexos_Cor";
-            }
-
-            return nombreCampo;
+            return _campoFijoPolicy.Canonicalizar(nombreCampo);
         }
 
-        private static int ResolverLongitudMaxima(string nombreCampo, int maxLength)
+        private int ResolverLongitudMaxima(string nombreCampo, int maxLength)
         {
-            if (string.Equals(nombreCampo, "Asunto", StringComparison.OrdinalIgnoreCase))
+            var maxLengthFuncional = _campoFijoPolicy.ResolverMaxLengthFuncional(nombreCampo);
+            if (maxLengthFuncional.HasValue)
             {
-                return Math.Min(maxLength, AsuntoMaxLength);
-            }
-
-            if (string.Equals(nombreCampo, "Anexos_Cor", StringComparison.OrdinalIgnoreCase))
-            {
-                return Math.Min(maxLength, AnexosMaxLength);
+                return Math.Min(maxLength, maxLengthFuncional.Value);
             }
 
             return maxLength;
+        }
+
+        private string ResolverAliasCampo(
+            string nombreCampo,
+            IReadOnlyCollection<DetallePlantillaRadicado> detallePlantilla)
+        {
+            var aliasPolitica = _campoFijoPolicy.ResolverAlias(nombreCampo);
+            return !string.Equals(aliasPolitica, nombreCampo, StringComparison.OrdinalIgnoreCase)
+                ? aliasPolitica
+                : AliasCamposRadicacionEntrante.ResolverAlias(nombreCampo, detallePlantilla);
         }
 
         private static AppResponses<List<ValidationError>?> ValidationFail(List<ValidationError> errores)
