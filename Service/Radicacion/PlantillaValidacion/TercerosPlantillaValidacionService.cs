@@ -391,10 +391,12 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                         campoTipoInvalido.Message);
                 }
 
+                var camposNormalizados = NormalizeFieldValues(request.Campos);
+
                 var createResult = await _repository.CrearRegistroAsync(
                     scriptResult.Data.NombrePlantillaValidacion,
                     campoPrimaryKey,
-                    request.Campos,
+                    camposNormalizados,
                     metadata,
                     alias,
                     usuarioId?.ToString() ?? string.Empty);
@@ -503,6 +505,15 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
 
             return null;
+        }
+
+        private static IReadOnlyDictionary<string, object?> NormalizeFieldValues(
+            IReadOnlyDictionary<string, object?> campos)
+        {
+            return campos.ToDictionary(
+                x => x.Key,
+                x => NormalizeValue(x.Value),
+                StringComparer.OrdinalIgnoreCase);
         }
 
         private static FieldValidationResult? ValidateFieldTypes(
