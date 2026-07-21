@@ -9,6 +9,14 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string DuplicatedPk = "TERCEROS_FORMULARIO_DUPLICATED_PK";
         public const string RepositoryError = "TERCEROS_FORMULARIO_REPOSITORY_ERROR";
         public const string Unexpected = "TERCEROS_FORMULARIO_UNEXPECTED";
+        public const string CrearValidation = "TERCEROS_CREAR_VALIDATION";
+        public const string CrearClaimRequired = "TERCEROS_CREAR_CLAIM_REQUIRED";
+        public const string CrearForbidden = "TERCEROS_CREAR_FORBIDDEN";
+        public const string CrearFieldNotAllowed = "TERCEROS_CREAR_FIELD_NOT_ALLOWED";
+        public const string CrearRequiredField = "TERCEROS_CREAR_REQUIRED_FIELD";
+        public const string CrearDuplicatedField = "TERCEROS_CREAR_DUPLICATED_FIELD";
+        public const string CrearRepositoryError = "TERCEROS_CREAR_REPOSITORY_ERROR";
+        public const string CrearUnexpected = "TERCEROS_CREAR_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, TercerosPlantillaValidacionErrorDescriptor> Descriptors =
             new Dictionary<string, TercerosPlantillaValidacionErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -19,7 +27,15 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [NotFound] = Descriptor(NotFound, "Business", "data", "No se encontraron datos para el formulario de tercero.", "No fue posible encontrar la configuracion o el registro solicitado.", 400),
                 [DuplicatedPk] = Descriptor(DuplicatedPk, "Business", "data", "La busqueda por primary key retorno mas de un registro.", "Existe una inconsistencia en los datos del tercero.", 400),
                 [RepositoryError] = Descriptor(RepositoryError, "Technical", "repository", "Error controlado consultando datos de tercero.", "No fue posible consultar la informacion del tercero.", 500),
-                [Unexpected] = Descriptor(Unexpected, "Technical", "unexpected", "Error inesperado cargando formulario de tercero.", "No fue posible cargar el formulario de tercero.", 500)
+                [Unexpected] = Descriptor(Unexpected, "Technical", "unexpected", "Error inesperado cargando formulario de tercero.", "No fue posible cargar el formulario de tercero.", 500),
+                [CrearValidation] = Descriptor(CrearValidation, "Validation", "validation", "Solicitud invalida para crear tercero.", "Revisa los datos enviados para crear el tercero.", 400),
+                [CrearClaimRequired] = Descriptor(CrearClaimRequired, "Validation", "claims", "Claim defaulalias requerido para crear tercero.", "La sesion no tiene la base de datos asociada.", 400),
+                [CrearForbidden] = Descriptor(CrearForbidden, "Business", "permissions", "Permiso insuficiente para crear tercero.", "No tienes permisos para crear terceros.", 400),
+                [CrearFieldNotAllowed] = Descriptor(CrearFieldNotAllowed, "Validation", "fields", "Campo no permitido para la plantilla de validacion.", "El formulario contiene campos que no pertenecen a la plantilla.", 400),
+                [CrearRequiredField] = Descriptor(CrearRequiredField, "Validation", "fields", "Campo obligatorio ausente para crear tercero.", "Completa los campos obligatorios del tercero.", 400),
+                [CrearDuplicatedField] = Descriptor(CrearDuplicatedField, "Business", "fields", "Campo unico duplicado para crear tercero.", "Ya existe un tercero con uno de los datos enviados.", 400),
+                [CrearRepositoryError] = Descriptor(CrearRepositoryError, "Technical", "repository", "Error controlado creando tercero.", "No fue posible crear el tercero.", 500),
+                [CrearUnexpected] = Descriptor(CrearUnexpected, "Technical", "unexpected", "Error inesperado creando tercero.", "No fue posible crear el tercero.", 500)
             };
 
         public static TercerosPlantillaValidacionErrorDescriptor Resolve(string? code)
