@@ -14,6 +14,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string CrearForbidden = "TERCEROS_CREAR_FORBIDDEN";
         public const string CrearFieldNotAllowed = "TERCEROS_CREAR_FIELD_NOT_ALLOWED";
         public const string CrearRequiredField = "TERCEROS_CREAR_REQUIRED_FIELD";
+        public const string CrearFieldTypeInvalid = "TERCEROS_CREAR_FIELD_TYPE_INVALID";
         public const string CrearDuplicatedField = "TERCEROS_CREAR_DUPLICATED_FIELD";
         public const string CrearRepositoryError = "TERCEROS_CREAR_REPOSITORY_ERROR";
         public const string CrearUnexpected = "TERCEROS_CREAR_UNEXPECTED";
@@ -33,6 +34,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [CrearForbidden] = Descriptor(CrearForbidden, "Business", "permissions", "Permiso insuficiente para crear tercero.", "No tienes permisos para crear terceros.", 400),
                 [CrearFieldNotAllowed] = Descriptor(CrearFieldNotAllowed, "Validation", "fields", "Campo no permitido para la plantilla de validacion.", "El formulario contiene campos que no pertenecen a la plantilla.", 400),
                 [CrearRequiredField] = Descriptor(CrearRequiredField, "Validation", "fields", "Campo obligatorio ausente para crear tercero.", "Completa los campos obligatorios del tercero.", 400),
+                [CrearFieldTypeInvalid] = Descriptor(CrearFieldTypeInvalid, "Validation", "fields", "Campo no cumple tipo o longitud configurada.", "Revisa el tipo o longitud de los campos enviados.", 400),
                 [CrearDuplicatedField] = Descriptor(CrearDuplicatedField, "Business", "fields", "Campo unico duplicado para crear tercero.", "Ya existe un tercero con uno de los datos enviados.", 400),
                 [CrearRepositoryError] = Descriptor(CrearRepositoryError, "Technical", "repository", "Error controlado creando tercero.", "No fue posible crear el tercero.", 500),
                 [CrearUnexpected] = Descriptor(CrearUnexpected, "Technical", "unexpected", "Error inesperado creando tercero.", "No fue posible crear el tercero.", 500)

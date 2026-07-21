@@ -1,5 +1,7 @@
 using System.Collections;
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using MiApp.DTOs.DTOs.Radicacion.PlantillaValidacion;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Repository.Repositorio.Radicador.PlantillaValidacion;
@@ -379,6 +381,16 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     return ErrorCrear(TercerosPlantillaValidacionErrorCatalog.CrearRequiredField, effectiveRequestId, obligatorioFaltante, "Campo obligatorio no enviado.");
                 }
 
+                var campoTipoInvalido = ValidateFieldTypes(request.Campos, metadata);
+                if (campoTipoInvalido != null)
+                {
+                    return ErrorCrear(
+                        TercerosPlantillaValidacionErrorCatalog.CrearFieldTypeInvalid,
+                        effectiveRequestId,
+                        campoTipoInvalido.Field,
+                        campoTipoInvalido.Message);
+                }
+
                 var createResult = await _repository.CrearRegistroAsync(
                     scriptResult.Data.NombrePlantillaValidacion,
                     campoPrimaryKey,
@@ -493,6 +505,109 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             return null;
         }
 
+        private static FieldValidationResult? ValidateFieldTypes(
+            IReadOnlyDictionary<string, object?> campos,
+            IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata)
+        {
+            var metadataByName = metadata
+                .Where(x => !string.IsNullOrWhiteSpace(x.Nombre_Campo))
+                .ToDictionary(x => x.Nombre_Campo.Trim(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in campos)
+            {
+                if (!metadataByName.TryGetValue(entry.Key, out var campo) ||
+                    IsNullOrEmptyValue(entry.Value))
+                {
+                    continue;
+                }
+
+                var field = campo.Nombre_Campo.Trim();
+                var value = NormalizeValue(entry.Value);
+                var valueText = value?.ToString() ?? string.Empty;
+                var tipoCampo = campo.Tipo_Campo?.Trim() ?? string.Empty;
+                var normalizedType = tipoCampo.ToUpperInvariant();
+
+                var varcharLength = ParseVarcharLength(normalizedType);
+                if (varcharLength.HasValue && valueText.Length > varcharLength.Value)
+                {
+                    return new FieldValidationResult(
+                        field,
+                        $"El campo '{field}' supera la longitud maxima configurada ({varcharLength.Value}).");
+                }
+
+                if (campo.Campo_correo_electrnico_pqr == 1 &&
+                    !Regex.IsMatch(valueText, @"^[^@\s]+@[^@\s]+\.[^@\s]+$"))
+                {
+                    return new FieldValidationResult(
+                        field,
+                        $"El campo '{field}' debe tener formato de correo electronico.");
+                }
+
+                if (normalizedType.StartsWith("INT", StringComparison.OrdinalIgnoreCase) &&
+                    !int.TryParse(valueText, out _))
+                {
+                    return new FieldValidationResult(
+                        field,
+                        $"El campo '{field}' debe ser entero segun Tipo_Campo '{tipoCampo}'.");
+                }
+
+                if ((normalizedType.StartsWith("DECIMAL", StringComparison.OrdinalIgnoreCase) ||
+                    normalizedType.StartsWith("NUMERIC", StringComparison.OrdinalIgnoreCase) ||
+                    normalizedType.StartsWith("DOUBLE", StringComparison.OrdinalIgnoreCase) ||
+                    normalizedType.StartsWith("FLOAT", StringComparison.OrdinalIgnoreCase)) &&
+                    !decimal.TryParse(valueText, out _))
+                {
+                    return new FieldValidationResult(
+                        field,
+                        $"El campo '{field}' debe ser numerico segun Tipo_Campo '{tipoCampo}'.");
+                }
+
+                if ((normalizedType.StartsWith("DATE", StringComparison.OrdinalIgnoreCase) ||
+                    normalizedType.StartsWith("DATETIME", StringComparison.OrdinalIgnoreCase)) &&
+                    !DateTime.TryParse(valueText, out _))
+                {
+                    return new FieldValidationResult(
+                        field,
+                        $"El campo '{field}' debe ser fecha segun Tipo_Campo '{tipoCampo}'.");
+                }
+            }
+
+            return null;
+        }
+
+        private static int? ParseVarcharLength(string tipoCampo)
+        {
+            var match = Regex.Match(tipoCampo, @"^(VAR)?CHAR\((\d+)\)$", RegexOptions.IgnoreCase);
+            return match.Success && int.TryParse(match.Groups[2].Value, out var length)
+                ? length
+                : null;
+        }
+
+        private static bool IsNullOrEmptyValue(object? value)
+        {
+            var normalized = NormalizeValue(value);
+            return normalized == null || string.IsNullOrWhiteSpace(normalized.ToString());
+        }
+
+        private static object? NormalizeValue(object? value)
+        {
+            if (value is JsonElement jsonElement)
+            {
+                return jsonElement.ValueKind switch
+                {
+                    JsonValueKind.String => jsonElement.GetString(),
+                    JsonValueKind.Number => jsonElement.GetRawText(),
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    JsonValueKind.Null => null,
+                    JsonValueKind.Undefined => null,
+                    _ => jsonElement.GetRawText()
+                };
+            }
+
+            return value;
+        }
+
         private static string BuildRowTomText(
             IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
             IDictionary<string, object?> row)
@@ -537,5 +652,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 field,
                 technicalDetail);
         }
+
+        private sealed record FieldValidationResult(string Field, string Message);
     }
 }
