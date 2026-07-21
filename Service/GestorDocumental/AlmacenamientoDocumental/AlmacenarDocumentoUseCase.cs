@@ -426,9 +426,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 return;
             }
 
+            var effectiveResolved = CompleteResolvedExpedienteClaseDocumentoFromTrd(context, resolved);
+
             context.Command = CloneWithExpediente(
                 context.Command,
-                MergeExpediente(context.Command.StorageExpediente, resolved));
+                MergeExpediente(context.Command.StorageExpediente, effectiveResolved));
 
             _logger.LogInformation(
                 "CabinetIndex expediente aplicado requestId={RequestId} nombreGabinete={NombreGabinete} idExpediente={IdExpediente} sourceTrace={SourceTrace}",
@@ -436,6 +438,45 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 context.NombreGabinete,
                 resolved.IdExpediente,
                 context.CabinetIndexResolution?.SourceTrace);
+        }
+
+        private StorageExpedienteInputModel CompleteResolvedExpedienteClaseDocumentoFromTrd(
+            StorageContext context,
+            StorageExpedienteInputModel resolved)
+        {
+            var trdIdTipoDocumento = context.Command?.StorageTrd?.IdTipoDocumento;
+            if (resolved.IdClaseDocumento is > 0 || trdIdTipoDocumento is not > 0)
+            {
+                return resolved;
+            }
+
+            _logger.LogInformation(
+                "CabinetIndex IdClaseDocumento fallback aplicado requestId={RequestId} usuarioId={UsuarioId} fase={Fase} stage={Stage} durationMs={DurationMs} provider={Provider} nombreGabinete={NombreGabinete} idExpediente={IdExpediente} idClaseDocumento={IdClaseDocumento} source={Source} metaStatus={MetaStatus} errorCode={ErrorCode}",
+                context.RequestId,
+                context.UsuarioId,
+                "CabinetIndex",
+                "usecase.cabinetIndexResolvedExpedienteFallback",
+                0,
+                context.CabinetIndexResolution?.ProviderName,
+                context.NombreGabinete,
+                resolved.IdExpediente,
+                trdIdTipoDocumento.Value,
+                "StorageTrd.IdTipoDocumento",
+                "fallback",
+                null);
+
+            return new StorageExpedienteInputModel
+            {
+                IdExpediente = resolved.IdExpediente,
+                IdTipoExpediente = resolved.IdTipoExpediente,
+                IdTipoUnidadConservacion = resolved.IdTipoUnidadConservacion,
+                IdUnidadConservacion = resolved.IdUnidadConservacion,
+                IdTipoUnidadDocumental = resolved.IdTipoUnidadDocumental,
+                IdClaseDocumento = trdIdTipoDocumento.Value,
+                NombreExpediente = resolved.NombreExpediente,
+                ClaseDocumento = resolved.ClaseDocumento,
+                NombreUnidadConservacion = resolved.NombreUnidadConservacion
+            };
         }
 
         private static StorageExpedienteInputModel MergeExpediente(

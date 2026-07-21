@@ -177,6 +177,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     }
                 }
 
+                var destinosValidacionDinamica = await ConstruirMetadataDestinosValidacionDinamica(
+                    CamposPlantillaValidacion,
+                    defaultDbAlias);
+
                 // =========================================================
                 // 4) Lista final de configuración de campos (respuesta)
                 // =========================================================
@@ -817,6 +821,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 // =========================================================
                 // 14) Return final (igual VB)
                 // =========================================================
+                AplicarMetadataDestinosValidacionDinamica(ClassConfiguracionGeneralCampos, destinosValidacionDinamica);
+
                 return new AppResponses<List<Class_config_general_service>>
                 {
                     success = true,
@@ -847,6 +853,78 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     },
                     data = null
                 };
+            }
+        }
+
+        private async Task<Dictionary<string, (string CampoOrigen, int IdScript)>> ConstruirMetadataDestinosValidacionDinamica(
+            List<validacion_plantilla>? scriptsValidacion,
+            string defaultDbAlias)
+        {
+            var destinos = new Dictionary<string, (string CampoOrigen, int IdScript)>(StringComparer.OrdinalIgnoreCase);
+
+            if (scriptsValidacion == null || scriptsValidacion.Count == 0)
+            {
+                return destinos;
+            }
+
+            foreach (var script in scriptsValidacion.Where(x => x.ID_SCRIPT > 0 && x.ESTADO_ESCRIPT == 1))
+            {
+                var relaciones = await _IPlantillaValidacionR.SolicitaRelacionCamposValidacionDinamica(
+                    script.ID_SCRIPT,
+                    defaultDbAlias);
+
+                if (!relaciones.Success || relaciones.Data == null)
+                {
+                    continue;
+                }
+
+                foreach (var relacion in relaciones.Data)
+                {
+                    if (string.IsNullOrWhiteSpace(relacion.Campo_Destino_Plan_Radic))
+                    {
+                        continue;
+                    }
+
+                    if (!string.Equals(
+                            relacion.Campo_Destino_Plan_Radic,
+                            script.Campo_Plantilla,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    destinos[relacion.Campo_Destino_Plan_Radic] = (script.Campo_Plantilla, script.ID_SCRIPT);
+                }
+            }
+
+            return destinos;
+        }
+
+        private static void AplicarMetadataDestinosValidacionDinamica(
+            List<Class_config_general_service> campos,
+            Dictionary<string, (string CampoOrigen, int IdScript)> destinos)
+        {
+            if (destinos.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var campo in campos)
+            {
+                if (string.IsNullOrWhiteSpace(campo.name_campo))
+                {
+                    continue;
+                }
+
+                if (!destinos.TryGetValue(campo.name_campo, out var metadata))
+                {
+                    continue;
+                }
+
+                campo.disable_campo = 1;
+                campo.validacionDinamicaDestino = true;
+                campo.validacionDinamicaOrigen = metadata.CampoOrigen;
+                campo.idScriptOrigen = metadata.IdScript;
             }
         }
     }
