@@ -18,6 +18,18 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string CrearDuplicatedField = "TERCEROS_CREAR_DUPLICATED_FIELD";
         public const string CrearRepositoryError = "TERCEROS_CREAR_REPOSITORY_ERROR";
         public const string CrearUnexpected = "TERCEROS_CREAR_UNEXPECTED";
+        public const string EditarValidation = "TERCEROS_EDITAR_VALIDATION";
+        public const string EditarClaimRequired = "TERCEROS_EDITAR_CLAIM_REQUIRED";
+        public const string EditarForbidden = "TERCEROS_EDITAR_FORBIDDEN";
+        public const string EditarNotFound = "TERCEROS_EDITAR_NOT_FOUND";
+        public const string EditarDuplicatedPk = "TERCEROS_EDITAR_DUPLICATED_PK";
+        public const string EditarFieldNotAllowed = "TERCEROS_EDITAR_FIELD_NOT_ALLOWED";
+        public const string EditarRequiredField = "TERCEROS_EDITAR_REQUIRED_FIELD";
+        public const string EditarFieldTypeInvalid = "TERCEROS_EDITAR_FIELD_TYPE_INVALID";
+        public const string EditarPrimaryKeyChangeForbidden = "TERCEROS_EDITAR_PRIMARY_KEY_CHANGE_FORBIDDEN";
+        public const string EditarDuplicatedField = "TERCEROS_EDITAR_DUPLICATED_FIELD";
+        public const string EditarRepositoryError = "TERCEROS_EDITAR_REPOSITORY_ERROR";
+        public const string EditarUnexpected = "TERCEROS_EDITAR_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, TercerosPlantillaValidacionErrorDescriptor> Descriptors =
             new Dictionary<string, TercerosPlantillaValidacionErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -37,7 +49,19 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [CrearFieldTypeInvalid] = Descriptor(CrearFieldTypeInvalid, "Validation", "fields", "Campo no cumple tipo o longitud configurada.", "Revisa el tipo o longitud de los campos enviados.", 400),
                 [CrearDuplicatedField] = Descriptor(CrearDuplicatedField, "Business", "fields", "Campo unico duplicado para crear tercero.", "Ya existe un tercero con uno de los datos enviados.", 400),
                 [CrearRepositoryError] = Descriptor(CrearRepositoryError, "Technical", "repository", "Error controlado creando tercero.", "No fue posible crear el tercero.", 500),
-                [CrearUnexpected] = Descriptor(CrearUnexpected, "Technical", "unexpected", "Error inesperado creando tercero.", "No fue posible crear el tercero.", 500)
+                [CrearUnexpected] = Descriptor(CrearUnexpected, "Technical", "unexpected", "Error inesperado creando tercero.", "No fue posible crear el tercero.", 500),
+                [EditarValidation] = Descriptor(EditarValidation, "Validation", "validation", "Solicitud invalida para editar tercero.", "Revisa los datos enviados para editar el tercero.", 400),
+                [EditarClaimRequired] = Descriptor(EditarClaimRequired, "Validation", "claims", "Claim defaulalias requerido para editar tercero.", "La sesion no tiene la base de datos asociada.", 400),
+                [EditarForbidden] = Descriptor(EditarForbidden, "Business", "permissions", "Permiso insuficiente para editar tercero.", "No tienes permisos para editar terceros.", 400),
+                [EditarNotFound] = Descriptor(EditarNotFound, "Business", "data", "No se encontro el tercero a editar.", "El tercero seleccionado ya no existe o no pertenece a la plantilla.", 400),
+                [EditarDuplicatedPk] = Descriptor(EditarDuplicatedPk, "Business", "data", "La busqueda por primary key retorno mas de un registro para editar.", "Existe una inconsistencia en los datos del tercero.", 400),
+                [EditarFieldNotAllowed] = Descriptor(EditarFieldNotAllowed, "Validation", "fields", "Campo no permitido para editar la plantilla de validacion.", "El formulario contiene campos que no pertenecen a la plantilla.", 400),
+                [EditarRequiredField] = Descriptor(EditarRequiredField, "Validation", "fields", "Campo obligatorio ausente para editar tercero.", "Completa los campos obligatorios del tercero.", 400),
+                [EditarFieldTypeInvalid] = Descriptor(EditarFieldTypeInvalid, "Validation", "fields", "Campo no cumple tipo o longitud configurada para editar.", "Revisa el tipo o longitud de los campos enviados.", 400),
+                [EditarPrimaryKeyChangeForbidden] = Descriptor(EditarPrimaryKeyChangeForbidden, "Validation", "fields", "No se permite modificar la primary key del tercero.", "No modifiques el identificador tecnico del tercero.", 400),
+                [EditarDuplicatedField] = Descriptor(EditarDuplicatedField, "Business", "fields", "Campo unico duplicado para editar tercero.", "Ya existe otro tercero con uno de los datos enviados.", 400),
+                [EditarRepositoryError] = Descriptor(EditarRepositoryError, "Technical", "repository", "Error controlado editando tercero.", "No fue posible editar el tercero.", 500),
+                [EditarUnexpected] = Descriptor(EditarUnexpected, "Technical", "unexpected", "Error inesperado editando tercero.", "No fue posible editar el tercero.", 500)
             };
 
         public static TercerosPlantillaValidacionErrorDescriptor Resolve(string? code)

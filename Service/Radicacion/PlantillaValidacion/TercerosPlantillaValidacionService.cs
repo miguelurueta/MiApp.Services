@@ -23,6 +23,13 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             string defaultDbAlias,
             string requestId,
             int? usuarioId = null);
+
+        Task<AppResponses<TerceroOperacionResponseDto>> ActualizarAsync(
+            int idRegistro,
+            TerceroActualizarRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null);
     }
 
     public sealed class TercerosPlantillaValidacionService : ITercerosPlantillaValidacionService
@@ -355,43 +362,21 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     return ErrorCrear(TercerosPlantillaValidacionErrorCatalog.CrearValidation, effectiveRequestId, "campoPrimaryKey", "No existe campo primary key configurado.");
                 }
 
-                var camposPermitidos = metadata
-                    .Where(x => !string.IsNullOrWhiteSpace(x.Nombre_Campo))
-                    .Select(x => x.Nombre_Campo.Trim())
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-                var campoNoPermitido = request.Campos.Keys
-                    .FirstOrDefault(x => !camposPermitidos.Contains(x) ||
-                        string.Equals(x, campoPrimaryKey, StringComparison.OrdinalIgnoreCase));
-                if (!string.IsNullOrWhiteSpace(campoNoPermitido))
-                {
-                    return ErrorCrear(TercerosPlantillaValidacionErrorCatalog.CrearFieldNotAllowed, effectiveRequestId, campoNoPermitido, "Campo no permitido para la plantilla.");
-                }
-
-                var obligatorioFaltante = metadata
-                    .Where(x => x.Obligatorio_Campo == 1 &&
-                        !string.Equals(x.Nombre_Campo, campoPrimaryKey, StringComparison.OrdinalIgnoreCase))
-                    .Select(x => x.Nombre_Campo?.Trim() ?? string.Empty)
-                    .FirstOrDefault(x => string.IsNullOrWhiteSpace(x) ||
-                        !request.Campos.TryGetValue(x, out var value) ||
-                        value == null ||
-                        string.IsNullOrWhiteSpace(value.ToString()));
-                if (!string.IsNullOrWhiteSpace(obligatorioFaltante))
-                {
-                    return ErrorCrear(TercerosPlantillaValidacionErrorCatalog.CrearRequiredField, effectiveRequestId, obligatorioFaltante, "Campo obligatorio no enviado.");
-                }
-
-                var campoTipoInvalido = ValidateFieldTypes(request.Campos, metadata);
-                if (campoTipoInvalido != null)
+                var fieldValidation = ValidateCamposGuardar(
+                    request.Campos,
+                    metadata,
+                    campoPrimaryKey,
+                    primaryKeyErrorKind: FieldValidationErrorKind.FieldNotAllowed);
+                if (fieldValidation.Error != null)
                 {
                     return ErrorCrear(
-                        TercerosPlantillaValidacionErrorCatalog.CrearFieldTypeInvalid,
+                        MapCrearFieldValidationCode(fieldValidation.Error.Kind),
                         effectiveRequestId,
-                        campoTipoInvalido.Field,
-                        campoTipoInvalido.Message);
+                        fieldValidation.Error.Field,
+                        fieldValidation.Error.Message);
                 }
 
-                var camposNormalizados = NormalizeFieldValues(request.Campos);
+                var camposNormalizados = fieldValidation.NormalizedFields;
 
                 var createResult = await _repository.CrearRegistroAsync(
                     scriptResult.Data.NombrePlantillaValidacion,
@@ -479,6 +464,178 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
         }
 
+        public async Task<AppResponses<TerceroOperacionResponseDto>> ActualizarAsync(
+            int idRegistro,
+            TerceroActualizarRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null)
+        {
+            var timer = Stopwatch.StartNew();
+            var effectiveRequestId = TercerosPlantillaValidacionErrorResponseFactory.EnsureRequestId(requestId);
+
+            try
+            {
+                var validation = ValidateActualizar(idRegistro, request, defaultDbAlias, effectiveRequestId);
+                if (validation != null)
+                {
+                    return validation;
+                }
+
+                var alias = defaultDbAlias.Trim();
+                var scriptResult = await _repository.SolicitaScriptFormularioAsync(request.IdScript, alias);
+                if (!scriptResult.Success)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarRepositoryError, effectiveRequestId, "idScript", scriptResult.ErrorMessage);
+                }
+
+                if (scriptResult.Data == null)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, effectiveRequestId, "idScript", "Script activo o plantilla de validacion no encontrados.");
+                }
+
+                var camposResult = await _camposPlantillaValidacionR.SolicitaCamposPlantillaValidacionPqr(request.IdScript, alias);
+                if (!camposResult.Success)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarRepositoryError, effectiveRequestId, "campos", camposResult.ErrorMessage ?? camposResult.Message);
+                }
+
+                var metadata = camposResult.Data ?? new List<CAMPOS_PLANTILLA_VALIDACION_PQR>();
+                if (metadata.Count == 0)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, effectiveRequestId, "campos", "La plantilla de validacion no tiene campos configurados.");
+                }
+
+                var campoPrimaryKey = ResolvePrimaryKey(metadata);
+                if (string.IsNullOrWhiteSpace(campoPrimaryKey))
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, effectiveRequestId, "campoPrimaryKey", "No existe campo primary key configurado.");
+                }
+
+                var valoresActuales = await _repository.SolicitaValoresRegistroAsync(
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campoPrimaryKey,
+                    idRegistro,
+                    metadata.Select(x => x.Nombre_Campo).ToList(),
+                    alias);
+
+                if (!valoresActuales.Success)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarRepositoryError, effectiveRequestId, "idRegistro", valoresActuales.ErrorMessage ?? valoresActuales.Message);
+                }
+
+                var currentRows = valoresActuales.Data ?? new List<object>();
+                if (currentRows.Count == 0)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarNotFound, effectiveRequestId, "idRegistro", "No se encontro registro de tercero para editar.");
+                }
+
+                if (currentRows.Count > 1)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarDuplicatedPk, effectiveRequestId, "idRegistro", "La primary key retorno mas de una fila.");
+                }
+
+                var fieldValidation = ValidateCamposGuardar(
+                    request.Campos,
+                    metadata,
+                    campoPrimaryKey,
+                    primaryKeyErrorKind: FieldValidationErrorKind.PrimaryKeyChangeForbidden);
+                if (fieldValidation.Error != null)
+                {
+                    return ErrorEditar(
+                        MapEditarFieldValidationCode(fieldValidation.Error.Kind),
+                        effectiveRequestId,
+                        fieldValidation.Error.Field,
+                        fieldValidation.Error.Message);
+                }
+
+                var updateResult = await _repository.ActualizarRegistroAsync(
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campoPrimaryKey,
+                    idRegistro,
+                    fieldValidation.NormalizedFields,
+                    metadata,
+                    alias,
+                    usuarioId?.ToString() ?? string.Empty);
+
+                if (!updateResult.Success)
+                {
+                    var validationType = updateResult.Meta?.ValidationErrors?.FirstOrDefault()?.Type;
+                    var code = string.Equals(validationType, "Unique", StringComparison.OrdinalIgnoreCase)
+                        ? TercerosPlantillaValidacionErrorCatalog.EditarDuplicatedField
+                        : TercerosPlantillaValidacionErrorCatalog.EditarRepositoryError;
+
+                    return ErrorEditar(code, effectiveRequestId, updateResult.Meta?.ValidationErrors?.FirstOrDefault()?.Field ?? "repository", updateResult.ErrorMessage ?? updateResult.Message);
+                }
+
+                if (!updateResult.Data)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarNotFound, effectiveRequestId, "idRegistro", "El update no afecto registros.");
+                }
+
+                var valoresResult = await _repository.SolicitaValoresRegistroAsync(
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campoPrimaryKey,
+                    idRegistro,
+                    metadata.Select(x => x.Nombre_Campo).ToList(),
+                    alias);
+
+                if (!valoresResult.Success)
+                {
+                    return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarRepositoryError, effectiveRequestId, campoPrimaryKey, valoresResult.ErrorMessage ?? valoresResult.Message);
+                }
+
+                var row = valoresResult.Data?.Count == 1
+                    ? ToDictionary(valoresResult.Data[0])
+                    : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+
+                var response = new TerceroOperacionResponseDto
+                {
+                    IdScript = request.IdScript,
+                    IdRegistro = idRegistro,
+                    RowTom = new TerceroRowTomDto
+                    {
+                        IdValue = row.TryGetValue(campoPrimaryKey, out var pkValue) && pkValue != null ? pkValue : idRegistro,
+                        TexValue = BuildRowTomText(metadata, row)
+                    }
+                };
+
+                _logger.LogInformation(
+                    "terceros_editar_success requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} idRegistro={IdRegistro} durationMs={DurationMs}",
+                    effectiveRequestId,
+                    usuarioId,
+                    request.IdScript,
+                    idRegistro,
+                    timer.ElapsedMilliseconds);
+
+                return new AppResponses<TerceroOperacionResponseDto>
+                {
+                    success = true,
+                    message = "OK",
+                    data = response,
+                    meta = new AppMeta
+                    {
+                        Status = "OK",
+                        RequestId = effectiveRequestId
+                    },
+                    errors = Array.Empty<object>()
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "terceros_editar_unexpected requestId={RequestId} usuarioId={UsuarioId} idRegistro={IdRegistro} idScript={IdScript} durationMs={DurationMs}",
+                    effectiveRequestId,
+                    usuarioId,
+                    idRegistro,
+                    request?.IdScript,
+                    timer.ElapsedMilliseconds);
+
+                return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarUnexpected, effectiveRequestId, "editar", ex.Message);
+            }
+        }
+
         private static AppResponses<TerceroOperacionResponseDto>? ValidateCrear(
             TerceroGuardarRequestDto request,
             string defaultDbAlias,
@@ -505,6 +662,115 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
 
             return null;
+        }
+
+        private static AppResponses<TerceroOperacionResponseDto>? ValidateActualizar(
+            int idRegistro,
+            TerceroActualizarRequestDto request,
+            string defaultDbAlias,
+            string requestId)
+        {
+            if (request == null)
+            {
+                return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, requestId, "request", "Request requerido.");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarClaimRequired, requestId, "defaulalias", "Claim defaulalias requerido.");
+            }
+
+            if (idRegistro <= 0)
+            {
+                return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, requestId, "idRegistro", "IdRegistro debe ser mayor que cero.");
+            }
+
+            if (request.IdScript <= 0)
+            {
+                return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, requestId, "idScript", "IdScript debe ser mayor que cero.");
+            }
+
+            if (request.Campos == null || request.Campos.Count == 0)
+            {
+                return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, requestId, "campos", "Campos requeridos.");
+            }
+
+            return null;
+        }
+
+        private static SharedFieldValidationResult ValidateCamposGuardar(
+            IReadOnlyDictionary<string, object?> campos,
+            IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
+            string campoPrimaryKey,
+            FieldValidationErrorKind primaryKeyErrorKind)
+        {
+            var metadataByName = metadata
+                .Where(x => !string.IsNullOrWhiteSpace(x.Nombre_Campo))
+                .ToDictionary(x => x.Nombre_Campo.Trim(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var field in campos.Keys)
+            {
+                if (!metadataByName.ContainsKey(field))
+                {
+                    return SharedFieldValidationResult.Fail(new FieldValidationResult(
+                        field,
+                        "Campo no permitido para la plantilla.",
+                        FieldValidationErrorKind.FieldNotAllowed));
+                }
+
+                if (string.Equals(field, campoPrimaryKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    return SharedFieldValidationResult.Fail(new FieldValidationResult(
+                        field,
+                        "No se permite enviar la primary key como campo modificable.",
+                        primaryKeyErrorKind));
+                }
+            }
+
+            var obligatorioFaltante = metadata
+                .Where(x => x.Obligatorio_Campo == 1 &&
+                    !string.Equals(x.Nombre_Campo, campoPrimaryKey, StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.Nombre_Campo?.Trim() ?? string.Empty)
+                .FirstOrDefault(x => string.IsNullOrWhiteSpace(x) ||
+                    !campos.TryGetValue(x, out var value) ||
+                    IsNullOrEmptyValue(value));
+
+            if (!string.IsNullOrWhiteSpace(obligatorioFaltante))
+            {
+                return SharedFieldValidationResult.Fail(new FieldValidationResult(
+                    obligatorioFaltante,
+                    "Campo obligatorio no enviado.",
+                    FieldValidationErrorKind.RequiredField));
+            }
+
+            var campoTipoInvalido = ValidateFieldTypes(campos, metadata);
+            if (campoTipoInvalido != null)
+            {
+                return SharedFieldValidationResult.Fail(campoTipoInvalido);
+            }
+
+            return SharedFieldValidationResult.Success(NormalizeFieldValues(campos));
+        }
+
+        private static string MapCrearFieldValidationCode(FieldValidationErrorKind kind)
+        {
+            return kind switch
+            {
+                FieldValidationErrorKind.RequiredField => TercerosPlantillaValidacionErrorCatalog.CrearRequiredField,
+                FieldValidationErrorKind.TypeInvalid => TercerosPlantillaValidacionErrorCatalog.CrearFieldTypeInvalid,
+                _ => TercerosPlantillaValidacionErrorCatalog.CrearFieldNotAllowed
+            };
+        }
+
+        private static string MapEditarFieldValidationCode(FieldValidationErrorKind kind)
+        {
+            return kind switch
+            {
+                FieldValidationErrorKind.RequiredField => TercerosPlantillaValidacionErrorCatalog.EditarRequiredField,
+                FieldValidationErrorKind.TypeInvalid => TercerosPlantillaValidacionErrorCatalog.EditarFieldTypeInvalid,
+                FieldValidationErrorKind.PrimaryKeyChangeForbidden => TercerosPlantillaValidacionErrorCatalog.EditarPrimaryKeyChangeForbidden,
+                _ => TercerosPlantillaValidacionErrorCatalog.EditarFieldNotAllowed
+            };
         }
 
         private static IReadOnlyDictionary<string, object?> NormalizeFieldValues(
@@ -543,7 +809,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 {
                     return new FieldValidationResult(
                         field,
-                        $"El campo '{field}' supera la longitud maxima configurada ({varcharLength.Value}).");
+                        $"El campo '{field}' supera la longitud maxima configurada ({varcharLength.Value}).",
+                        FieldValidationErrorKind.TypeInvalid);
                 }
 
                 if (campo.Campo_correo_electrnico_pqr == 1 &&
@@ -551,7 +818,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 {
                     return new FieldValidationResult(
                         field,
-                        $"El campo '{field}' debe tener formato de correo electronico.");
+                        $"El campo '{field}' debe tener formato de correo electronico.",
+                        FieldValidationErrorKind.TypeInvalid);
                 }
 
                 if (normalizedType.StartsWith("INT", StringComparison.OrdinalIgnoreCase) &&
@@ -559,7 +827,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 {
                     return new FieldValidationResult(
                         field,
-                        $"El campo '{field}' debe ser entero segun Tipo_Campo '{tipoCampo}'.");
+                        $"El campo '{field}' debe ser entero segun Tipo_Campo '{tipoCampo}'.",
+                        FieldValidationErrorKind.TypeInvalid);
                 }
 
                 if ((normalizedType.StartsWith("DECIMAL", StringComparison.OrdinalIgnoreCase) ||
@@ -570,7 +839,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 {
                     return new FieldValidationResult(
                         field,
-                        $"El campo '{field}' debe ser numerico segun Tipo_Campo '{tipoCampo}'.");
+                        $"El campo '{field}' debe ser numerico segun Tipo_Campo '{tipoCampo}'.",
+                        FieldValidationErrorKind.TypeInvalid);
                 }
 
                 if ((normalizedType.StartsWith("DATE", StringComparison.OrdinalIgnoreCase) ||
@@ -579,7 +849,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 {
                     return new FieldValidationResult(
                         field,
-                        $"El campo '{field}' debe ser fecha segun Tipo_Campo '{tipoCampo}'.");
+                        $"El campo '{field}' debe ser fecha segun Tipo_Campo '{tipoCampo}'.",
+                        FieldValidationErrorKind.TypeInvalid);
                 }
             }
 
@@ -664,6 +935,42 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 technicalDetail);
         }
 
-        private sealed record FieldValidationResult(string Field, string Message);
+        private static AppResponses<TerceroOperacionResponseDto> ErrorEditar(
+            string code,
+            string requestId,
+            string? field = null,
+            string? technicalDetail = null)
+        {
+            return TercerosPlantillaValidacionErrorResponseFactory.Build<TerceroOperacionResponseDto>(
+                code,
+                requestId,
+                field,
+                technicalDetail);
+        }
+
+        private enum FieldValidationErrorKind
+        {
+            FieldNotAllowed,
+            RequiredField,
+            TypeInvalid,
+            PrimaryKeyChangeForbidden
+        }
+
+        private sealed record FieldValidationResult(string Field, string Message, FieldValidationErrorKind Kind);
+
+        private sealed record SharedFieldValidationResult(
+            IReadOnlyDictionary<string, object?> NormalizedFields,
+            FieldValidationResult? Error)
+        {
+            public static SharedFieldValidationResult Success(IReadOnlyDictionary<string, object?> normalizedFields)
+            {
+                return new SharedFieldValidationResult(normalizedFields, null);
+            }
+
+            public static SharedFieldValidationResult Fail(FieldValidationResult error)
+            {
+                return new SharedFieldValidationResult(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase), error);
+            }
+        }
     }
 }
