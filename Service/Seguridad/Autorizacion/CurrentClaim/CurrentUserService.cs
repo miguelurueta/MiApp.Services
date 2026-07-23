@@ -59,7 +59,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim
 
         public bool HasPermission(string permission)
         {
-            return Permisos.Contains(permission);
+            return !string.IsNullOrWhiteSpace(permission) &&
+                Permisos.Any(x => string.Equals(x?.Trim(), permission.Trim(), StringComparison.OrdinalIgnoreCase));
         }
 
         public string ResolveLoginOrThrow()
