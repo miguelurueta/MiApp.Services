@@ -40,6 +40,12 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string EliminarHasRadicacionRelation = "TERCEROS_ELIMINAR_HAS_RADICACION_RELATION";
         public const string EliminarRepositoryError = "TERCEROS_ELIMINAR_REPOSITORY_ERROR";
         public const string EliminarUnexpected = "TERCEROS_ELIMINAR_UNEXPECTED";
+        public const string AutocompleteValidation = "TERCEROS_AUTOCOMPLETE_VALIDATION";
+        public const string AutocompleteClaimRequired = "TERCEROS_AUTOCOMPLETE_CLAIM_REQUIRED";
+        public const string AutocompleteFieldNotAllowed = "TERCEROS_AUTOCOMPLETE_FIELD_NOT_ALLOWED";
+        public const string AutocompleteNotApplicable = "TERCEROS_AUTOCOMPLETE_NOT_APPLICABLE";
+        public const string AutocompleteRepositoryError = "TERCEROS_AUTOCOMPLETE_REPOSITORY_ERROR";
+        public const string AutocompleteUnexpected = "TERCEROS_AUTOCOMPLETE_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, TercerosPlantillaValidacionErrorDescriptor> Descriptors =
             new Dictionary<string, TercerosPlantillaValidacionErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -81,7 +87,13 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [EliminarHasPlantillaReferences] = Descriptor(EliminarHasPlantillaReferences, "Business", "integrity", "El tercero esta referenciado por plantillas de radicacion.", "El tercero tiene registros relacionados en plantillas de radicacion y no se puede eliminar.", 400),
                 [EliminarHasRadicacionRelation] = Descriptor(EliminarHasRadicacionRelation, "Business", "integrity", "El tercero esta relacionado con radicados.", "El tercero esta relacionado con radicados y no se puede eliminar.", 400),
                 [EliminarRepositoryError] = Descriptor(EliminarRepositoryError, "Technical", "repository", "Error controlado eliminando tercero.", "No fue posible eliminar el tercero.", 500),
-                [EliminarUnexpected] = Descriptor(EliminarUnexpected, "Technical", "unexpected", "Error inesperado eliminando tercero.", "No fue posible eliminar el tercero.", 500)
+                [EliminarUnexpected] = Descriptor(EliminarUnexpected, "Technical", "unexpected", "Error inesperado eliminando tercero.", "No fue posible eliminar el tercero.", 500),
+                [AutocompleteValidation] = Descriptor(AutocompleteValidation, "Validation", "validation", "Solicitud invalida para autocomplete de tercero.", "Revisa los datos enviados para consultar opciones del campo.", 400),
+                [AutocompleteClaimRequired] = Descriptor(AutocompleteClaimRequired, "Validation", "claims", "Claim defaulalias requerido para autocomplete de tercero.", "La sesion no tiene la base de datos asociada.", 400),
+                [AutocompleteFieldNotAllowed] = Descriptor(AutocompleteFieldNotAllowed, "Validation", "fields", "Campo no permitido para autocomplete de tercero.", "El campo no pertenece a la plantilla o no esta habilitado para autocomplete.", 400),
+                [AutocompleteNotApplicable] = Descriptor(AutocompleteNotApplicable, "Business", "fields", "El campo no aplica para autocomplete de tercero.", "El campo no tiene fuente de opciones configurada.", 400),
+                [AutocompleteRepositoryError] = Descriptor(AutocompleteRepositoryError, "Technical", "repository", "Error controlado consultando autocomplete de tercero.", "No fue posible consultar las opciones del campo.", 500),
+                [AutocompleteUnexpected] = Descriptor(AutocompleteUnexpected, "Technical", "unexpected", "Error inesperado consultando autocomplete de tercero.", "No fue posible consultar las opciones del campo.", 500)
             };
 
         public static TercerosPlantillaValidacionErrorDescriptor Resolve(string? code)

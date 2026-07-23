@@ -18,6 +18,12 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             string requestId,
             int? usuarioId = null);
 
+        Task<AppResponses<List<TerceroCampoAutocompleteOptionDto>>> AutocompleteCampoAsync(
+            TerceroCampoAutocompleteRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null);
+
         Task<AppResponses<TerceroOperacionResponseDto>> CrearAsync(
             TerceroGuardarRequestDto request,
             string defaultDbAlias,
@@ -186,6 +192,106 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
         }
 
+        public async Task<AppResponses<List<TerceroCampoAutocompleteOptionDto>>> AutocompleteCampoAsync(
+            TerceroCampoAutocompleteRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null)
+        {
+            var timer = Stopwatch.StartNew();
+            var effectiveRequestId = TercerosPlantillaValidacionErrorResponseFactory.EnsureRequestId(requestId);
+
+            try
+            {
+                var validation = ValidateAutocomplete(request, defaultDbAlias, effectiveRequestId);
+                if (validation != null)
+                {
+                    return validation;
+                }
+
+                var alias = defaultDbAlias.Trim();
+                var scriptResult = await _repository.SolicitaScriptFormularioAsync(request.IdScript, alias);
+                if (!scriptResult.Success)
+                {
+                    return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteRepositoryError, effectiveRequestId, "idScript", scriptResult.ErrorMessage ?? scriptResult.Message);
+                }
+
+                if (scriptResult.Data == null)
+                {
+                    return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteValidation, effectiveRequestId, "idScript", "Script activo o plantilla de validacion no encontrados.");
+                }
+
+                var camposResult = await _camposPlantillaValidacionR.SolicitaCamposPlantillaValidacionPqr(request.IdScript, alias);
+                if (!camposResult.Success)
+                {
+                    return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteRepositoryError, effectiveRequestId, "campos", camposResult.ErrorMessage ?? camposResult.Message);
+                }
+
+                var metadata = camposResult.Data ?? new List<CAMPOS_PLANTILLA_VALIDACION_PQR>();
+                var nombreCampo = request.NombreCampo.Trim();
+                var campo = metadata.FirstOrDefault(x =>
+                    string.Equals(x.Nombre_Campo?.Trim(), nombreCampo, StringComparison.OrdinalIgnoreCase));
+
+                if (campo == null)
+                {
+                    return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteFieldNotAllowed, effectiveRequestId, "nombreCampo", "Campo no pertenece a la plantilla.");
+                }
+
+                if (campo.tipo_iteractua_campo <= 0)
+                {
+                    return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteNotApplicable, effectiveRequestId, "nombreCampo", "Campo sin fuente autocomplete configurada.");
+                }
+
+                var repositoryResult = await _repository.SolicitaOpcionesAutocompleteCampoAsync(
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campo.Nombre_Campo.Trim(),
+                    request.TextoBuscado,
+                    10,
+                    alias);
+
+                if (!repositoryResult.Success)
+                {
+                    return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteRepositoryError, effectiveRequestId, "repository", repositoryResult.ErrorMessage ?? repositoryResult.Message);
+                }
+
+                var data = repositoryResult.Data ?? new List<TerceroCampoAutocompleteOptionDto>();
+
+                _logger.LogInformation(
+                    "terceros_autocomplete_success requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} nombreCampo={NombreCampo} resultados={Resultados} durationMs={DurationMs}",
+                    effectiveRequestId,
+                    usuarioId,
+                    request.IdScript,
+                    campo.Nombre_Campo,
+                    data.Count,
+                    timer.ElapsedMilliseconds);
+
+                return new AppResponses<List<TerceroCampoAutocompleteOptionDto>>
+                {
+                    success = true,
+                    message = "OK",
+                    data = data,
+                    meta = new AppMeta
+                    {
+                        Status = "OK",
+                        RequestId = effectiveRequestId
+                    },
+                    errors = Array.Empty<object>()
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "terceros_autocomplete_unexpected requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} durationMs={DurationMs}",
+                    effectiveRequestId,
+                    usuarioId,
+                    request?.IdScript,
+                    timer.ElapsedMilliseconds);
+
+                return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteUnexpected, effectiveRequestId, "autocomplete", ex.Message);
+            }
+        }
+
         private static AppResponses<TerceroFormularioResponseDto>? Validate(
             TerceroFormularioRequestDto request,
             string defaultDbAlias,
@@ -215,6 +321,40 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             if (modo == ModoEditar && (!request.IdRegistro.HasValue || request.IdRegistro.Value <= 0))
             {
                 return Error(TercerosPlantillaValidacionErrorCatalog.Validation, requestId, "idRegistro", "IdRegistro requerido para modo editar.");
+            }
+
+            return null;
+        }
+
+        private static AppResponses<List<TerceroCampoAutocompleteOptionDto>>? ValidateAutocomplete(
+            TerceroCampoAutocompleteRequestDto request,
+            string defaultDbAlias,
+            string requestId)
+        {
+            if (request == null)
+            {
+                return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteValidation, requestId, "request", "Request requerido.");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteClaimRequired, requestId, "defaulalias", "Claim defaulalias requerido.");
+            }
+
+            if (request.IdScript <= 0)
+            {
+                return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteValidation, requestId, "idScript", "IdScript debe ser mayor que cero.");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.NombreCampo))
+            {
+                return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteValidation, requestId, "nombreCampo", "NombreCampo requerido.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.TextoBuscado) &&
+                request.TextoBuscado.Trim().Length > 100)
+            {
+                return ErrorAutocomplete(TercerosPlantillaValidacionErrorCatalog.AutocompleteValidation, requestId, "textoBuscado", "TextoBuscado supera la longitud maxima.");
             }
 
             return null;
@@ -316,6 +456,19 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             string? technicalDetail = null)
         {
             return TercerosPlantillaValidacionErrorResponseFactory.Build<TerceroFormularioResponseDto>(
+                code,
+                requestId,
+                field,
+                technicalDetail);
+        }
+
+        private static AppResponses<List<TerceroCampoAutocompleteOptionDto>> ErrorAutocomplete(
+            string code,
+            string requestId,
+            string? field = null,
+            string? technicalDetail = null)
+        {
+            return TercerosPlantillaValidacionErrorResponseFactory.Build<List<TerceroCampoAutocompleteOptionDto>>(
                 code,
                 requestId,
                 field,
