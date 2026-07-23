@@ -18,6 +18,13 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             string requestId,
             int? usuarioId = null);
 
+        Task<AppResponses<TerceroFormularioResponseDto>> ObtenerFormularioAsync(
+            TerceroFormularioRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId,
+            TerceroPermisosDto? permisos);
+
         Task<AppResponses<List<TerceroCampoAutocompleteOptionDto>>> AutocompleteCampoAsync(
             TerceroCampoAutocompleteRequestDto request,
             string defaultDbAlias,
@@ -63,11 +70,21 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             _logger = logger;
         }
 
-        public async Task<AppResponses<TerceroFormularioResponseDto>> ObtenerFormularioAsync(
+        public Task<AppResponses<TerceroFormularioResponseDto>> ObtenerFormularioAsync(
             TerceroFormularioRequestDto request,
             string defaultDbAlias,
             string requestId,
             int? usuarioId = null)
+        {
+            return ObtenerFormularioAsync(request, defaultDbAlias, requestId, usuarioId, null);
+        }
+
+        public async Task<AppResponses<TerceroFormularioResponseDto>> ObtenerFormularioAsync(
+            TerceroFormularioRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId,
+            TerceroPermisosDto? permisos)
         {
             var timer = Stopwatch.StartNew();
             var effectiveRequestId = TercerosPlantillaValidacionErrorResponseFactory.EnsureRequestId(requestId);
@@ -149,12 +166,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                         .OrderBy(x => x.Orden_Campos)
                         .Select(x => MapCampo(x, campoPrimaryKey, valores))
                         .ToList(),
-                    Permisos = new TerceroFormularioPermisosDto
-                    {
-                        PuedeAdicionar = modo == ModoCrear,
-                        PuedeEditar = modo == ModoEditar,
-                        PuedeEliminar = false
-                    }
+                    Permisos = permisos ?? new TerceroPermisosDto()
                 };
 
                 _logger.LogInformation(

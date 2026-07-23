@@ -46,6 +46,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string AutocompleteNotApplicable = "TERCEROS_AUTOCOMPLETE_NOT_APPLICABLE";
         public const string AutocompleteRepositoryError = "TERCEROS_AUTOCOMPLETE_REPOSITORY_ERROR";
         public const string AutocompleteUnexpected = "TERCEROS_AUTOCOMPLETE_UNEXPECTED";
+        public const string PermisosClaimRequired = "TERCEROS_PERMISOS_CLAIM_REQUIRED";
+        public const string PermisosForbidden = "TERCEROS_PERMISOS_FORBIDDEN";
+        public const string PermisosValidation = "TERCEROS_PERMISOS_VALIDATION";
+        public const string PermisosUnexpected = "TERCEROS_PERMISOS_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, TercerosPlantillaValidacionErrorDescriptor> Descriptors =
             new Dictionary<string, TercerosPlantillaValidacionErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -93,7 +97,11 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [AutocompleteFieldNotAllowed] = Descriptor(AutocompleteFieldNotAllowed, "Validation", "fields", "Campo no permitido para autocomplete de tercero.", "El campo no pertenece a la plantilla o no esta habilitado para autocomplete.", 400),
                 [AutocompleteNotApplicable] = Descriptor(AutocompleteNotApplicable, "Business", "fields", "El campo no aplica para autocomplete de tercero.", "El campo no tiene fuente de opciones configurada.", 400),
                 [AutocompleteRepositoryError] = Descriptor(AutocompleteRepositoryError, "Technical", "repository", "Error controlado consultando autocomplete de tercero.", "No fue posible consultar las opciones del campo.", 500),
-                [AutocompleteUnexpected] = Descriptor(AutocompleteUnexpected, "Technical", "unexpected", "Error inesperado consultando autocomplete de tercero.", "No fue posible consultar las opciones del campo.", 500)
+                [AutocompleteUnexpected] = Descriptor(AutocompleteUnexpected, "Technical", "unexpected", "Error inesperado consultando autocomplete de tercero.", "No fue posible consultar las opciones del campo.", 500),
+                [PermisosClaimRequired] = Descriptor(PermisosClaimRequired, "Validation", "claims", "Claim de permisos requerido para terceros.", "La sesion no tiene permisos cargados para terceros.", 400),
+                [PermisosForbidden] = Descriptor(PermisosForbidden, "Business", "permissions", "Permiso JWT insuficiente para terceros.", "No tienes permisos para ejecutar esta accion sobre terceros.", 400),
+                [PermisosValidation] = Descriptor(PermisosValidation, "Validation", "permissions", "Solicitud invalida para validar permisos de tercero.", "Revisa la accion solicitada sobre terceros.", 400),
+                [PermisosUnexpected] = Descriptor(PermisosUnexpected, "Technical", "unexpected", "Error inesperado validando permisos de tercero.", "No fue posible validar los permisos sobre terceros.", 500)
             };
 
         public static TercerosPlantillaValidacionErrorDescriptor Resolve(string? code)
