@@ -30,6 +30,13 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             string defaultDbAlias,
             string requestId,
             int? usuarioId = null);
+
+        Task<AppResponses<TerceroOperacionResponseDto>> EliminarAsync(
+            int idRegistro,
+            TerceroEliminarRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null);
     }
 
     public sealed class TercerosPlantillaValidacionService : ITercerosPlantillaValidacionService
@@ -636,6 +643,191 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
         }
 
+        public async Task<AppResponses<TerceroOperacionResponseDto>> EliminarAsync(
+            int idRegistro,
+            TerceroEliminarRequestDto request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null)
+        {
+            var timer = Stopwatch.StartNew();
+            var effectiveRequestId = TercerosPlantillaValidacionErrorResponseFactory.EnsureRequestId(requestId);
+
+            try
+            {
+                var validation = ValidateEliminar(idRegistro, request, defaultDbAlias, effectiveRequestId);
+                if (validation != null)
+                {
+                    return validation;
+                }
+
+                var alias = defaultDbAlias.Trim();
+                var scriptResult = await _repository.SolicitaScriptFormularioAsync(request.IdScript, alias);
+                if (!scriptResult.Success)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarRepositoryError, effectiveRequestId, "idScript", scriptResult.ErrorMessage);
+                }
+
+                if (scriptResult.Data == null)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, effectiveRequestId, "idScript", "Script activo o plantilla de validacion no encontrados.");
+                }
+
+                var camposResult = await _camposPlantillaValidacionR.SolicitaCamposPlantillaValidacionPqr(request.IdScript, alias);
+                if (!camposResult.Success)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarRepositoryError, effectiveRequestId, "campos", camposResult.ErrorMessage ?? camposResult.Message);
+                }
+
+                var metadata = camposResult.Data ?? new List<CAMPOS_PLANTILLA_VALIDACION_PQR>();
+                if (metadata.Count == 0)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, effectiveRequestId, "campos", "La plantilla de validacion no tiene campos configurados.");
+                }
+
+                var campoPrimaryKey = ResolvePrimaryKey(metadata);
+                if (string.IsNullOrWhiteSpace(campoPrimaryKey))
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, effectiveRequestId, "campoPrimaryKey", "No existe campo primary key configurado.");
+                }
+
+                var valoresActuales = await _repository.SolicitaValoresRegistroAsync(
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campoPrimaryKey,
+                    idRegistro,
+                    metadata.Select(x => x.Nombre_Campo).ToList(),
+                    alias);
+
+                if (!valoresActuales.Success)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarRepositoryError, effectiveRequestId, "idRegistro", valoresActuales.ErrorMessage ?? valoresActuales.Message);
+                }
+
+                var currentRows = valoresActuales.Data ?? new List<object>();
+                if (currentRows.Count == 0)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarNotFound, effectiveRequestId, "idRegistro", "No se encontro registro de tercero para eliminar.");
+                }
+
+                if (currentRows.Count > 1)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarDuplicatedPk, effectiveRequestId, "idRegistro", "La primary key retorno mas de una fila.");
+                }
+
+                var row = ToDictionary(currentRows[0]);
+                var rowTom = new TerceroRowTomDto
+                {
+                    IdValue = row.TryGetValue(campoPrimaryKey, out var pkValue) && pkValue != null ? pkValue : idRegistro,
+                    TexValue = BuildRowTomText(metadata, row)
+                };
+
+                var guiasResult = await _repository.TieneGuiasEnvioAsync(idRegistro, alias);
+                if (!guiasResult.Success)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarRepositoryError, effectiveRequestId, "guiasEnvio", guiasResult.ErrorMessage ?? guiasResult.Message);
+                }
+
+                if (guiasResult.Data)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarHasGuiasEnvio, effectiveRequestId, "idRegistro", "El destinatario externo tiene guias de envio registradas.");
+                }
+
+                var plantillasRelacionadasResult = await _repository.SolicitaPlantillasRadicacionConReferenciaAsync(
+                    request.IdScript,
+                    idRegistro,
+                    alias);
+
+                if (!plantillasRelacionadasResult.Success)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarRepositoryError, effectiveRequestId, "plantillasRadicacion", plantillasRelacionadasResult.ErrorMessage ?? plantillasRelacionadasResult.Message);
+                }
+
+                var plantillasRelacionadas = plantillasRelacionadasResult.Data ?? new List<string>();
+                if (plantillasRelacionadas.Count > 0)
+                {
+                    return ErrorEliminar(
+                        TercerosPlantillaValidacionErrorCatalog.EliminarHasPlantillaReferences,
+                        effectiveRequestId,
+                        "idRegistro",
+                        $"Plantillas relacionadas: {string.Join(",", plantillasRelacionadas)}",
+                        new Dictionary<string, object?>
+                        {
+                            ["plantillasRelacionadas"] = plantillasRelacionadas
+                        });
+                }
+
+                var relacionRadicacionResult = await _repository.ExisteRelacionValidacionRadicacionAsync(
+                    scriptResult.Data.IdPlantillaValidacion,
+                    idRegistro,
+                    alias);
+
+                if (!relacionRadicacionResult.Success)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarRepositoryError, effectiveRequestId, "relacionRadicacion", relacionRadicacionResult.ErrorMessage ?? relacionRadicacionResult.Message);
+                }
+
+                if (relacionRadicacionResult.Data)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarHasRadicacionRelation, effectiveRequestId, "idRegistro", "El registro esta relacionado con radicados.");
+                }
+
+                var deleteResult = await _repository.EliminarRegistroAsync(
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campoPrimaryKey,
+                    idRegistro,
+                    alias);
+
+                if (!deleteResult.Success)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarRepositoryError, effectiveRequestId, "repository", deleteResult.ErrorMessage ?? deleteResult.Message);
+                }
+
+                if (!deleteResult.Data)
+                {
+                    return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarNotFound, effectiveRequestId, "idRegistro", "El delete no afecto registros.");
+                }
+
+                _logger.LogInformation(
+                    "terceros_eliminar_success requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} idRegistro={IdRegistro} durationMs={DurationMs}",
+                    effectiveRequestId,
+                    usuarioId,
+                    request.IdScript,
+                    idRegistro,
+                    timer.ElapsedMilliseconds);
+
+                return new AppResponses<TerceroOperacionResponseDto>
+                {
+                    success = true,
+                    message = "OK",
+                    data = new TerceroOperacionResponseDto
+                    {
+                        IdScript = request.IdScript,
+                        IdRegistro = idRegistro,
+                        RowTom = rowTom
+                    },
+                    meta = new AppMeta
+                    {
+                        Status = "OK",
+                        RequestId = effectiveRequestId
+                    },
+                    errors = Array.Empty<object>()
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "terceros_eliminar_unexpected requestId={RequestId} usuarioId={UsuarioId} idRegistro={IdRegistro} idScript={IdScript} durationMs={DurationMs}",
+                    effectiveRequestId,
+                    usuarioId,
+                    idRegistro,
+                    request?.IdScript,
+                    timer.ElapsedMilliseconds);
+
+                return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarUnexpected, effectiveRequestId, "eliminar", ex.Message);
+            }
+        }
+
         private static AppResponses<TerceroOperacionResponseDto>? ValidateCrear(
             TerceroGuardarRequestDto request,
             string defaultDbAlias,
@@ -693,6 +885,35 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             if (request.Campos == null || request.Campos.Count == 0)
             {
                 return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, requestId, "campos", "Campos requeridos.");
+            }
+
+            return null;
+        }
+
+        private static AppResponses<TerceroOperacionResponseDto>? ValidateEliminar(
+            int idRegistro,
+            TerceroEliminarRequestDto request,
+            string defaultDbAlias,
+            string requestId)
+        {
+            if (request == null)
+            {
+                return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, requestId, "request", "Request requerido.");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultDbAlias))
+            {
+                return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarClaimRequired, requestId, "defaulalias", "Claim defaulalias requerido.");
+            }
+
+            if (idRegistro <= 0)
+            {
+                return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, requestId, "idRegistro", "IdRegistro debe ser mayor que cero.");
+            }
+
+            if (request.IdScript <= 0)
+            {
+                return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, requestId, "idScript", "IdScript debe ser mayor que cero.");
             }
 
             return null;
@@ -946,6 +1167,21 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 requestId,
                 field,
                 technicalDetail);
+        }
+
+        private static AppResponses<TerceroOperacionResponseDto> ErrorEliminar(
+            string code,
+            string requestId,
+            string? field = null,
+            string? technicalDetail = null,
+            IReadOnlyDictionary<string, object?>? metadata = null)
+        {
+            return TercerosPlantillaValidacionErrorResponseFactory.Build<TerceroOperacionResponseDto>(
+                code,
+                requestId,
+                field,
+                technicalDetail,
+                metadata);
         }
 
         private enum FieldValidationErrorKind

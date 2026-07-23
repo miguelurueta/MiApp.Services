@@ -17,7 +17,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
             string code,
             string? requestId,
             string? field = null,
-            string? technicalDetail = null)
+            string? technicalDetail = null,
+            IReadOnlyDictionary<string, object?>? metadata = null)
         {
             var descriptor = TercerosPlantillaValidacionErrorCatalog.Resolve(code);
             var effectiveRequestId = EnsureRequestId(requestId);
@@ -30,7 +31,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 meta = new AppMeta
                 {
                     Status = descriptor.MetaStatus,
-                    RequestId = effectiveRequestId
+                    RequestId = effectiveRequestId,
+                    Metadata = metadata == null
+                        ? null
+                        : new Dictionary<string, object?>(metadata, StringComparer.OrdinalIgnoreCase)
                 },
                 errors = new object[]
                 {
