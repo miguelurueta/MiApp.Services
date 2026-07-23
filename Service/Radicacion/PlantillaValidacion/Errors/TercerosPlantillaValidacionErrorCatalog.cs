@@ -30,6 +30,16 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string EditarDuplicatedField = "TERCEROS_EDITAR_DUPLICATED_FIELD";
         public const string EditarRepositoryError = "TERCEROS_EDITAR_REPOSITORY_ERROR";
         public const string EditarUnexpected = "TERCEROS_EDITAR_UNEXPECTED";
+        public const string EliminarValidation = "TERCEROS_ELIMINAR_VALIDATION";
+        public const string EliminarClaimRequired = "TERCEROS_ELIMINAR_CLAIM_REQUIRED";
+        public const string EliminarForbidden = "TERCEROS_ELIMINAR_FORBIDDEN";
+        public const string EliminarNotFound = "TERCEROS_ELIMINAR_NOT_FOUND";
+        public const string EliminarDuplicatedPk = "TERCEROS_ELIMINAR_DUPLICATED_PK";
+        public const string EliminarHasGuiasEnvio = "TERCEROS_ELIMINAR_HAS_GUIAS_ENVIO";
+        public const string EliminarHasPlantillaReferences = "TERCEROS_ELIMINAR_HAS_PLANTILLA_REFERENCES";
+        public const string EliminarHasRadicacionRelation = "TERCEROS_ELIMINAR_HAS_RADICACION_RELATION";
+        public const string EliminarRepositoryError = "TERCEROS_ELIMINAR_REPOSITORY_ERROR";
+        public const string EliminarUnexpected = "TERCEROS_ELIMINAR_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, TercerosPlantillaValidacionErrorDescriptor> Descriptors =
             new Dictionary<string, TercerosPlantillaValidacionErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -61,7 +71,17 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [EditarPrimaryKeyChangeForbidden] = Descriptor(EditarPrimaryKeyChangeForbidden, "Validation", "fields", "No se permite modificar la primary key del tercero.", "No modifiques el identificador tecnico del tercero.", 400),
                 [EditarDuplicatedField] = Descriptor(EditarDuplicatedField, "Business", "fields", "Campo unico duplicado para editar tercero.", "Ya existe otro tercero con uno de los datos enviados.", 400),
                 [EditarRepositoryError] = Descriptor(EditarRepositoryError, "Technical", "repository", "Error controlado editando tercero.", "No fue posible editar el tercero.", 500),
-                [EditarUnexpected] = Descriptor(EditarUnexpected, "Technical", "unexpected", "Error inesperado editando tercero.", "No fue posible editar el tercero.", 500)
+                [EditarUnexpected] = Descriptor(EditarUnexpected, "Technical", "unexpected", "Error inesperado editando tercero.", "No fue posible editar el tercero.", 500),
+                [EliminarValidation] = Descriptor(EliminarValidation, "Validation", "validation", "Solicitud invalida para eliminar tercero.", "Revisa los datos enviados para eliminar el tercero.", 400),
+                [EliminarClaimRequired] = Descriptor(EliminarClaimRequired, "Validation", "claims", "Claim defaulalias requerido para eliminar tercero.", "La sesion no tiene la base de datos asociada.", 400),
+                [EliminarForbidden] = Descriptor(EliminarForbidden, "Business", "permissions", "Permiso insuficiente para eliminar tercero.", "No tienes permisos para eliminar terceros.", 400),
+                [EliminarNotFound] = Descriptor(EliminarNotFound, "Business", "data", "No se encontro el tercero a eliminar.", "El tercero seleccionado ya no existe o no pertenece a la plantilla.", 400),
+                [EliminarDuplicatedPk] = Descriptor(EliminarDuplicatedPk, "Business", "data", "La busqueda por primary key retorno mas de un registro para eliminar.", "Existe una inconsistencia en los datos del tercero.", 400),
+                [EliminarHasGuiasEnvio] = Descriptor(EliminarHasGuiasEnvio, "Business", "integrity", "El tercero tiene guias de envio registradas.", "El tercero tiene guias de envio registradas y no se puede eliminar.", 400),
+                [EliminarHasPlantillaReferences] = Descriptor(EliminarHasPlantillaReferences, "Business", "integrity", "El tercero esta referenciado por plantillas de radicacion.", "El tercero tiene registros relacionados en plantillas de radicacion y no se puede eliminar.", 400),
+                [EliminarHasRadicacionRelation] = Descriptor(EliminarHasRadicacionRelation, "Business", "integrity", "El tercero esta relacionado con radicados.", "El tercero esta relacionado con radicados y no se puede eliminar.", 400),
+                [EliminarRepositoryError] = Descriptor(EliminarRepositoryError, "Technical", "repository", "Error controlado eliminando tercero.", "No fue posible eliminar el tercero.", 500),
+                [EliminarUnexpected] = Descriptor(EliminarUnexpected, "Technical", "unexpected", "Error inesperado eliminando tercero.", "No fue posible eliminar el tercero.", 500)
             };
 
         public static TercerosPlantillaValidacionErrorDescriptor Resolve(string? code)
