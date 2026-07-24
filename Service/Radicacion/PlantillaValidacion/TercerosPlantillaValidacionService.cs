@@ -1135,7 +1135,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
 
             var obligatorioFaltante = metadata
-                .Where(x => x.Obligatorio_Campo == 1 &&
+                .Where(x => x.Visible_Campo == 1 &&
+                    x.Obligatorio_Campo == 1 &&
                     !string.Equals(x.Nombre_Campo, campoPrimaryKey, StringComparison.OrdinalIgnoreCase))
                 .Select(x => x.Nombre_Campo?.Trim() ?? string.Empty)
                 .FirstOrDefault(x => string.IsNullOrWhiteSpace(x) ||
