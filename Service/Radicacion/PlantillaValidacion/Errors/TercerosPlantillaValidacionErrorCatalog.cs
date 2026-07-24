@@ -50,6 +50,12 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string PermisosForbidden = "TERCEROS_PERMISOS_FORBIDDEN";
         public const string PermisosValidation = "TERCEROS_PERMISOS_VALIDATION";
         public const string PermisosUnexpected = "TERCEROS_PERMISOS_UNEXPECTED";
+        public const string UbicacionValidation = "TERCEROS_UBICACION_VALIDATION";
+        public const string UbicacionClaimRequired = "TERCEROS_UBICACION_CLAIM_REQUIRED";
+        public const string UbicacionDisabled = "TERCEROS_UBICACION_DISABLED";
+        public const string UbicacionCampoNoConfigurado = "TERCEROS_UBICACION_CAMPO_NO_CONFIGURADO";
+        public const string UbicacionRepositoryError = "TERCEROS_UBICACION_REPOSITORY_ERROR";
+        public const string UbicacionUnexpected = "TERCEROS_UBICACION_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, TercerosPlantillaValidacionErrorDescriptor> Descriptors =
             new Dictionary<string, TercerosPlantillaValidacionErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -101,7 +107,13 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [PermisosClaimRequired] = Descriptor(PermisosClaimRequired, "Validation", "claims", "Claim de permisos requerido para terceros.", "La sesion no tiene permisos cargados para terceros.", 400),
                 [PermisosForbidden] = Descriptor(PermisosForbidden, "Business", "permissions", "Permiso JWT insuficiente para terceros.", "No tienes permisos para ejecutar esta accion sobre terceros.", 400),
                 [PermisosValidation] = Descriptor(PermisosValidation, "Validation", "permissions", "Solicitud invalida para validar permisos de tercero.", "Revisa la accion solicitada sobre terceros.", 400),
-                [PermisosUnexpected] = Descriptor(PermisosUnexpected, "Technical", "unexpected", "Error inesperado validando permisos de tercero.", "No fue posible validar los permisos sobre terceros.", 500)
+                [PermisosUnexpected] = Descriptor(PermisosUnexpected, "Technical", "unexpected", "Error inesperado validando permisos de tercero.", "No fue posible validar los permisos sobre terceros.", 500),
+                [UbicacionValidation] = Descriptor(UbicacionValidation, "Validation", "ubicacion", "Solicitud invalida para ubicacion de tercero.", "Revisa los datos enviados para consultar ubicacion.", 400),
+                [UbicacionClaimRequired] = Descriptor(UbicacionClaimRequired, "Validation", "claims", "Claim defaulalias requerido para ubicacion de tercero.", "La sesion no tiene la base de datos asociada.", 400),
+                [UbicacionDisabled] = Descriptor(UbicacionDisabled, "Business", "ubicacion", "Ubicacion no habilitada para el script de tercero.", "La plantilla no tiene habilitada la seleccion de ubicacion.", 400),
+                [UbicacionCampoNoConfigurado] = Descriptor(UbicacionCampoNoConfigurado, "Business", "configuration", "Ubicacion habilitada sin campos Pais/Departamento/Municipio visibles.", "La plantilla no tiene configurados los campos de ubicacion.", 400),
+                [UbicacionRepositoryError] = Descriptor(UbicacionRepositoryError, "Technical", "repository", "Error controlado consultando ubicacion de tercero.", "No fue posible consultar la ubicacion del tercero.", 500),
+                [UbicacionUnexpected] = Descriptor(UbicacionUnexpected, "Technical", "unexpected", "Error inesperado consultando ubicacion de tercero.", "No fue posible consultar la ubicacion del tercero.", 500)
             };
 
         public static TercerosPlantillaValidacionErrorDescriptor Resolve(string? code)
