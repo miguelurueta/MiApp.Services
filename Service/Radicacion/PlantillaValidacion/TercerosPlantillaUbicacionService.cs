@@ -186,7 +186,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 return CanonicoPais;
             }
 
-            if (normalized.Contains("departamento") || normalized.Contains("depto"))
+            if (normalized.Contains("departamento") || normalized.Contains("departemento") || normalized.Contains("depto"))
             {
                 return CanonicoDepartamento;
             }
