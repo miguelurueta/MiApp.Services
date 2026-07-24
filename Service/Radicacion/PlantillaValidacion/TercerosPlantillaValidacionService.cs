@@ -58,16 +58,19 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
         private const string ModoEditar = "editar";
         private readonly ITercerosPlantillaValidacionRepository _repository;
         private readonly ICamposPlantillaValidacionR _camposPlantillaValidacionR;
+        private readonly ITercerosPlantillaUbicacionService? _ubicacionService;
         private readonly ILogger<TercerosPlantillaValidacionService> _logger;
 
         public TercerosPlantillaValidacionService(
             ITercerosPlantillaValidacionRepository repository,
             ICamposPlantillaValidacionR camposPlantillaValidacionR,
-            ILogger<TercerosPlantillaValidacionService> logger)
+            ILogger<TercerosPlantillaValidacionService> logger,
+            ITercerosPlantillaUbicacionService? ubicacionService = null)
         {
             _repository = repository;
             _camposPlantillaValidacionR = camposPlantillaValidacionR;
             _logger = logger;
+            _ubicacionService = ubicacionService;
         }
 
         public Task<AppResponses<TerceroFormularioResponseDto>> ObtenerFormularioAsync(
@@ -168,6 +171,24 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                         .ToList(),
                     Permisos = permisos ?? new TerceroPermisosDto()
                 };
+
+                if (_ubicacionService != null)
+                {
+                    var ubicacionResult = await _ubicacionService.ObtenerMetadataFormularioAsync(
+                        request.IdScript,
+                        camposMetadata,
+                        valores,
+                        defaultDbAlias.Trim(),
+                        effectiveRequestId,
+                        usuarioId);
+
+                    if (!ubicacionResult.success)
+                    {
+                        return Error(ubicacionResult.meta?.Status ?? TercerosPlantillaValidacionErrorCatalog.UbicacionRepositoryError, effectiveRequestId, "ubicacion", ubicacionResult.message);
+                    }
+
+                    response.Ubicacion = ubicacionResult.data;
+                }
 
                 _logger.LogInformation(
                     "terceros_formulario_success requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} modo={Modo} durationMs={DurationMs}",
