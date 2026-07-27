@@ -124,7 +124,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     return Error(TercerosPlantillaValidacionErrorCatalog.NotFound, effectiveRequestId, "campos", "La plantilla de validacion no tiene campos configurados.");
                 }
 
-                var campoPrimaryKey = ResolvePrimaryKey(camposMetadata);
+                var campoPrimaryKey = await ResolvePrimaryKeyAsync(
+                    scriptResult.Data.IdPlantillaValidacion,
+                    defaultDbAlias.Trim(),
+                    camposMetadata);
                 if (string.IsNullOrWhiteSpace(campoPrimaryKey))
                 {
                     return Error(TercerosPlantillaValidacionErrorCatalog.NotFound, effectiveRequestId, "campoPrimaryKey", "No existe campo primary key configurado.");
@@ -166,6 +169,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     NombrePlantillaValidacion = scriptResult.Data.NombrePlantillaValidacion,
                     CampoPrimaryKey = campoPrimaryKey,
                     Campos = camposMetadata
+                        .Where(x => x.Visible_Campo == 1)
                         .OrderBy(x => x.Orden_Campos)
                         .Select(x => MapCampo(x, campoPrimaryKey, valores))
                         .ToList(),
@@ -398,6 +402,28 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             return campos.FirstOrDefault(x => x.IDENTI_CAMPO == 1)?.Nombre_Campo?.Trim() ?? string.Empty;
         }
 
+        private async Task<string> ResolvePrimaryKeyAsync(
+            int idPlantillaValidacion,
+            string defaultDbAlias,
+            IEnumerable<CAMPOS_PLANTILLA_VALIDACION_PQR> campos)
+        {
+            var campoDesdeMetadata = ResolvePrimaryKey(campos);
+            if (!string.IsNullOrWhiteSpace(campoDesdeMetadata))
+            {
+                return campoDesdeMetadata;
+            }
+
+            var primaryKeyResult = await _camposPlantillaValidacionR
+                .RetornaCampoPrimarykeyPlantillaValidacion(idPlantillaValidacion, defaultDbAlias);
+
+            if (!primaryKeyResult.Success || string.IsNullOrWhiteSpace(primaryKeyResult.Data))
+            {
+                return string.Empty;
+            }
+
+            return primaryKeyResult.Data.Trim();
+        }
+
         private static TerceroCampoFormularioDto MapCampo(
             CAMPOS_PLANTILLA_VALIDACION_PQR campo,
             string campoPrimaryKey,
@@ -549,7 +575,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     return ErrorCrear(TercerosPlantillaValidacionErrorCatalog.CrearValidation, effectiveRequestId, "campos", "La plantilla de validacion no tiene campos configurados.");
                 }
 
-                var campoPrimaryKey = ResolvePrimaryKey(metadata);
+                var campoPrimaryKey = await ResolvePrimaryKeyAsync(
+                    scriptResult.Data.IdPlantillaValidacion,
+                    alias,
+                    metadata);
                 if (string.IsNullOrWhiteSpace(campoPrimaryKey))
                 {
                     return ErrorCrear(TercerosPlantillaValidacionErrorCatalog.CrearValidation, effectiveRequestId, "campoPrimaryKey", "No existe campo primary key configurado.");
@@ -699,7 +728,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, effectiveRequestId, "campos", "La plantilla de validacion no tiene campos configurados.");
                 }
 
-                var campoPrimaryKey = ResolvePrimaryKey(metadata);
+                var campoPrimaryKey = await ResolvePrimaryKeyAsync(
+                    scriptResult.Data.IdPlantillaValidacion,
+                    alias,
+                    metadata);
                 if (string.IsNullOrWhiteSpace(campoPrimaryKey))
                 {
                     return ErrorEditar(TercerosPlantillaValidacionErrorCatalog.EditarValidation, effectiveRequestId, "campoPrimaryKey", "No existe campo primary key configurado.");
@@ -871,7 +903,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, effectiveRequestId, "campos", "La plantilla de validacion no tiene campos configurados.");
                 }
 
-                var campoPrimaryKey = ResolvePrimaryKey(metadata);
+                var campoPrimaryKey = await ResolvePrimaryKeyAsync(
+                    scriptResult.Data.IdPlantillaValidacion,
+                    alias,
+                    metadata);
                 if (string.IsNullOrWhiteSpace(campoPrimaryKey))
                 {
                     return ErrorEliminar(TercerosPlantillaValidacionErrorCatalog.EliminarValidation, effectiveRequestId, "campoPrimaryKey", "No existe campo primary key configurado.");
