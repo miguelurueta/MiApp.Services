@@ -437,9 +437,11 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 NombreCampo = nombreCampo,
                 AliasCampo = string.IsNullOrWhiteSpace(campo.Aleas_Campo_pqr) ? nombreCampo : campo.Aleas_Campo_pqr.Trim(),
                 TipoCampo = campo.Tipo_Campo ?? string.Empty,
+                MaxLength = ResolveMaxLength(campo.Tipo_Campo),
                 Orden = campo.Orden_Campos,
                 Visible = campo.Visible_Campo == 1,
                 Obligatorio = campo.Obligatorio_Campo == 1,
+                ValidaCapitalText = campo.valida_capital_text == 1,
                 EsPrimaryKey = string.Equals(nombreCampo, campoPrimaryKey, StringComparison.OrdinalIgnoreCase),
                 EsCampoNombre = campo.Campo_nombre_pqr == 1,
                 EsCampoIdentificacion = campo.Campo_Iidenti_pqr == 1,
@@ -1247,7 +1249,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 var tipoCampo = campo.Tipo_Campo?.Trim() ?? string.Empty;
                 var normalizedType = tipoCampo.ToUpperInvariant();
 
-                var varcharLength = ParseVarcharLength(normalizedType);
+                var varcharLength = ResolveMaxLength(normalizedType);
                 if (varcharLength.HasValue && valueText.Length > varcharLength.Value)
                 {
                     return new FieldValidationResult(
@@ -1300,9 +1302,14 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             return null;
         }
 
-        private static int? ParseVarcharLength(string tipoCampo)
+        private static int? ResolveMaxLength(string? tipoCampo)
         {
-            var match = Regex.Match(tipoCampo, @"^(VAR)?CHAR\((\d+)\)$", RegexOptions.IgnoreCase);
+            if (string.IsNullOrWhiteSpace(tipoCampo))
+            {
+                return null;
+            }
+
+            var match = Regex.Match(tipoCampo.Trim(), @"^(N?VAR)?CHAR\((\d+)\)$", RegexOptions.IgnoreCase);
             return match.Success && int.TryParse(match.Groups[2].Value, out var length)
                 ? length
                 : null;
