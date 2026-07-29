@@ -1,6 +1,7 @@
 using MiApp.DTOs.DTOs.Radicacion.ConsultaPrevia;
 using MiApp.DTOs.DTOs.UI.MuiTable;
 using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Query;
 
@@ -10,13 +11,16 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
     {
         private readonly IConsultaPreviaRadicadoEstructuraService _estructuraService;
         private readonly IConsultaPreviaRadicadoQueryService? _queryService;
+        private readonly IConsultaPreviaRadicadoDetalleService? _detalleService;
 
         public ConsultaPreviaRadicadoService(
             IConsultaPreviaRadicadoEstructuraService estructuraService,
-            IConsultaPreviaRadicadoQueryService? queryService = null)
+            IConsultaPreviaRadicadoQueryService? queryService = null,
+            IConsultaPreviaRadicadoDetalleService? detalleService = null)
         {
             _estructuraService = estructuraService;
             _queryService = queryService;
+            _detalleService = detalleService;
         }
 
         public Task<AppResponses<ConsultaPreviaRadicadoEstructuraDto>> GetEstructuraAsync(
@@ -56,6 +60,36 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
 
             return _queryService.QueryAsync(
                 request,
+                defaultDbAlias,
+                usuarioId,
+                requestId,
+                cancellationToken);
+        }
+
+        public Task<AppResponses<ConsultaPreviaRadicadoDetalleDto>> GetDetalleAsync(
+            string radicado,
+            long idPlantilla,
+            string tipo,
+            string defaultDbAlias,
+            long usuarioId,
+            string requestId,
+            CancellationToken cancellationToken)
+        {
+            if (_detalleService == null)
+            {
+                return Task.FromResult(new AppResponses<ConsultaPreviaRadicadoDetalleDto>
+                {
+                    success = false,
+                    message = "Servicio de detalle de consulta previa no configurado.",
+                    data = null!,
+                    errors = []
+                });
+            }
+
+            return _detalleService.GetDetalleAsync(
+                radicado,
+                idPlantilla,
+                tipo,
                 defaultDbAlias,
                 usuarioId,
                 requestId,
