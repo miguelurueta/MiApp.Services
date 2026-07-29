@@ -59,18 +59,21 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
         private readonly ITercerosPlantillaValidacionRepository _repository;
         private readonly ICamposPlantillaValidacionR _camposPlantillaValidacionR;
         private readonly ITercerosPlantillaUbicacionService? _ubicacionService;
+        private readonly ITercerosDuplicidadValidacionService? _duplicidadValidacionService;
         private readonly ILogger<TercerosPlantillaValidacionService> _logger;
 
         public TercerosPlantillaValidacionService(
             ITercerosPlantillaValidacionRepository repository,
             ICamposPlantillaValidacionR camposPlantillaValidacionR,
             ILogger<TercerosPlantillaValidacionService> logger,
-            ITercerosPlantillaUbicacionService? ubicacionService = null)
+            ITercerosPlantillaUbicacionService? ubicacionService = null,
+            ITercerosDuplicidadValidacionService? duplicidadValidacionService = null)
         {
             _repository = repository;
             _camposPlantillaValidacionR = camposPlantillaValidacionR;
             _logger = logger;
             _ubicacionService = ubicacionService;
+            _duplicidadValidacionService = duplicidadValidacionService;
         }
 
         public Task<AppResponses<TerceroFormularioResponseDto>> ObtenerFormularioAsync(
@@ -601,6 +604,20 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 }
 
                 var camposNormalizados = fieldValidation.NormalizedFields;
+                var duplicidad = await EvaluarDuplicidadAsync(
+                    request.IdScript,
+                    scriptResult.Data.IdPlantillaValidacion,
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campoPrimaryKey,
+                    camposNormalizados,
+                    metadata,
+                    alias,
+                    excluirIdRegistro: null,
+                    effectiveRequestId);
+                if (duplicidad != null)
+                {
+                    return duplicidad;
+                }
 
                 var createResult = await _repository.CrearRegistroAsync(
                     scriptResult.Data.NombrePlantillaValidacion,
@@ -774,6 +791,28 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                         effectiveRequestId,
                         fieldValidation.Error.Field,
                         fieldValidation.Error.Message);
+                }
+
+                var valoresActualesDictionary = ToDictionary(currentRows[0]);
+                var camposParaDuplicidad = MergeCamposParaDuplicidad(
+                    valoresActualesDictionary,
+                    fieldValidation.NormalizedFields,
+                    metadata,
+                    campoPrimaryKey);
+
+                var duplicidad = await EvaluarDuplicidadAsync(
+                    request.IdScript,
+                    scriptResult.Data.IdPlantillaValidacion,
+                    scriptResult.Data.NombrePlantillaValidacion,
+                    campoPrimaryKey,
+                    camposParaDuplicidad,
+                    metadata,
+                    alias,
+                    idRegistro,
+                    effectiveRequestId);
+                if (duplicidad != null)
+                {
+                    return duplicidad;
                 }
 
                 var updateResult = await _repository.ActualizarRegistroAsync(
@@ -1370,6 +1409,93 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 .ToList();
 
             return string.Join(" | ", parts);
+        }
+
+        private async Task<AppResponses<TerceroOperacionResponseDto>?> EvaluarDuplicidadAsync(
+            int idScript,
+            long idPlantillaValidacion,
+            string nombrePlantillaValidacion,
+            string campoPrimaryKey,
+            IReadOnlyDictionary<string, object?> campos,
+            IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
+            string defaultDbAlias,
+            int? excluirIdRegistro,
+            string requestId)
+        {
+            if (_duplicidadValidacionService == null)
+            {
+                return null;
+            }
+
+            var result = await _duplicidadValidacionService.EvaluarAsync(
+                idPlantillaValidacion,
+                nombrePlantillaValidacion,
+                campoPrimaryKey,
+                campos,
+                metadata,
+                defaultDbAlias,
+                excluirIdRegistro,
+                requestId);
+
+            if (result.Success)
+            {
+                return null;
+            }
+
+            var response = TercerosPlantillaValidacionErrorResponseFactory.Build<TerceroOperacionResponseDto>(
+                result.ErrorCode ?? TercerosPlantillaValidacionErrorCatalog.DuplicidadEvaluacionError,
+                requestId,
+                result.Duplicidad?.Campos.FirstOrDefault()?.NombreCampo ?? "duplicidad",
+                result.ErrorMessage,
+                result.Duplicidad == null
+                    ? null
+                    : new Dictionary<string, object?>
+                    {
+                        ["codigoRegla"] = result.Duplicidad.CodigoRegla,
+                        ["accion"] = result.Duplicidad.Accion,
+                        ["candidatos"] = result.Duplicidad.Candidatos.Count
+                    });
+
+            if (result.Duplicidad != null)
+            {
+                response.data = new TerceroOperacionResponseDto
+                {
+                    IdScript = idScript,
+                    IdRegistro = excluirIdRegistro ?? 0,
+                    Duplicidad = result.Duplicidad
+                };
+            }
+
+            return response;
+        }
+
+        private static IReadOnlyDictionary<string, object?> MergeCamposParaDuplicidad(
+            IDictionary<string, object?> valoresActuales,
+            IReadOnlyDictionary<string, object?> camposActualizados,
+            IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
+            string campoPrimaryKey)
+        {
+            var merged = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var campo in metadata.Where(x => !string.IsNullOrWhiteSpace(x.Nombre_Campo)))
+            {
+                var nombreCampo = campo.Nombre_Campo.Trim();
+                if (string.Equals(nombreCampo, campoPrimaryKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                merged[nombreCampo] = valoresActuales.TryGetValue(nombreCampo, out var actual)
+                    ? NormalizeValue(actual)
+                    : null;
+            }
+
+            foreach (var campo in camposActualizados)
+            {
+                merged[campo.Key] = NormalizeValue(campo.Value);
+            }
+
+            return merged;
         }
 
         private static AppResponses<TerceroOperacionResponseDto> ErrorCrear(

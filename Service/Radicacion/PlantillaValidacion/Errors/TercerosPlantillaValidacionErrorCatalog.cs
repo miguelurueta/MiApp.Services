@@ -18,6 +18,12 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string CrearDuplicatedField = "TERCEROS_CREAR_DUPLICATED_FIELD";
         public const string CrearRepositoryError = "TERCEROS_CREAR_REPOSITORY_ERROR";
         public const string CrearUnexpected = "TERCEROS_CREAR_UNEXPECTED";
+        public const string DuplicidadReglasConfigInvalida = "TERCEROS_DUPLICIDAD_REGLAS_CONFIG_INVALIDA";
+        public const string DuplicidadDetectada = "TERCEROS_DUPLICIDAD_DETECTADA";
+        public const string DuplicidadCandidatoRequiereRevision = "TERCEROS_DUPLICIDAD_CANDIDATO_REQUIERE_REVISION";
+        public const string DuplicidadTablaInvalida = "TERCEROS_DUPLICIDAD_TABLA_INVALIDA";
+        public const string DuplicidadCampoInvalido = "TERCEROS_DUPLICIDAD_CAMPO_INVALIDO";
+        public const string DuplicidadEvaluacionError = "TERCEROS_DUPLICIDAD_EVALUACION_ERROR";
         public const string EditarValidation = "TERCEROS_EDITAR_VALIDATION";
         public const string EditarClaimRequired = "TERCEROS_EDITAR_CLAIM_REQUIRED";
         public const string EditarForbidden = "TERCEROS_EDITAR_FORBIDDEN";
@@ -76,6 +82,12 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [CrearDuplicatedField] = Descriptor(CrearDuplicatedField, "Business", "fields", "Campo unico duplicado para crear tercero.", "Ya existe un tercero con uno de los datos enviados.", 400),
                 [CrearRepositoryError] = Descriptor(CrearRepositoryError, "Technical", "repository", "Error controlado creando tercero.", "No fue posible crear el tercero.", 500),
                 [CrearUnexpected] = Descriptor(CrearUnexpected, "Technical", "unexpected", "Error inesperado creando tercero.", "No fue posible crear el tercero.", 500),
+                [DuplicidadReglasConfigInvalida] = Descriptor(DuplicidadReglasConfigInvalida, "Configuration", "duplicidad", "Configuracion invalida en reglas de duplicidad de tercero.", "La configuracion de duplicidad del formulario requiere revision.", 500),
+                [DuplicidadDetectada] = Descriptor(DuplicidadDetectada, "Business", "duplicidad", "Duplicidad detectada por reglas configurables de tercero.", "Ya existe un tercero con datos equivalentes.", 409),
+                [DuplicidadCandidatoRequiereRevision] = Descriptor(DuplicidadCandidatoRequiereRevision, "Business", "duplicidad", "Candidato de duplicidad requiere revision.", "Existe un tercero similar que debe revisarse antes de continuar.", 409),
+                [DuplicidadTablaInvalida] = Descriptor(DuplicidadTablaInvalida, "Configuration", "duplicidad", "Tabla dinamica invalida para evaluar duplicidad.", "La configuracion tecnica del formulario requiere revision.", 500),
+                [DuplicidadCampoInvalido] = Descriptor(DuplicidadCampoInvalido, "Configuration", "duplicidad", "Campo dinamico invalido para evaluar duplicidad.", "La configuracion tecnica de campos requiere revision.", 500),
+                [DuplicidadEvaluacionError] = Descriptor(DuplicidadEvaluacionError, "Technical", "duplicidad", "Error evaluando reglas de duplicidad de tercero.", "No fue posible validar duplicidad del tercero.", 500),
                 [EditarValidation] = Descriptor(EditarValidation, "Validation", "validation", "Solicitud invalida para editar tercero.", "Revisa los datos enviados para editar el tercero.", 400),
                 [EditarClaimRequired] = Descriptor(EditarClaimRequired, "Validation", "claims", "Claim defaulalias requerido para editar tercero.", "La sesion no tiene la base de datos asociada.", 400),
                 [EditarForbidden] = Descriptor(EditarForbidden, "Business", "permissions", "Permiso insuficiente para editar tercero.", "No tienes permisos para editar terceros.", 400),
