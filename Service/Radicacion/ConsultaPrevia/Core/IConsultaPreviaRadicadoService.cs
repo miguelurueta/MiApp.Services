@@ -20,5 +20,14 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
             long usuarioId,
             string requestId,
             CancellationToken cancellationToken);
+
+        Task<AppResponses<ConsultaPreviaRadicadoDetalleDto>> GetDetalleAsync(
+            string radicado,
+            long idPlantilla,
+            string tipo,
+            string defaultDbAlias,
+            long usuarioId,
+            string requestId,
+            CancellationToken cancellationToken);
     }
 }
