@@ -29,6 +29,17 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
         public const string DetalleNotFound = "CONSULTA_PREVIA_DETALLE_NOT_FOUND";
         public const string DetalleRepositoryError = "CONSULTA_PREVIA_DETALLE_REPOSITORY_ERROR";
         public const string DetalleUnexpected = "CONSULTA_PREVIA_DETALLE_UNEXPECTED";
+        public const string CopiarRequestInvalido = "CONSULTA_PREVIA_COPIAR_REQUEST_INVALIDO";
+        public const string CopiarRadicadoOrigenInvalido = "CONSULTA_PREVIA_COPIAR_RADICADO_ORIGEN_INVALIDO";
+        public const string CopiarRadicadoOrigenNotFound = "CONSULTA_PREVIA_COPIAR_RADICADO_ORIGEN_NOT_FOUND";
+        public const string CopiarPlantillaOrigenInvalida = "CONSULTA_PREVIA_COPIAR_PLANTILLA_ORIGEN_INVALIDA";
+        public const string CopiarPlantillaDestinoInvalida = "CONSULTA_PREVIA_COPIAR_PLANTILLA_DESTINO_INVALIDA";
+        public const string CopiarTipoDestinoInvalido = "CONSULTA_PREVIA_COPIAR_TIPO_DESTINO_INVALIDO";
+        public const string CopiarModoInvalido = "CONSULTA_PREVIA_COPIAR_MODO_INVALIDO";
+        public const string CopiarSinCamposCompatibles = "CONSULTA_PREVIA_COPIAR_SIN_CAMPOS_COMPATIBLES";
+        public const string CopiarClaimRequired = "CONSULTA_PREVIA_COPIAR_CLAIM_REQUIRED";
+        public const string CopiarRepositoryError = "CONSULTA_PREVIA_COPIAR_REPOSITORY_ERROR";
+        public const string CopiarUnexpected = "CONSULTA_PREVIA_COPIAR_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, ConsultaPreviaRadicadoErrorDescriptor> Descriptors =
             new Dictionary<string, ConsultaPreviaRadicadoErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -59,7 +70,18 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
                 [DetalleClaimRequired] = Descriptor(DetalleClaimRequired, "Validation", "claims", "Claim requerido ausente para detalle.", "La sesion no contiene la informacion requerida.", 400),
                 [DetalleNotFound] = Descriptor(DetalleNotFound, "Business", "data", "Radicado no encontrado para plantilla/tipo.", "El radicado no existe para la plantilla y tipo seleccionados.", 404),
                 [DetalleRepositoryError] = Descriptor(DetalleRepositoryError, "Technical", "repository", "Error consultando detalle de radicado.", "No fue posible consultar el detalle del radicado.", 500),
-                [DetalleUnexpected] = Descriptor(DetalleUnexpected, "Technical", "unexpected", "Error inesperado consultando detalle de radicado.", "No fue posible consultar el detalle del radicado.", 500)
+                [DetalleUnexpected] = Descriptor(DetalleUnexpected, "Technical", "unexpected", "Error inesperado consultando detalle de radicado.", "No fue posible consultar el detalle del radicado.", 500),
+                [CopiarRequestInvalido] = Descriptor(CopiarRequestInvalido, "Validation", "validation", "Request de copia invalido.", "Completa los datos requeridos para copiar el radicado.", 400),
+                [CopiarRadicadoOrigenInvalido] = Descriptor(CopiarRadicadoOrigenInvalido, "Validation", "validation", "Radicado origen invalido.", "Selecciona un radicado origen valido.", 400),
+                [CopiarRadicadoOrigenNotFound] = Descriptor(CopiarRadicadoOrigenNotFound, "Business", "data", "Radicado origen no encontrado.", "El radicado origen no existe para la plantilla indicada.", 404),
+                [CopiarPlantillaOrigenInvalida] = Descriptor(CopiarPlantillaOrigenInvalida, "Validation", "validation", "Plantilla origen invalida.", "Selecciona una plantilla origen valida.", 400),
+                [CopiarPlantillaDestinoInvalida] = Descriptor(CopiarPlantillaDestinoInvalida, "Validation", "validation", "Plantilla destino invalida.", "Selecciona una plantilla destino valida.", 400),
+                [CopiarTipoDestinoInvalido] = Descriptor(CopiarTipoDestinoInvalido, "Validation", "validation", "Tipo destino invalido.", "Selecciona tipo destino entrante o saliente.", 400),
+                [CopiarModoInvalido] = Descriptor(CopiarModoInvalido, "Validation", "validation", "Modo de copia invalido.", "Selecciona modo remplaza o agrega.", 400),
+                [CopiarSinCamposCompatibles] = Descriptor(CopiarSinCamposCompatibles, "Business", "mapping", "No hay campos compatibles para copiar.", "No se encontraron campos compatibles entre el radicado origen y la plantilla destino.", 409),
+                [CopiarClaimRequired] = Descriptor(CopiarClaimRequired, "Validation", "claims", "Claim requerido ausente para copiar datos.", "La sesion no contiene la informacion requerida.", 400),
+                [CopiarRepositoryError] = Descriptor(CopiarRepositoryError, "Technical", "repository", "Error preparando copia de datos.", "No fue posible preparar los datos para copiar.", 500),
+                [CopiarUnexpected] = Descriptor(CopiarUnexpected, "Technical", "unexpected", "Error inesperado preparando copia de datos.", "No fue posible preparar los datos para copiar.", 500)
             };
 
         public static IReadOnlyCollection<ConsultaPreviaRadicadoErrorDescriptor> All => Descriptors.Values.ToArray();

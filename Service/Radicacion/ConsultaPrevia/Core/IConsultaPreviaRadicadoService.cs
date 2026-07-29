@@ -29,5 +29,12 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
             long usuarioId,
             string requestId,
             CancellationToken cancellationToken);
+
+        Task<AppResponses<ConsultaPreviaRadicadoCopiarDatosResponseDto>> CopiarDatosAsync(
+            ConsultaPreviaRadicadoCopiarDatosRequestDto request,
+            string defaultDbAlias,
+            long usuarioId,
+            string requestId,
+            CancellationToken cancellationToken);
     }
 }
