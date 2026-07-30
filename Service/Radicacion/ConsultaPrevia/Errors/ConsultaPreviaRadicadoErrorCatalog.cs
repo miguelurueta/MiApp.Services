@@ -40,6 +40,18 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
         public const string CopiarClaimRequired = "CONSULTA_PREVIA_COPIAR_CLAIM_REQUIRED";
         public const string CopiarRepositoryError = "CONSULTA_PREVIA_COPIAR_REPOSITORY_ERROR";
         public const string CopiarUnexpected = "CONSULTA_PREVIA_COPIAR_UNEXPECTED";
+        public const string RelacionRequestInvalido = "CONSULTA_PREVIA_RELACION_REQUEST_INVALIDO";
+        public const string RelacionRadicadoOrigenInvalido = "CONSULTA_PREVIA_RELACION_RADICADO_ORIGEN_INVALIDO";
+        public const string RelacionRadicadoOrigenNotFound = "CONSULTA_PREVIA_RELACION_RADICADO_ORIGEN_NOT_FOUND";
+        public const string RelacionDestinoInvalido = "CONSULTA_PREVIA_RELACION_DESTINO_INVALIDO";
+        public const string RelacionExpedienteNoExiste = "CONSULTA_PREVIA_RELACION_EXPEDIENTE_NO_EXISTE";
+        public const string RelacionModoInvalido = "CONSULTA_PREVIA_RELACION_MODO_INVALIDO";
+        public const string RelacionTipoInvalido = "CONSULTA_PREVIA_RELACION_TIPO_INVALIDO";
+        public const string RelacionDuplicada = "CONSULTA_PREVIA_RELACION_DUPLICADA";
+        public const string RelacionForbidden = "CONSULTA_PREVIA_RELACION_FORBIDDEN";
+        public const string RelacionClaimRequired = "CONSULTA_PREVIA_RELACION_CLAIM_REQUIRED";
+        public const string RelacionRepositoryError = "CONSULTA_PREVIA_RELACION_REPOSITORY_ERROR";
+        public const string RelacionUnexpected = "CONSULTA_PREVIA_RELACION_UNEXPECTED";
 
         private static readonly IReadOnlyDictionary<string, ConsultaPreviaRadicadoErrorDescriptor> Descriptors =
             new Dictionary<string, ConsultaPreviaRadicadoErrorDescriptor>(StringComparer.OrdinalIgnoreCase)
@@ -81,7 +93,19 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
                 [CopiarSinCamposCompatibles] = Descriptor(CopiarSinCamposCompatibles, "Business", "mapping", "No hay campos compatibles para copiar.", "No se encontraron campos compatibles entre el radicado origen y la plantilla destino.", 409),
                 [CopiarClaimRequired] = Descriptor(CopiarClaimRequired, "Validation", "claims", "Claim requerido ausente para copiar datos.", "La sesion no contiene la informacion requerida.", 400),
                 [CopiarRepositoryError] = Descriptor(CopiarRepositoryError, "Technical", "repository", "Error preparando copia de datos.", "No fue posible preparar los datos para copiar.", 500),
-                [CopiarUnexpected] = Descriptor(CopiarUnexpected, "Technical", "unexpected", "Error inesperado preparando copia de datos.", "No fue posible preparar los datos para copiar.", 500)
+                [CopiarUnexpected] = Descriptor(CopiarUnexpected, "Technical", "unexpected", "Error inesperado preparando copia de datos.", "No fue posible preparar los datos para copiar.", 500),
+                [RelacionRequestInvalido] = Descriptor(RelacionRequestInvalido, "Validation", "validation", "Request de relacion invalido.", "Completa los datos requeridos para relacionar el radicado.", 400),
+                [RelacionRadicadoOrigenInvalido] = Descriptor(RelacionRadicadoOrigenInvalido, "Validation", "validation", "Radicado origen invalido.", "Selecciona un radicado origen valido.", 400),
+                [RelacionRadicadoOrigenNotFound] = Descriptor(RelacionRadicadoOrigenNotFound, "Business", "data", "Radicado origen no encontrado.", "El radicado origen no existe.", 404),
+                [RelacionDestinoInvalido] = Descriptor(RelacionDestinoInvalido, "Validation", "validation", "Destino de relacion invalido.", "Selecciona un radicado destino valido.", 400),
+                [RelacionExpedienteNoExiste] = Descriptor(RelacionExpedienteNoExiste, "Business", "expediente", "El radicado origen no tiene expediente vigente.", "El radicado origen no tiene expediente para anexar.", 409),
+                [RelacionModoInvalido] = Descriptor(RelacionModoInvalido, "Validation", "validation", "Modo de relacion invalido.", "Selecciona modo remplaza o agrega.", 400),
+                [RelacionTipoInvalido] = Descriptor(RelacionTipoInvalido, "Validation", "validation", "Tipo de relacion invalido.", "Selecciona un tipo de relacion valido.", 400),
+                [RelacionDuplicada] = Descriptor(RelacionDuplicada, "Business", "duplicates", "La relacion solicitada ya existe.", "El radicado ya se encuentra relacionado.", 409),
+                [RelacionForbidden] = Descriptor(RelacionForbidden, "Security", "permissions", "Permiso insuficiente para relacionar radicados.", "No tienes permiso para ejecutar esta accion.", 403),
+                [RelacionClaimRequired] = Descriptor(RelacionClaimRequired, "Validation", "claims", "Claim requerido ausente para relacionar radicados.", "La sesion no contiene la informacion requerida.", 400),
+                [RelacionRepositoryError] = Descriptor(RelacionRepositoryError, "Technical", "repository", "Error persistiendo relacion de consulta previa.", "No fue posible guardar o validar la relacion.", 500),
+                [RelacionUnexpected] = Descriptor(RelacionUnexpected, "Technical", "unexpected", "Error inesperado relacionando radicados.", "No fue posible relacionar el radicado.", 500)
             };
 
         public static IReadOnlyCollection<ConsultaPreviaRadicadoErrorDescriptor> All => Descriptors.Values.ToArray();

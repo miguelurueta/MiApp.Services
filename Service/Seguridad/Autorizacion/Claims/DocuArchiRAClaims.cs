@@ -60,6 +60,7 @@
         public const string RadicadoCrear = "ra.radicado.crear";
         public const string RadicadoEditar = "ra.radicado.editar";
         public const string RadicadoEliminar = "ra.radicado.eliminar";
+        public const string ConsultaPreviaAnexarExpediente = "ra.consulta-previa.anexar-expediente";
+        public const string ConsultaPreviaRelacionarRadicado = "ra.consulta-previa.relacionar-radicado";
     }
 }
-
