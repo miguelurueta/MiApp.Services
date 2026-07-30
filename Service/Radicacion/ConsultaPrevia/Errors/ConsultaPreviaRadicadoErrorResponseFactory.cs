@@ -8,6 +8,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
     {
         private static readonly Regex WindowsPathRegex = new(@"[A-Za-z]:\\[^\s""']+", RegexOptions.Compiled);
         private static readonly Regex SqlRegex = new(@"\b(SELECT|INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE)\b[\s\S]*", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex SqlNearRegex = new(@"\bnear\s+'[^']*'", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex MysqlSyntaxRegex = new(@"You have an error in your SQL syntax;[^|]*", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex SecretRegex = new(@"\b(password|pwd|token|authorization|bearer|cookie|connection\s*string)\b\s*[:=]\s*[^\s,;]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex StackTraceRegex = new(@"\s+at\s+[\w\.<>\+]+\([^\)]*\)", RegexOptions.Compiled);
 
@@ -78,6 +80,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
             var value = raw.Trim();
             value = WindowsPathRegex.Replace(value, "[path]");
             value = SqlRegex.Replace(value, "[sql]");
+            value = MysqlSyntaxRegex.Replace(value, "[sql]");
+            value = SqlNearRegex.Replace(value, "near [sql]");
             value = SecretRegex.Replace(value, "$1=[secret]");
             value = StackTraceRegex.Replace(value, " [stacktrace]");
 

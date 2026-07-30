@@ -11,5 +11,21 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             long usuarioId,
             string requestId,
             CancellationToken cancellationToken);
+
+        Task<AppResponses<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>> AnexarExpedienteAsync(
+            ConsultaPreviaRadicadoAnexarExpedienteRequestDto request,
+            string defaultDbAlias,
+            long usuarioId,
+            IReadOnlyCollection<string> permisos,
+            string requestId,
+            CancellationToken cancellationToken);
+
+        Task<AppResponses<ConsultaPreviaRadicadoRelacionResponseDto>> RelacionarAsync(
+            ConsultaPreviaRadicadoRelacionRequestDto request,
+            string defaultDbAlias,
+            long usuarioId,
+            IReadOnlyCollection<string> permisos,
+            string requestId,
+            CancellationToken cancellationToken);
     }
 }

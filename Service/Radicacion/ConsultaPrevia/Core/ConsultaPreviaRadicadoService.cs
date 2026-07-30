@@ -125,5 +125,61 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
                 requestId,
                 cancellationToken);
         }
+
+        public Task<AppResponses<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>> AnexarExpedienteAsync(
+            ConsultaPreviaRadicadoAnexarExpedienteRequestDto request,
+            string defaultDbAlias,
+            long usuarioId,
+            IReadOnlyCollection<string> permisos,
+            string requestId,
+            CancellationToken cancellationToken)
+        {
+            if (_actionService == null)
+            {
+                return Task.FromResult(new AppResponses<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>
+                {
+                    success = false,
+                    message = "Servicio de acciones de consulta previa no configurado.",
+                    data = null!,
+                    errors = []
+                });
+            }
+
+            return _actionService.AnexarExpedienteAsync(
+                request,
+                defaultDbAlias,
+                usuarioId,
+                permisos,
+                requestId,
+                cancellationToken);
+        }
+
+        public Task<AppResponses<ConsultaPreviaRadicadoRelacionResponseDto>> RelacionarAsync(
+            ConsultaPreviaRadicadoRelacionRequestDto request,
+            string defaultDbAlias,
+            long usuarioId,
+            IReadOnlyCollection<string> permisos,
+            string requestId,
+            CancellationToken cancellationToken)
+        {
+            if (_actionService == null)
+            {
+                return Task.FromResult(new AppResponses<ConsultaPreviaRadicadoRelacionResponseDto>
+                {
+                    success = false,
+                    message = "Servicio de acciones de consulta previa no configurado.",
+                    data = null!,
+                    errors = []
+                });
+            }
+
+            return _actionService.RelacionarAsync(
+                request,
+                defaultDbAlias,
+                usuarioId,
+                permisos,
+                requestId,
+                cancellationToken);
+        }
     }
 }
