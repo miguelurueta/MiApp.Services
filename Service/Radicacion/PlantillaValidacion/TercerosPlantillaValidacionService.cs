@@ -613,10 +613,15 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     metadata,
                     alias,
                     excluirIdRegistro: null,
-                    effectiveRequestId);
-                if (duplicidad != null)
+                    effectiveRequestId,
+                    request.ConfirmarHomonimia,
+                    request.CodigoConfirmacionHomonimia,
+                    request.Homonimia,
+                    usuarioId,
+                    timer);
+                if (duplicidad.Response != null)
                 {
-                    return duplicidad;
+                    return duplicidad.Response;
                 }
 
                 var createResult = await _repository.CrearRegistroAsync(
@@ -685,7 +690,9 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     data = response,
                     meta = new AppMeta
                     {
-                        Status = "OK",
+                        Status = duplicidad.HomonimiaConfirmada
+                            ? TercerosPlantillaValidacionErrorCatalog.HomonimiaConfirmada
+                            : "OK",
                         RequestId = effectiveRequestId
                     },
                     errors = Array.Empty<object>()
@@ -809,10 +816,15 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     metadata,
                     alias,
                     idRegistro,
-                    effectiveRequestId);
-                if (duplicidad != null)
+                    effectiveRequestId,
+                    request.ConfirmarHomonimia,
+                    request.CodigoConfirmacionHomonimia,
+                    request.Homonimia,
+                    usuarioId,
+                    timer);
+                if (duplicidad.Response != null)
                 {
-                    return duplicidad;
+                    return duplicidad.Response;
                 }
 
                 var updateResult = await _repository.ActualizarRegistroAsync(
@@ -881,7 +893,9 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     data = response,
                     meta = new AppMeta
                     {
-                        Status = "OK",
+                        Status = duplicidad.HomonimiaConfirmada
+                            ? TercerosPlantillaValidacionErrorCatalog.HomonimiaConfirmada
+                            : "OK",
                         RequestId = effectiveRequestId
                     },
                     errors = Array.Empty<object>()
@@ -1411,7 +1425,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             return string.Join(" | ", parts);
         }
 
-        private async Task<AppResponses<TerceroOperacionResponseDto>?> EvaluarDuplicidadAsync(
+        private async Task<DuplicidadEvaluationOutcome> EvaluarDuplicidadAsync(
             int idScript,
             long idPlantillaValidacion,
             string nombrePlantillaValidacion,
@@ -1420,11 +1434,16 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
             string defaultDbAlias,
             int? excluirIdRegistro,
-            string requestId)
+            string requestId,
+            bool confirmarHomonimia,
+            string? codigoConfirmacionHomonimia,
+            TerceroHomonimiaConfirmacionDto? homonimia,
+            int? usuarioId,
+            Stopwatch timer)
         {
             if (_duplicidadValidacionService == null)
             {
-                return null;
+                return DuplicidadEvaluationOutcome.Ok();
             }
 
             var result = await _duplicidadValidacionService.EvaluarAsync(
@@ -1439,7 +1458,71 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
 
             if (result.Success)
             {
-                return null;
+                return DuplicidadEvaluationOutcome.Ok();
+            }
+
+            if (EsHomonimiaRevisable(result))
+            {
+                if (EsConfirmacionHomonimiaValida(
+                    result.Duplicidad,
+                    confirmarHomonimia,
+                    codigoConfirmacionHomonimia,
+                    homonimia))
+                {
+                    _logger.LogInformation(
+                        "terceros_homonimia_confirmed requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} idPlantillaValidacion={IdPlantillaValidacion} codigoRegla={CodigoRegla} candidatos={Candidatos} durationMs={DurationMs}",
+                        requestId,
+                        usuarioId,
+                        idScript,
+                        idPlantillaValidacion,
+                        result.Duplicidad?.CodigoRegla,
+                        result.Duplicidad?.Candidatos.Count ?? 0,
+                        timer.ElapsedMilliseconds);
+
+                    return DuplicidadEvaluationOutcome.Confirmed();
+                }
+
+                if (confirmarHomonimia || homonimia?.Confirmada == true)
+                {
+                    var invalid = TercerosPlantillaValidacionErrorResponseFactory.Build<TerceroOperacionResponseDto>(
+                        TercerosPlantillaValidacionErrorCatalog.HomonimiaConfirmacionInvalida,
+                        requestId,
+                        result.Duplicidad?.Campos.FirstOrDefault()?.NombreCampo ?? "homonimia",
+                        result.ErrorMessage,
+                        BuildDuplicidadMetadata(result.Duplicidad));
+
+                    if (result.Duplicidad != null)
+                    {
+                        invalid.data = new TerceroOperacionResponseDto
+                        {
+                            IdScript = idScript,
+                            IdRegistro = excluirIdRegistro ?? 0,
+                            Duplicidad = result.Duplicidad,
+                            Homonimia = result.Duplicidad
+                        };
+                    }
+
+                    _logger.LogWarning(
+                        "terceros_homonimia_confirmation_invalid requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} idPlantillaValidacion={IdPlantillaValidacion} codigoRegla={CodigoRegla} durationMs={DurationMs}",
+                        requestId,
+                        usuarioId,
+                        idScript,
+                        idPlantillaValidacion,
+                        result.Duplicidad?.CodigoRegla,
+                        timer.ElapsedMilliseconds);
+
+                    return DuplicidadEvaluationOutcome.Blocked(invalid);
+                }
+
+                _logger.LogInformation(
+                    "terceros_homonimia_detected requestId={RequestId} usuarioId={UsuarioId} idScript={IdScript} idPlantillaValidacion={IdPlantillaValidacion} codigoRegla={CodigoRegla} candidatos={Candidatos} durationMs={DurationMs}",
+                    requestId,
+                    usuarioId,
+                    idScript,
+                    idPlantillaValidacion,
+                    result.Duplicidad?.CodigoRegla,
+                    result.Duplicidad?.Candidatos.Count ?? 0,
+                    timer.ElapsedMilliseconds);
             }
 
             var response = TercerosPlantillaValidacionErrorResponseFactory.Build<TerceroOperacionResponseDto>(
@@ -1447,14 +1530,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 requestId,
                 result.Duplicidad?.Campos.FirstOrDefault()?.NombreCampo ?? "duplicidad",
                 result.ErrorMessage,
-                result.Duplicidad == null
-                    ? null
-                    : new Dictionary<string, object?>
-                    {
-                        ["codigoRegla"] = result.Duplicidad.CodigoRegla,
-                        ["accion"] = result.Duplicidad.Accion,
-                        ["candidatos"] = result.Duplicidad.Candidatos.Count
-                    });
+                BuildDuplicidadMetadata(result.Duplicidad));
 
             if (result.Duplicidad != null)
             {
@@ -1462,11 +1538,73 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 {
                     IdScript = idScript,
                     IdRegistro = excluirIdRegistro ?? 0,
-                    Duplicidad = result.Duplicidad
+                    Duplicidad = result.Duplicidad,
+                    Homonimia = EsHomonimiaRevisable(result) ? result.Duplicidad : null
                 };
             }
 
-            return response;
+            return DuplicidadEvaluationOutcome.Blocked(response);
+        }
+
+        private static bool EsHomonimiaRevisable(TercerosDuplicidadEvaluacionResult result)
+        {
+            return string.Equals(
+                result.ErrorCode,
+                TercerosPlantillaValidacionErrorCatalog.HomonimiaRequiereRevision,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool EsConfirmacionHomonimiaValida(
+            TerceroDuplicidadResultadoDto? duplicidad,
+            bool confirmarHomonimia,
+            string? codigoConfirmacionHomonimia,
+            TerceroHomonimiaConfirmacionDto? homonimia)
+        {
+            if (duplicidad == null)
+            {
+                return false;
+            }
+
+            var confirmada = confirmarHomonimia || homonimia?.Confirmada == true;
+            if (!confirmada)
+            {
+                return false;
+            }
+
+            var codigo = !string.IsNullOrWhiteSpace(codigoConfirmacionHomonimia)
+                ? codigoConfirmacionHomonimia
+                : homonimia?.CodigoRegla;
+
+            if (!string.Equals(codigo?.Trim(), duplicidad.CodigoRegla, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var candidatosEsperados = duplicidad.Candidatos
+                .Select(x => x.IdRegistro?.ToString())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (homonimia?.CandidatosRevisados == null || homonimia.CandidatosRevisados.Count == 0)
+            {
+                return true;
+            }
+
+            return homonimia.CandidatosRevisados
+                .Select(x => x.ToString())
+                .All(candidatosEsperados.Contains);
+        }
+
+        private static IReadOnlyDictionary<string, object?>? BuildDuplicidadMetadata(TerceroDuplicidadResultadoDto? duplicidad)
+        {
+            return duplicidad == null
+                ? null
+                : new Dictionary<string, object?>
+                {
+                    ["codigoRegla"] = duplicidad.CodigoRegla,
+                    ["accion"] = duplicidad.Accion,
+                    ["candidatos"] = duplicidad.Candidatos.Count
+                };
         }
 
         private static IReadOnlyDictionary<string, object?> MergeCamposParaDuplicidad(
@@ -1561,6 +1699,26 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             public static SharedFieldValidationResult Fail(FieldValidationResult error)
             {
                 return new SharedFieldValidationResult(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase), error);
+            }
+        }
+
+        private sealed record DuplicidadEvaluationOutcome(
+            AppResponses<TerceroOperacionResponseDto>? Response,
+            bool HomonimiaConfirmada)
+        {
+            public static DuplicidadEvaluationOutcome Ok()
+            {
+                return new DuplicidadEvaluationOutcome(null, false);
+            }
+
+            public static DuplicidadEvaluationOutcome Confirmed()
+            {
+                return new DuplicidadEvaluationOutcome(null, true);
+            }
+
+            public static DuplicidadEvaluationOutcome Blocked(AppResponses<TerceroOperacionResponseDto> response)
+            {
+                return new DuplicidadEvaluationOutcome(response, false);
             }
         }
     }

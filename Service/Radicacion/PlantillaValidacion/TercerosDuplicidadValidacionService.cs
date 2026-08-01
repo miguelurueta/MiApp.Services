@@ -23,7 +23,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
 
     public sealed class TercerosDuplicidadValidacionService : ITercerosDuplicidadValidacionService
     {
-        private static readonly HashSet<string> BlockingActions = new(StringComparer.OrdinalIgnoreCase)
+        private static readonly HashSet<string> EvaluatedActions = new(StringComparer.OrdinalIgnoreCase)
         {
             "BLOQUEAR",
             "ADVERTIR",
@@ -151,9 +151,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     if (RuleMatches(regla, campos, candidato))
                     {
                         var response = BuildDuplicidad(regla, campos, candidato);
-                        var code = string.Equals(regla.Accion, "BLOQUEAR", StringComparison.OrdinalIgnoreCase)
-                            ? TercerosPlantillaValidacionErrorCatalog.DuplicidadDetectada
-                            : TercerosPlantillaValidacionErrorCatalog.DuplicidadCandidatoRequiereRevision;
+                        var code = ResolveBusinessCode(regla);
 
                         return TercerosDuplicidadEvaluacionResult.Duplicated(code, response);
                     }
@@ -161,6 +159,27 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
 
             return TercerosDuplicidadEvaluacionResult.Ok();
+        }
+
+        private static string ResolveBusinessCode(TerceroReglaDuplicidad regla)
+        {
+            if (string.Equals(regla.Accion, "BLOQUEAR", StringComparison.OrdinalIgnoreCase))
+            {
+                return TercerosPlantillaValidacionErrorCatalog.DuplicidadDetectada;
+            }
+
+            if (EsHomonimiaConfirmable(regla))
+            {
+                return TercerosPlantillaValidacionErrorCatalog.HomonimiaRequiereRevision;
+            }
+
+            return TercerosPlantillaValidacionErrorCatalog.DuplicidadCandidatoRequiereRevision;
+        }
+
+        private static bool EsHomonimiaConfirmable(TerceroReglaDuplicidad regla)
+        {
+            return string.Equals(regla.TipoRegla, "HOMONIMIA", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(regla.Accion, "PERMITIR_CON_CONFIRMACION", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool RuleMatches(
@@ -285,11 +304,56 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                 "EMPRESA"
             };
 
-            var tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Where(token => !blocked.Contains(token))
-                .ToArray();
+            var tokens = RemoveLegalSuffixTokenSequences(
+                text.Split(' ', StringSplitOptions.RemoveEmptyEntries),
+                blocked);
 
             return string.Join(" ", tokens);
+        }
+
+        private static string[] RemoveLegalSuffixTokenSequences(
+            string[] tokens,
+            ISet<string> blocked)
+        {
+            var filtered = new List<string>();
+            for (var index = 0; index < tokens.Length; index++)
+            {
+                var token = tokens[index];
+                var next = index + 1 < tokens.Length ? tokens[index + 1] : string.Empty;
+                var afterNext = index + 2 < tokens.Length ? tokens[index + 2] : string.Empty;
+
+                if (blocked.Contains(token))
+                {
+                    continue;
+                }
+
+                if (string.Equals(token, "S", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(next, "A", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.Equals(afterNext, "S", StringComparison.OrdinalIgnoreCase))
+                    {
+                        index += 2;
+                    }
+                    else
+                    {
+                        index += 1;
+                    }
+
+                    continue;
+                }
+
+                if (string.Equals(token, "E", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(next, "S", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(afterNext, "P", StringComparison.OrdinalIgnoreCase))
+                {
+                    index += 2;
+                    continue;
+                }
+
+                filtered.Add(token);
+            }
+
+            return filtered.ToArray();
         }
 
         private static string NormalizeBasicText(string value)
