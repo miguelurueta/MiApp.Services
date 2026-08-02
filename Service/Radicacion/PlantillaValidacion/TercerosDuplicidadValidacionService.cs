@@ -18,6 +18,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
             string defaultDbAlias,
             int? excluirIdRegistro,
+            IReadOnlyCollection<string>? camposModificados,
             string requestId);
     }
 
@@ -45,6 +46,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
             string defaultDbAlias,
             int? excluirIdRegistro,
+            IReadOnlyCollection<string>? camposModificados,
             string requestId)
         {
             var reglasResult = await _repository.ObtenerReglasActivasAsync(
@@ -68,6 +70,11 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             var metadataByField = metadata
                 .Where(x => !string.IsNullOrWhiteSpace(x.Nombre_Campo))
                 .ToDictionary(x => x.Nombre_Campo.Trim(), StringComparer.OrdinalIgnoreCase);
+            var modifiedFields = camposModificados == null
+                ? null
+                : new HashSet<string>(
+                    camposModificados.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()),
+                    StringComparer.OrdinalIgnoreCase);
 
             var applicableRules = new List<TerceroReglaDuplicidad>();
             foreach (var regla in reglas.OrderBy(x => x.Prioridad).ThenBy(x => x.IdReglaDuplicidad))
@@ -96,6 +103,12 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
                     campoRegla.RequiereUnicoCampo == 1 &&
                     metadataByField.TryGetValue(campoRegla.NombreCampo, out var campoMetadata) &&
                     campoMetadata.Unico_campo != 1))
+                {
+                    continue;
+                }
+
+                if (modifiedFields != null &&
+                    !regla.Campos.Any(campoRegla => modifiedFields.Contains(campoRegla.NombreCampo)))
                 {
                     continue;
                 }
