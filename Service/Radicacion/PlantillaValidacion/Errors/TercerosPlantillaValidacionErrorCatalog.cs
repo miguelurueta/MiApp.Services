@@ -24,6 +24,9 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
         public const string DuplicidadTablaInvalida = "TERCEROS_DUPLICIDAD_TABLA_INVALIDA";
         public const string DuplicidadCampoInvalido = "TERCEROS_DUPLICIDAD_CAMPO_INVALIDO";
         public const string DuplicidadEvaluacionError = "TERCEROS_DUPLICIDAD_EVALUACION_ERROR";
+        public const string HomonimiaRequiereRevision = "TERCEROS_HOMONIMIA_REQUIERE_REVISION";
+        public const string HomonimiaConfirmacionInvalida = "TERCEROS_HOMONIMIA_CONFIRMACION_INVALIDA";
+        public const string HomonimiaConfirmada = "TERCEROS_HOMONIMIA_CONFIRMADA";
         public const string EditarValidation = "TERCEROS_EDITAR_VALIDATION";
         public const string EditarClaimRequired = "TERCEROS_EDITAR_CLAIM_REQUIRED";
         public const string EditarForbidden = "TERCEROS_EDITAR_FORBIDDEN";
@@ -88,6 +91,9 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion.Errors
                 [DuplicidadTablaInvalida] = Descriptor(DuplicidadTablaInvalida, "Configuration", "duplicidad", "Tabla dinamica invalida para evaluar duplicidad.", "La configuracion tecnica del formulario requiere revision.", 500),
                 [DuplicidadCampoInvalido] = Descriptor(DuplicidadCampoInvalido, "Configuration", "duplicidad", "Campo dinamico invalido para evaluar duplicidad.", "La configuracion tecnica de campos requiere revision.", 500),
                 [DuplicidadEvaluacionError] = Descriptor(DuplicidadEvaluacionError, "Technical", "duplicidad", "Error evaluando reglas de duplicidad de tercero.", "No fue posible validar duplicidad del tercero.", 500),
+                [HomonimiaRequiereRevision] = Descriptor(HomonimiaRequiereRevision, "Business", "homonimia", "Homonimia empresarial requiere revision.", "Existe un tercero con nombre empresarial equivalente. Revise los candidatos antes de continuar.", 409),
+                [HomonimiaConfirmacionInvalida] = Descriptor(HomonimiaConfirmacionInvalida, "Validation", "homonimia", "Confirmacion de homonimia invalida.", "La confirmacion de homonimia no corresponde a los candidatos encontrados.", 400),
+                [HomonimiaConfirmada] = Descriptor(HomonimiaConfirmada, "Business", "homonimia", "Homonimia empresarial confirmada por el usuario.", "La homonimia fue revisada y confirmada.", 200),
                 [EditarValidation] = Descriptor(EditarValidation, "Validation", "validation", "Solicitud invalida para editar tercero.", "Revisa los datos enviados para editar el tercero.", 400),
                 [EditarClaimRequired] = Descriptor(EditarClaimRequired, "Validation", "claims", "Claim defaulalias requerido para editar tercero.", "La sesion no tiene la base de datos asociada.", 400),
                 [EditarForbidden] = Descriptor(EditarForbidden, "Business", "permissions", "Permiso insuficiente para editar tercero.", "No tienes permisos para editar terceros.", 400),
