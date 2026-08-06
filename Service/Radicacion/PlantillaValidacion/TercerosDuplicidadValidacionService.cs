@@ -19,6 +19,16 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             string defaultDbAlias,
             int? excluirIdRegistro,
             string requestId);
+        Task<TercerosDuplicidadEvaluacionResult> EvaluarAsync(
+            long idPlantillaValidacion,
+            string nombrePlantillaValidacion,
+            string campoPrimaryKey,
+            IReadOnlyDictionary<string, object?> campos,
+            IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
+            string defaultDbAlias,
+            int? excluirIdRegistro,
+            IReadOnlyCollection<string>? camposConfirmados,
+            string requestId);
     }
 
     public sealed class TercerosDuplicidadValidacionService : ITercerosDuplicidadValidacionService
@@ -159,6 +169,28 @@ namespace MiApp.Services.Service.Radicacion.PlantillaValidacion
             }
 
             return TercerosDuplicidadEvaluacionResult.Ok();
+        }
+
+        public Task<TercerosDuplicidadEvaluacionResult> EvaluarAsync(
+            long idPlantillaValidacion,
+            string nombrePlantillaValidacion,
+            string campoPrimaryKey,
+            IReadOnlyDictionary<string, object?> campos,
+            IReadOnlyCollection<CAMPOS_PLANTILLA_VALIDACION_PQR> metadata,
+            string defaultDbAlias,
+            int? excluirIdRegistro,
+            IReadOnlyCollection<string>? camposConfirmados,
+            string requestId)
+        {
+            return EvaluarAsync(
+                idPlantillaValidacion,
+                nombrePlantillaValidacion,
+                campoPrimaryKey,
+                campos,
+                metadata,
+                defaultDbAlias,
+                excluirIdRegistro,
+                requestId);
         }
 
         private static string ResolveBusinessCode(TerceroReglaDuplicidad regla)
