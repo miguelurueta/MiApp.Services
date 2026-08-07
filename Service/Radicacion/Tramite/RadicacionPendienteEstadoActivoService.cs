@@ -5,6 +5,9 @@ using MiApp.Models.Models.Radicacion.Tramite;
 using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Services.Service.Usuario;
+using MiApp.Services.Service.Workflow.RutaTrabajo;
+using Microsoft.Extensions.Logging;
+using System.Diagnostics;
 
 namespace MiApp.Services.Service.Radicacion.Tramite
 {
@@ -13,7 +16,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         Task<AppResponses<RadicacionPendienteEstadoActivoDto>> SolicitaEstadoActivo(
             int idUsuarioGestion,
             string defaultDbAlias,
-            string? requestId = null);
+            string? requestId = null,
+            string? workflowDbAlias = null);
     }
 
     public sealed class RadicacionPendienteEstadoActivoService : IRadicacionPendienteEstadoActivoService
@@ -21,23 +25,31 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IRemitDestInternoR _remitDestInternoRepository;
         private readonly ISystemPlantillaRadicadoR _plantillaRepository;
         private readonly IRadicacionPendienteEstadoActivoRepository _estadoActivoRepository;
+        private readonly IWorkflowRouteLookupService _workflowRouteLookupService;
+        private readonly ILogger<RadicacionPendienteEstadoActivoService>? _logger;
 
         public RadicacionPendienteEstadoActivoService(
             IRemitDestInternoR remitDestInternoRepository,
             ISystemPlantillaRadicadoR plantillaRepository,
-            IRadicacionPendienteEstadoActivoRepository estadoActivoRepository)
+            IRadicacionPendienteEstadoActivoRepository estadoActivoRepository,
+            IWorkflowRouteLookupService workflowRouteLookupService,
+            ILogger<RadicacionPendienteEstadoActivoService>? logger = null)
         {
             _remitDestInternoRepository = remitDestInternoRepository;
             _plantillaRepository = plantillaRepository;
             _estadoActivoRepository = estadoActivoRepository;
+            _workflowRouteLookupService = workflowRouteLookupService;
+            _logger = logger;
         }
 
         public async Task<AppResponses<RadicacionPendienteEstadoActivoDto>> SolicitaEstadoActivo(
             int idUsuarioGestion,
             string defaultDbAlias,
-            string? requestId = null)
+            string? requestId = null,
+            string? workflowDbAlias = null)
         {
             requestId = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("N") : requestId;
+            var stopwatch = Stopwatch.StartNew();
             if (idUsuarioGestion <= 0)
             {
                 return Validation("idUsuarioGestion", "IdUsuarioGestion requerido", requestId);
@@ -85,6 +97,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     defaultDbAlias);
                 if (!activo.success)
                 {
+                    LogOutcome(
+                        requestId,
+                        idUsuarioGestion,
+                        stopwatch.ElapsedMilliseconds,
+                        "RADICACION_ACTIVO_REPOSITORY_ERROR",
+                        "error");
                     return Failure(
                         "RADICACION_ACTIVO_REPOSITORY_ERROR",
                         "Error al consultar estado activo de radicacion",
@@ -96,14 +114,54 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 var row = activo.data?.FirstOrDefault();
                 if (row == null)
                 {
+                    LogOutcome(requestId, idUsuarioGestion, stopwatch.ElapsedMilliseconds, null, "ok");
                     return Success(NoActivo(), requestId, "ok");
                 }
 
                 var metaStatus = row.total_activos > 1 ? "multiple-active-warning" : "ok";
-                return Success(Map(row), requestId, metaStatus);
+                string? errorCode = null;
+                int? effectiveRoute = null;
+
+                if (row.id_tarea_workflow.GetValueOrDefault() > 0)
+                {
+                    if (string.IsNullOrWhiteSpace(workflowDbAlias))
+                    {
+                        metaStatus = "workflow-alias-unavailable";
+                        errorCode = "RADICACION_ACTIVO_WORKFLOW_ALIAS_UNAVAILABLE";
+                    }
+                    else
+                    {
+                        try
+                        {
+                            effectiveRoute = await _workflowRouteLookupService.ResolveByTaskAsync(
+                                row.id_tarea_workflow.Value,
+                                workflowDbAlias,
+                                requestId);
+                            if (!effectiveRoute.HasValue)
+                            {
+                                metaStatus = "workflow-route-unresolved";
+                                errorCode = "RADICACION_ACTIVO_WORKFLOW_ROUTE_UNRESOLVED";
+                            }
+                        }
+                        catch
+                        {
+                            metaStatus = "workflow-route-unresolved";
+                            errorCode = "RADICACION_ACTIVO_WORKFLOW_ROUTE_UNRESOLVED";
+                        }
+                    }
+                }
+
+                LogOutcome(requestId, idUsuarioGestion, stopwatch.ElapsedMilliseconds, errorCode, metaStatus);
+                return Success(Map(row, effectiveRoute), requestId, metaStatus);
             }
             catch
             {
+                LogOutcome(
+                    requestId,
+                    idUsuarioGestion,
+                    stopwatch.ElapsedMilliseconds,
+                    "RADICACION_ACTIVO_UNEXPECTED",
+                    "error");
                 return Failure(
                     "RADICACION_ACTIVO_UNEXPECTED",
                     "Error inesperado al consultar estado activo de radicacion",
@@ -112,7 +170,23 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
-        private static RadicacionPendienteEstadoActivoDto Map(RadicacionPendienteEstadoActivoRow row)
+        private void LogOutcome(
+            string requestId,
+            int usuarioId,
+            long durationMs,
+            string? errorCode,
+            string metaStatus)
+        {
+            _logger?.LogInformation(
+                "radicacion_estado_activo requestId={RequestId} usuarioId={UsuarioId} durationMs={DurationMs} errorCode={ErrorCode} metaStatus={MetaStatus}",
+                requestId,
+                usuarioId,
+                durationMs,
+                errorCode,
+                metaStatus);
+        }
+
+        private static RadicacionPendienteEstadoActivoDto Map(RadicacionPendienteEstadoActivoRow row, int? effectiveRoute)
         {
             var tieneActivo = row.estado == 0;
             var requiereGestionDocumental = tieneActivo && row.id_estado_radicado > 0;
@@ -137,7 +211,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     NombreGabinete = row.nombre_gabinete,
                     IdTipoTramite = row.id_tipo_tramite,
                     NombreTramite = row.nombre_tramite,
-                    UtilEstadoPendienteRad = row.util_estado_pendiente_rad == 1
+                    UtilEstadoPendienteRad = row.util_estado_pendiente_rad == 1,
+                    IdRutaWorkflow = effectiveRoute,
+                    IdRutaWorkflowConfigurada = row.id_ruta_workflow_configurada
                 }
             };
         }
