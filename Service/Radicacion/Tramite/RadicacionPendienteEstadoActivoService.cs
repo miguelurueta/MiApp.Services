@@ -197,6 +197,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 IdRadicado = row.id_radicado,
                 ConsecutivoRadicado = row.consecutivo_radicado,
                 IdTareaWorkflow = row.id_tarea_workflow,
+                IdRutaWorkflow = effectiveRoute,
                 EstadoActual = row.estado,
                 Tramite = row.tramite,
                 Remitente = row.remitente,
