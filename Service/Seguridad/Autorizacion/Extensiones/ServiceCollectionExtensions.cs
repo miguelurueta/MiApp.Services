@@ -10,6 +10,7 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Extensiones
             services.AddScoped<WorkflowClaimsBuilder>();
             services.AddScoped<WorkflowDiagramadorClaimsBuilder>();
             services.AddScoped<RadicacionClaimsBuilder>();
+            services.AddScoped<IAdministracionClaimsProvider, AdministracionClaimsProvider>();
             services.AddScoped<PermissionClaimsOrchestrator>();
             services.AddAuthorizationCore(o => o.AddDocuArchiPolicies());
             return services;

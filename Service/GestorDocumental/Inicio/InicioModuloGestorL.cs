@@ -163,10 +163,12 @@ namespace MiApp.Services.Service.GestorDocumental.Inicio
                         Meta = RestUsuarioDA.Meta
                     };
                 }
-                var permClaims = _permOrchestrator.Build(RestPermisoGD.data,
-                                                         RestPermisoWF.Data,
-                                                         RestPermisoWFD.Data,
-                                                         RestPermisoRD.Data);
+                var permClaims = await _permOrchestrator.BuildAsync(RestPermisoGD.data,
+                                                                      RestPermisoWF.Data,
+                                                                      RestPermisoWFD.Data,
+                                                                      RestPermisoRD.Data,
+                                                                      remitDestInterno.Id_Remit_Dest_Int,
+                                                                      defaultDbAlias);
                 var claims = new List<Claim>();
                 claims.AddRange(permClaims);
                 return new AppResponse<List<Claim>>
