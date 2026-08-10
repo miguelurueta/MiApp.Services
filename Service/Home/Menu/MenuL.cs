@@ -449,7 +449,7 @@ namespace MiApp.Services.Service.Home.Menu
                             }
                         },
                         data = null,
-                        meta = new AppMeta { RequestId = Activity.Current?.Id }
+                        meta = new DTOs.DTOs.Utilidades.AppMeta { RequestId = Activity.Current?.Id }
                     };
 
                     return errorResponse;
@@ -473,7 +473,7 @@ namespace MiApp.Services.Service.Home.Menu
                             }
                         },
                         data = restMenu.Data,
-                        meta = new AppMeta { RequestId = Activity.Current?.Id }
+                        meta = new DTOs.DTOs.Utilidades.AppMeta { RequestId = Activity.Current?.Id }
                     };
                     return errorResponse;
                 }
@@ -487,7 +487,7 @@ namespace MiApp.Services.Service.Home.Menu
                     message = restMenu.Message,
                     errors = [],
                     data = dtoList,
-                    meta = new AppMeta { RequestId = Activity.Current?.Id }
+                    meta = new DTOs.DTOs.Utilidades.AppMeta { RequestId = Activity.Current?.Id }
                 };
                 return response;
             }
