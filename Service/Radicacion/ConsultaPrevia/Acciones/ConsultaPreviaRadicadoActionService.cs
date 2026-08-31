@@ -756,11 +756,11 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                     Valor = NormalizeJsonValue(c.Valor),
                     Referencia = c.Referencia == null
                         ? null
-                        : new ConsultaPreviaRadicadoCampoReferenciaDto
+                        : new ConsultaPreviaRadicadoReferenciaCampoCopiableDto
                         {
                             Rol = c.Referencia.Rol,
                             Tipo = c.Referencia.Tipo,
-                            Id = c.Referencia.Id,
+                            Id = checked((int)c.Referencia.Id),
                             NombreCampoIdDestino = c.Referencia.NombreCampoIdDestino
                         },
                     Estrategia = c.Estrategia,
