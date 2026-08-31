@@ -12,6 +12,7 @@ using MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura;
 using MiApp.Services.Service.Seguridad.Autorizacion.Claims;
+using MiApp.Services.Service.Usuario;
 
 namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
 {
@@ -37,19 +38,22 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
         private readonly IConsultaPreviaRadicadoActionRepository? _actionRepository;
         private readonly ConsultaPreviaRadicadoErrorResponseFactory _errorFactory;
         private readonly ILogger<ConsultaPreviaRadicadoActionService>? _logger;
+        private readonly IRemitDestInternoR? _remitDestInternoRepository;
 
         public ConsultaPreviaRadicadoActionService(
             IConsultaPreviaRadicadoDetalleService detalleService,
             IConsultaPreviaRadicadoEstructuraService estructuraService,
             ConsultaPreviaRadicadoErrorResponseFactory errorFactory,
             IConsultaPreviaRadicadoActionRepository? actionRepository = null,
-            ILogger<ConsultaPreviaRadicadoActionService>? logger = null)
+            ILogger<ConsultaPreviaRadicadoActionService>? logger = null,
+            IRemitDestInternoR? remitDestInternoRepository = null)
         {
             _detalleService = detalleService;
             _estructuraService = estructuraService;
             _actionRepository = actionRepository;
             _errorFactory = errorFactory;
             _logger = logger;
+            _remitDestInternoRepository = remitDestInternoRepository;
         }
 
         public async Task<AppResponses<ConsultaPreviaRadicadoCopiarDatosResponseDto>> CopiarDatosAsync(
@@ -125,6 +129,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                         requestId,
                         "sin_campos_compatibles");
                 }
+
+                await EnrichReferenciasEspecialesAsync(mapping.Campos, command, defaultDbAlias, requestId, cancellationToken);
 
                 var dto = BuildCopiarDatosResponse(command, mapping, requestId);
                 _logger?.LogInformation(
@@ -637,6 +643,80 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             };
         }
 
+        private async Task EnrichReferenciasEspecialesAsync(
+            IReadOnlyList<ConsultaPreviaRadicadoCampoCopiableModel> campos,
+            ConsultaPreviaRadicadoCopiarDatosCommand command,
+            string defaultDbAlias,
+            string requestId,
+            CancellationToken cancellationToken)
+        {
+            var remitente = campos.FirstOrDefault(c => c.NombreCanonico.Equals("remitente", StringComparison.OrdinalIgnoreCase));
+            var destinatario = campos.FirstOrDefault(c => c.NombreCanonico.Equals("destinatario", StringComparison.OrdinalIgnoreCase));
+            if (_actionRepository == null || (remitente == null && destinatario == null))
+            {
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var referencias = await _actionRepository.GetReferenciasEspecialesOrigenAsync(
+                command.RadicadoOrigen,
+                command.IdPlantillaOrigen,
+                command.TipoDestino,
+                defaultDbAlias,
+                requestId,
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (referencias == null)
+            {
+                return;
+            }
+
+            if (remitente != null && referencias.IdTerceroExterno is > 0)
+            {
+                var terceroExiste = await _actionRepository.TerceroExternoExistsAsync(
+                    referencias.IdTerceroExterno.Value,
+                    defaultDbAlias,
+                    requestId,
+                    cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (terceroExiste)
+                {
+                    remitente.Referencia = new ConsultaPreviaRadicadoCampoReferenciaModel
+                    {
+                        Rol = "remitente",
+                        Tipo = "tercero_externo",
+                        Id = referencias.IdTerceroExterno.Value,
+                        NombreCampoIdDestino = "Destinatario_Externo_id_Dest_Ext"
+                    };
+                }
+            }
+
+            if (destinatario != null &&
+                referencias.IdRemitenteInterno is > 0 &&
+                referencias.IdRemitenteInterno <= int.MaxValue &&
+                _remitDestInternoRepository != null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var interno = await _remitDestInternoRepository.SolicitaEstructuraIdUsuarioGestion(
+                    (int)referencias.IdRemitenteInterno.Value,
+                    defaultDbAlias);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (interno.success && interno.data?.Estado_Usuario == 1)
+                {
+                    destinatario.Referencia = new ConsultaPreviaRadicadoCampoReferenciaModel
+                    {
+                        Rol = "destinatario",
+                        Tipo = "remitente_interno",
+                        Id = referencias.IdRemitenteInterno.Value,
+                        NombreCampoIdDestino = "Remit_Dest_Interno_id_Remit_Dest_Int"
+                    };
+                }
+            }
+        }
+
         private static bool DetectSobrescritura(IReadOnlyDictionary<string, object?> actuales, ConsultaPreviaRadicadoCampoDto destinoCampo, object? nuevoValor)
         {
             if (actuales.Count == 0)
@@ -674,6 +754,15 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                     NombreCanonico = c.NombreCanonico,
                     Etiqueta = c.Etiqueta,
                     Valor = NormalizeJsonValue(c.Valor),
+                    Referencia = c.Referencia == null
+                        ? null
+                        : new ConsultaPreviaRadicadoCampoReferenciaDto
+                        {
+                            Rol = c.Referencia.Rol,
+                            Tipo = c.Referencia.Tipo,
+                            Id = c.Referencia.Id,
+                            NombreCampoIdDestino = c.Referencia.NombreCampoIdDestino
+                        },
                     Estrategia = c.Estrategia,
                     SobrescribeValorExistente = c.SobrescribeValorExistente
                 }).ToArray(),
