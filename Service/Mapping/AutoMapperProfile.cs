@@ -8,6 +8,7 @@ using MiApp.Services.Service.Mapping.Radicacion.Configuracion;
 using MiApp.Services.Service.Mapping.Radicacion.Tramite;
 using MiApp.Services.Service.Mapping.Workflow;
 using MiApp.Services.Service.Mapping.Workflow.Usuario;
+using MiApp.Services.Service.Mapping.Workflow.Terminar;
 namespace MiApp.Services.Service.Mapping
 {
     public class AutoMapperProfile : Profile
@@ -31,6 +32,7 @@ namespace MiApp.Services.Service.Mapping
             SincronizaEditorDocumentImagesMapping.Register(this);
             StorageCommandMapping.Register(this);
             StorageCabinetIndexMapping.Register(this);
+            CompleteWorkflowTaskMapping.Register(this);
         }
     }
 }
