@@ -29,6 +29,7 @@ public static class WorkflowTerminationErrorCatalog
     public const string ConcurrencyConflict = "WORKFLOW_TASK_CONCURRENCY_CONFLICT";
     public const string IdempotencyConflict = "WORKFLOW_IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD";
     public const string Unexpected = "WORKFLOW_TRANSACTION_UNEXPECTED_ERROR";
+    public const string PreparationUnavailable = "WORKFLOW_TERMINATION_PREPARATION_UNAVAILABLE";
 
     private static readonly IReadOnlyDictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor> ByStatus =
         new Dictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor>
@@ -44,6 +45,7 @@ public static class WorkflowTerminationErrorCatalog
             [CompleteWorkflowTaskServiceStatus.ConcurrencyConflict] = Create(ConcurrencyConflict, "Business", "La tarea cambi? durante la transici?n.", "La tarea fue modificada por otra operaci?n. Actualice e intente nuevamente.", 409, "concurrency_conflict"),
             [CompleteWorkflowTaskServiceStatus.IdempotencyConflict] = Create(IdempotencyConflict, "Business", "La clave de idempotencia no coincide con la solicitud original.", "La solicitud ya fue usada con datos distintos.", 409, "idempotency_conflict"),
             [CompleteWorkflowTaskServiceStatus.UnexpectedFailure] = Create(Unexpected, "Technical", "La transici?n no pudo completarse.", "No fue posible terminar la tarea. Intente nuevamente.", 500, "unexpected")
+            ,[CompleteWorkflowTaskServiceStatus.PreparationUnavailable] = Create(PreparationUnavailable, "Technical", "La preparaci?n de terminaci?n no est? disponible.", "La terminaci?n no est? disponible temporalmente. Intente m?s tarde.", 503, "preparation_unavailable")
         };
 
     public static WorkflowTerminationErrorDescriptor Get(CompleteWorkflowTaskServiceStatus status) =>

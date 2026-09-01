@@ -9,7 +9,8 @@ public enum WorkflowTerminationPreparationStatus
     AccessDenied = 1,
     TaskNotFoundOrInactive = 2,
     DeferredOperation = 3,
-    ManagedDestinationUnavailable = 4
+    ManagedDestinationUnavailable = 4,
+    PreparationUnavailable = 5
 }
 
 public enum CompleteWorkflowTaskServiceStatus
@@ -26,7 +27,8 @@ public enum CompleteWorkflowTaskServiceStatus
     AtomicityUnavailable = 9,
     ConcurrencyConflict = 10,
     IdempotencyConflict = 11,
-    UnexpectedFailure = 12
+    UnexpectedFailure = 12,
+    PreparationUnavailable = 13
 }
 
 /// <summary>
@@ -331,6 +333,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive => CompleteWorkflowTaskServiceStatus.TaskNotFoundOrInactive,
             WorkflowTerminationPreparationStatus.DeferredOperation => CompleteWorkflowTaskServiceStatus.DeferredOperation,
             WorkflowTerminationPreparationStatus.ManagedDestinationUnavailable => CompleteWorkflowTaskServiceStatus.ManagedDestinationUnavailable,
+            WorkflowTerminationPreparationStatus.PreparationUnavailable => CompleteWorkflowTaskServiceStatus.PreparationUnavailable,
             _ => CompleteWorkflowTaskServiceStatus.UnexpectedFailure
         };
 
