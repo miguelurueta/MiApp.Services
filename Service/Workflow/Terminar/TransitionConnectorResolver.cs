@@ -15,12 +15,21 @@ public sealed class TransitionConnectorResolver(ITransitionConnectorRepository r
         cancellationToken.ThrowIfCancellationRequested();
         if (context.TaskId <= 0 || context.UserId <= 0 || context.RouteId <= 0 || context.SourceActivityId <= 0) return [];
 
-        var route = await repository.GetRouteConnectorsAsync(context.RouteId, context.SourceActivityId, context.WorkflowAlias, cancellationToken);
-        var connectors = route.Select(MapRoute).ToList();
-        if (context.WorkflowId is > 0 && context.SourceFlowActivityId is > 0)
+        List<ResolvedTransitionConnector> connectors;
+        if (context.WorkflowId is > 0)
         {
+            if (context.SourceFlowActivityId is not > 0)
+            {
+                return [];
+            }
+
             var flow = await repository.GetFlowConnectorsAsync(context.WorkflowId.Value, context.SourceFlowActivityId.Value, context.UserId, context.WorkflowAlias, cancellationToken);
-            connectors.AddRange(flow.Select(MapFlow));
+            connectors = flow.Select(MapFlow).ToList();
+        }
+        else
+        {
+            var route = await repository.GetRouteConnectorsAsync(context.RouteId, context.SourceActivityId, context.WorkflowAlias, cancellationToken);
+            connectors = route.Select(MapRoute).ToList();
         }
 
         return connectors
@@ -40,7 +49,8 @@ public sealed class TransitionConnectorResolver(ITransitionConnectorRepository r
         row.IDENT_ACTIVIDAD_FLUJO_TRAB_FUENTE, row.IDENT_ACTIVIDAD_FLUJO_TRAB_DESTINO, null, null, 0, ConnectorSource.Flujo, true, BuildRules(
             row.Estado_evia_correo, row.Estado_soicita_autorizacion, row.Estado_soicita_autorizacion_firma_digital, row.Estado_copia_estructura,
             row.Estado_asigna_expediente, row.estado_firma_digital, row.estado_valida_balanceo, row.Estado_copia_estructura_total,
-            "wf_registro_conectores_actividades_envio_flujo_trabajo"));
+            "wf_registro_conectores_actividades_envio_flujo_trabajo"))
+        { DestinationWorkflowUserId = row.ID_USUARIO_WORKFLOW_DESTINO };
 
     private static ConnectorRuleSet BuildRules(int response, int authorization, int signatureAuthorization, int copyStructure, int assignCaseFile,
         int signature, int balancing, int? completeCopy, string sourceTable) => new(
