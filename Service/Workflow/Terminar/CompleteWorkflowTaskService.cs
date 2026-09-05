@@ -46,7 +46,10 @@ public sealed record TrustedWorkflowTerminationPreparation(
     bool IsManagedDestinationPreviewValid,
     TrustedWorkflowSuccessorInstruction? Successor,
     TrustedRadicacionStateTransition? RadicacionTransition,
-    IReadOnlySet<string> SatisfiedRequirements);
+    IReadOnlySet<string> SatisfiedRequirements)
+{
+    public bool UsesVirtualDestinationPolicy { get; init; }
+}
 
 /// <summary>
 /// Resolves server-owned authorization, effective aliases and destination plan
@@ -367,7 +370,8 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         ResolvedTransitionConnector connector) =>
         preparation.Successor is not null
         && preparation.Successor.RouteId == preparation.ConnectorContext.RouteId
-        && preparation.Successor.ActivityId == connector.DestinationActivityId;
+        && (preparation.UsesVirtualDestinationPolicy
+            || preparation.Successor.ActivityId == connector.DestinationActivityId);
 
     private static bool MatchesLockedTask(
         TransitionResolutionContext context,
