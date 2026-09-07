@@ -3,6 +3,7 @@ using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.Documentos.ListaDocumentosRadicados;
 using MiApp.DTOs.DTOs.UI.MuiTable;
 using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Models.Models.GestorDocumental.ContextoDocumental;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ListaDocumentosRadicados;
 using MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction;
 using Microsoft.Extensions.Logging;
@@ -25,11 +26,6 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
     public sealed class ListaDocumentosRadicadoService : IListaDocumentosRadicadoService
     {
         private static readonly Regex NombreGabineteRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled);
-        private static readonly HashSet<string> CampoRadicadoWhitelist = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "RADICADO",
-            "ENLASE"
-        };
         private static readonly HashSet<string> DocumentRelationScopeWhitelist = new(StringComparer.OrdinalIgnoreCase)
         {
             "documentsOnly",
@@ -305,7 +301,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 return Validation("CampoRadicado", "CampoRadicado requerido");
             }
 
-            if (!CampoRadicadoWhitelist.Contains(req.CampoRadicado))
+            if (!ContextoDocumentalPolicyCatalog.IsAllowedRadicadoField(req.CampoRadicado))
             {
                 return Validation("CampoRadicado", "CampoRadicado invalido");
             }
