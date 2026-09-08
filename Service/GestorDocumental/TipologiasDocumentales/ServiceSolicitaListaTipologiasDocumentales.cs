@@ -15,6 +15,12 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             string requestId,
             int? usuarioId = null,
             string? defaultWorkflowDbAlias = null);
+        Task<AppResponses<TipologiasDocumentalesResponseDto>> SolicitaListaTipologiasDocumentalesV2Async(
+            SolicitaListaTipologiasDocumentalesRequest request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null,
+            string? defaultWorkflowDbAlias = null);
     }
 
     public sealed class ServiceSolicitaListaTipologiasDocumentales : IServiceSolicitaListaTipologiasDocumentales
@@ -173,6 +179,94 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                     "repository",
                     ex.Message,
                     new List<ResponseDropdownDto>());
+            }
+        }
+
+        public async Task<AppResponses<TipologiasDocumentalesResponseDto>> SolicitaListaTipologiasDocumentalesV2Async(
+            SolicitaListaTipologiasDocumentalesRequest request,
+            string defaultDbAlias,
+            string requestId,
+            int? usuarioId = null,
+            string? defaultWorkflowDbAlias = null)
+        {
+            var sw = Stopwatch.StartNew();
+            var effectiveRequestId = TipologiasDocumentalesErrorResponseFactory.EnsureRequestId(requestId);
+            var empty = new TipologiasDocumentalesResponseDto();
+            try
+            {
+                if (string.IsNullOrWhiteSpace(defaultDbAlias))
+                    return TipologiasDocumentalesErrorResponseFactory.Build(TipologiasDocumentalesErrorCatalog.AliasRequired, effectiveRequestId, "defaulalias", data: empty);
+
+                var normalizedContext = NormalizeContext(request?.Contexto);
+                if (string.IsNullOrWhiteSpace(normalizedContext))
+                    return TipologiasDocumentalesErrorResponseFactory.Build(TipologiasDocumentalesErrorCatalog.ContextRequired, effectiveRequestId, "contexto", data: empty);
+                if (!ContextosValidos.Contains(normalizedContext))
+                    return TipologiasDocumentalesErrorResponseFactory.Build(TipologiasDocumentalesErrorCatalog.ContextInvalid, effectiveRequestId, "contexto", data: empty);
+
+                var invalidField = ValidateRequiredParameters(request!, normalizedContext);
+                if (invalidField != null)
+                    return TipologiasDocumentalesErrorResponseFactory.Build(TipologiasDocumentalesErrorCatalog.ParameterRequired, effectiveRequestId, invalidField, data: empty);
+
+                var resolved = await _contextoResolver.ResolverAsync(
+                    request!, normalizedContext, defaultDbAlias.Trim(),
+                    string.IsNullOrWhiteSpace(defaultWorkflowDbAlias) ? defaultDbAlias.Trim() : defaultWorkflowDbAlias.Trim(),
+                    effectiveRequestId, usuarioId);
+                if (!resolved.Resuelto)
+                    return TipologiasDocumentalesErrorResponseFactory.Build(resolved.ErrorCode ?? TipologiasDocumentalesErrorCatalog.ContextNotResolved, effectiveRequestId, resolved.ErrorField, data: empty);
+
+                var appliesRules = normalizedContext is ContextoRadicacion or ContextoWorkflow;
+                List<TipologiaDocumentalDto> rows;
+                var requiereTipologia = false;
+                var fuente = "NO_APLICA_AL_CONTEXTO";
+                if (appliesRules)
+                {
+                    var esEntrante = IsEntrante(request!.TipoPlantillaTramite);
+                    rows = await _repository.SolicitaDetallePorTramiteAsync(resolved.IdTipoTramite!.Value, esEntrante, defaultDbAlias.Trim(), effectiveRequestId);
+                    requiereTipologia = await _repository.SolicitaPoliticaGlobalAsync(resolved.IdTipoTramite.Value, esEntrante, defaultDbAlias.Trim(), effectiveRequestId);
+                    fuente = "RA_DIG_CONFIG_DIGITALIZACION";
+                }
+                else
+                {
+                    var legacyRows = await DispatchAsync(request!, resolved, defaultDbAlias.Trim(), effectiveRequestId);
+                    rows = legacyRows.Select(x => new TipologiaDocumentalDto { Id = x.Id, Descripcion = x.Descripcion ?? string.Empty }).ToList();
+                }
+
+                var tipologias = rows
+                    .Where(x => x.Id > 0)
+                    .GroupBy(x => x.Id)
+                    .Select(g => new TipologiaDocumentalDto
+                    {
+                        Id = g.Key,
+                        Descripcion = g.Select(x => x.Descripcion).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) ?? string.Empty,
+                        Obligatorio = g.Any(x => x.Obligatorio),
+                        Unico = g.Any(x => x.Unico)
+                    })
+                    .OrderBy(x => x.Descripcion, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                var data = new TipologiasDocumentalesResponseDto
+                {
+                    RequiereTipologia = requiereTipologia,
+                    ContextoSolicitado = normalizedContext,
+                    ContextoResuelto = resolved.ContextoFinal,
+                    FuenteConfiguracion = fuente,
+                    Tipologias = tipologias
+                };
+                _logger.LogInformation(
+                    "tipologias.v2.result requestId={RequestId} usuarioId={UsuarioId} contextoSolicitado={ContextoSolicitado} contextoResuelto={ContextoResuelto} fuente={Fuente} idTipoTramite={IdTipoTramite} requiereTipologia={RequiereTipologia} rows={Rows} durationMs={DurationMs} metaStatus={MetaStatus}",
+                    effectiveRequestId, usuarioId, normalizedContext, resolved.ContextoFinal, fuente, resolved.IdTipoTramite, requiereTipologia, tipologias.Count, sw.ElapsedMilliseconds, tipologias.Count == 0 ? "empty" : "success");
+                return new AppResponses<TipologiasDocumentalesResponseDto>
+                {
+                    success = true,
+                    message = tipologias.Count == 0 ? "Sin resultados" : "YES",
+                    data = data,
+                    meta = new AppMeta { Status = tipologias.Count == 0 ? "empty" : "success", RequestId = effectiveRequestId, Total = tipologias.Count },
+                    errors = []
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "tipologias.v2.error requestId={RequestId} usuarioId={UsuarioId} contexto={Contexto} stage={Stage} durationMs={DurationMs} errorCode={ErrorCode}", effectiveRequestId, usuarioId, request?.Contexto, "service.v2", sw.ElapsedMilliseconds, TipologiasDocumentalesErrorCatalog.RepositoryFailed);
+                return TipologiasDocumentalesErrorResponseFactory.Build(TipologiasDocumentalesErrorCatalog.RepositoryFailed, effectiveRequestId, "repository", ex.Message, empty);
             }
         }
 
