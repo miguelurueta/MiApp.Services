@@ -42,14 +42,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
             var descriptor = StorageAnexoRespuestaErrorCatalog.Resolve(code);
             var effectiveRequestId = StorageErrorResponseFactory.EnsureRequestId(requestId);
             var detail = StorageErrorResponseFactory.Sanitize(technicalDetail);
-            var message = string.IsNullOrWhiteSpace(detail)
-                ? descriptor.TechnicalMessage
-                : $"{descriptor.TechnicalMessage}: {detail}";
+            var message = BuildTechnicalMessage(descriptor.TechnicalMessage, detail);
 
             return new AppResponses<T?>
             {
                 success = false,
-                message = $"{message} | code={descriptor.Code} | requestId={effectiveRequestId}",
+                message = message,
                 data = data is T typed ? typed : default,
                 meta = new AppMeta
                 {
@@ -91,6 +89,18 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
         public int ResolveHttpStatus(string code)
         {
             return StorageAnexoRespuestaErrorCatalog.Resolve(code).HttpStatus;
+        }
+
+        private static string BuildTechnicalMessage(string technicalMessage, string detail)
+        {
+            if (string.IsNullOrWhiteSpace(detail))
+            {
+                return technicalMessage;
+            }
+
+            return detail.StartsWith(technicalMessage, StringComparison.OrdinalIgnoreCase)
+                ? detail
+                : $"{technicalMessage}: {detail}";
         }
     }
 }

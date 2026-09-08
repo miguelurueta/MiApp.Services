@@ -1,9 +1,9 @@
-﻿using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.Editor;
 using MiApp.DTOs.DTOs.Utilidades;
-using MiApp.Models.Models.GestionCorrespondencia;
+using MiApp.Models.Models.GestionCorrespondencia.Core;
 using MiApp.Repository.Repositorio.GestorDocumental.Editor;
-using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta;
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.Core;
 using System;
 using System.Collections.Generic;
 using System.Globalization;

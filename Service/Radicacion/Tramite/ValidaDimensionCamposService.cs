@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.Repository.ErrorController;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
+using MiApp.Services.Service.Radicacion.Tramite.Configuracion;
 
 namespace MiApp.Services.Service.Radicacion.Tramite
 {
@@ -24,11 +25,21 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
     public sealed class ValidaDimensionCamposService : IValidaDimensionCamposService
     {
-        private readonly IValidaDimensionCamposRepository _repository;
+        private static readonly HashSet<string> CamposResueltosPorBackend =
+            new(StringComparer.OrdinalIgnoreCase)
+            {
+                "Destinatario_Cor"
+            };
 
-        public ValidaDimensionCamposService(IValidaDimensionCamposRepository repository)
+        private readonly IValidaDimensionCamposRepository _repository;
+        private readonly IRadicacionCampoFijoPolicyService _campoFijoPolicy;
+
+        public ValidaDimensionCamposService(
+            IValidaDimensionCamposRepository repository,
+            IRadicacionCampoFijoPolicyService? campoFijoPolicy = null)
         {
             _repository = repository;
+            _campoFijoPolicy = campoFijoPolicy ?? new RadicacionCampoFijoPolicyService();
         }
 
         /// <summary>
@@ -102,24 +113,37 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     }
                 }
 
+                var camposValidados = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var campo in camposEntrada)
                 {
-                    if (!camposPermitidos.Contains(campo.Key))
+                    var nombreCampo = CanonicalizarCampoDimension(campo.Key);
+                    if (!camposPermitidos.Contains(nombreCampo))
                     {
                         continue;
                     }
 
-                    if (!longitudesResult.data.TryGetValue(campo.Key, out var maxLength) || maxLength <= 0)
+                    if (CamposResueltosPorBackend.Contains(nombreCampo))
                     {
                         continue;
                     }
 
+                    if (!camposValidados.Add(nombreCampo))
+                    {
+                        continue;
+                    }
+
+                    if (!longitudesResult.data.TryGetValue(nombreCampo, out var maxLength) || maxLength <= 0)
+                    {
+                        continue;
+                    }
+
+                    maxLength = ResolverLongitudMaxima(nombreCampo, maxLength);
                     var valor = campo.Value?.ToString() ?? string.Empty;
                     if (valor.Length > maxLength)
                     {
-                        var aliasCampo = AliasCamposRadicacionEntrante.ResolverAlias(campo.Key, detallePlantilla);
+                        var aliasCampo = ResolverAliasCampo(nombreCampo, detallePlantilla);
                         errores.Add(ValidationHelper.CreateError(
-                            campo.Key,
+                            nombreCampo,
                             AliasCamposRadicacionEntrante.ConstruirMensajeValidacion(aliasCampo, "MaxLength"),
                             "MaxLength",
                             valor));
@@ -157,6 +181,32 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     data = []
                 };
             }
+        }
+
+        private string CanonicalizarCampoDimension(string nombreCampo)
+        {
+            return _campoFijoPolicy.Canonicalizar(nombreCampo);
+        }
+
+        private int ResolverLongitudMaxima(string nombreCampo, int maxLength)
+        {
+            var maxLengthFuncional = _campoFijoPolicy.ResolverMaxLengthFuncional(nombreCampo);
+            if (maxLengthFuncional.HasValue)
+            {
+                return Math.Min(maxLength, maxLengthFuncional.Value);
+            }
+
+            return maxLength;
+        }
+
+        private string ResolverAliasCampo(
+            string nombreCampo,
+            IReadOnlyCollection<DetallePlantillaRadicado> detallePlantilla)
+        {
+            var aliasPolitica = _campoFijoPolicy.ResolverAlias(nombreCampo);
+            return !string.Equals(aliasPolitica, nombreCampo, StringComparison.OrdinalIgnoreCase)
+                ? aliasPolitica
+                : AliasCamposRadicacionEntrante.ResolverAlias(nombreCampo, detallePlantilla);
         }
 
         private static AppResponses<List<ValidationError>?> ValidationFail(List<ValidationError> errores)

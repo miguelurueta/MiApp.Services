@@ -82,13 +82,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Exped
                 };
             }
 
-            var tipo = await _claseRepository.GetUnidadConservaTipoAsync(
-                plan.IdClaseDocumento!.Value,
-                context.DefaultDbAlias);
-
-            if (tipo == UnidadConservaTipoEnum.Ninguna)
+            var tipo = UnidadConservaTipoEnum.Ninguna;
+            if (plan.TieneUnidadConservacion)
             {
-                throw new InvalidOperationException("Tipo de unidad de conservación no determinado");
+                tipo = await _claseRepository.GetUnidadConservaTipoAsync(
+                    plan.IdClaseDocumento!.Value,
+                    context.DefaultDbAlias);
+
+                if (tipo == UnidadConservaTipoEnum.Ninguna)
+                {
+                    throw new InvalidOperationException("Tipo de unidad de conservación no determinado");
+                }
             }
 
             int? estadoExpedienteElectronico = null;

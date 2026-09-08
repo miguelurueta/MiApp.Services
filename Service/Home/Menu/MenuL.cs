@@ -12,6 +12,8 @@ using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Services.Service.Seguridad.Autorizacion.Claims;
 using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
 using MiApp.Services.Service.Usuario;
+using MiApp.Services.Service.Administracion.Seguridad.Rbac;
+using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 
 namespace MiApp.Services.Service.Home.Menu
@@ -36,7 +38,9 @@ namespace MiApp.Services.Service.Home.Menu
         private readonly IMapper mapper;
         private readonly ICurrentUserService _currentUser;
         private readonly IRemitDestInternoR _remitDestInternoR;
-        public MenuL(ISesionRadicacion permisosPlantillaR, ISesionWorkflow sesionWorkflow, ISesionGestionDocumental sesionGestionDocumental, IPermisosPlantillaR permisosPlantillaRadicadoR, ISesionActual sesionActual, IMenuR menuR, IMapper mapper, ICurrentUserService currentUser, IRemitDestInternoR remitDestInternoR)
+        private readonly IRbacPermissionService _rbacPermissionService;
+        private readonly ILogger<MenuL> _logger;
+        public MenuL(ISesionRadicacion permisosPlantillaR, ISesionWorkflow sesionWorkflow, ISesionGestionDocumental sesionGestionDocumental, IPermisosPlantillaR permisosPlantillaRadicadoR, ISesionActual sesionActual, IMenuR menuR, IMapper mapper, ICurrentUserService currentUser, IRemitDestInternoR remitDestInternoR, IRbacPermissionService rbacPermissionService, ILogger<MenuL> logger)
         {
             sesionRadicacion = permisosPlantillaR;
             this.sesionWorkflow = sesionWorkflow;
@@ -47,6 +51,8 @@ namespace MiApp.Services.Service.Home.Menu
             this.mapper = mapper;
             _currentUser = currentUser;
             _remitDestInternoR = remitDestInternoR;
+            _rbacPermissionService = rbacPermissionService;
+            _logger = logger;
         }
 
         /// <summary>
@@ -331,7 +337,7 @@ namespace MiApp.Services.Service.Home.Menu
                 var listaFiltrada = raMenuPrincipal
                     .Where(n => !idsNoPermitidos.Contains((int)n.IdMenuPrincipal))
                     .ToList();
-                Console.WriteLine(listaFiltrada.ToList());
+                listaFiltrada = await ApplyDeclarativeMenuPermissionsAsync(listaFiltrada, defaultDbAlias);
                 return new AppResponse<object>
                 {
                     Success = true,
@@ -345,11 +351,73 @@ namespace MiApp.Services.Service.Home.Menu
                 {
                     Success = false,
                     Message = "Error general filtrando estructura del menú principal.",
-                    ErrorMessage = ex.Message,
+                    ErrorMessage = null,
                     Data = null
                 };
             }
         }
+
+        private async Task<List<RaMenuPrincipal>> ApplyDeclarativeMenuPermissionsAsync(
+            List<RaMenuPrincipal> menu,
+            string defaultDbAlias)
+        {
+            var resolution = await _rbacPermissionService.ResolveMenuPermissionsAsync(defaultDbAlias);
+            var candidates = menu.Where(x => x.VisibleNode != 0).ToList();
+            if (!resolution.SourceAvailable)
+            {
+                var hidden = candidates.Count(x => IsAdministrativeNode(x));
+                _logger.LogWarning("Menu RBAC unavailable; administrative nodes hidden usuarioId={UsuarioId} alias={Alias} read={Read} hidden={Hidden}",
+                    _currentUser.UserIdInt, defaultDbAlias, menu.Count, hidden);
+                return candidates.Where(x => !IsAdministrativeNode(x)).ToList();
+            }
+
+            var permissionSet = _currentUser.Permisos
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var requirements = resolution.Requirements
+                .GroupBy(x => x.MenuId)
+                .ToDictionary(x => x.Key, x => x.Select(y => y.PermissionCode).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            var visible = candidates.ToDictionary(x => x.IdMenuPrincipal);
+
+            // Repeated bottom-up pruning is bounded by the number of menu nodes and
+            // preserves an ancestor whenever an authorized descendant remains.
+            var changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (var node in visible.Values.ToList())
+                {
+                    if (!resolution.ProtectedMenuIds.Contains((uint)node.IdMenuPrincipal))
+                        continue;
+
+                    var hasPermission = requirements.TryGetValue((uint)node.IdMenuPrincipal, out var required) &&
+                        required.Any(permissionSet.Contains);
+                    var hasVisibleChild = visible.Values.Any(child => child.IdPadre == node.IdMenuPrincipal);
+                    if (!hasPermission && !hasVisibleChild)
+                    {
+                        visible.Remove(node.IdMenuPrincipal);
+                        changed = true;
+                    }
+                }
+
+                foreach (var node in visible.Values.ToList())
+                {
+                    if (IsAdministrativeNode(node) &&
+                        !resolution.ProtectedMenuIds.Contains((uint)node.IdMenuPrincipal) &&
+                        !visible.Values.Any(child => child.IdPadre == node.IdMenuPrincipal))
+                    {
+                        visible.Remove(node.IdMenuPrincipal);
+                        changed = true;
+                    }
+                }
+            }
+
+            return menu.Where(x => visible.ContainsKey(x.IdMenuPrincipal)).ToList();
+        }
+
+        private static bool IsAdministrativeNode(RaMenuPrincipal node) =>
+            string.Equals(node.TIpoModulo?.Trim(), "ADM", StringComparison.OrdinalIgnoreCase);
 
         public async Task<AppResponses<object>> InicioMenuPrincipal(int idUusuarioGestion)
         {
@@ -372,15 +440,16 @@ namespace MiApp.Services.Service.Home.Menu
                     var errorResponse = new AppResponses<object>
                     {
                         success = false,
-                        message = result?.Message ?? "No se pudo obtener la estructura del menú principal.",
+                        message = "No se pudo obtener la estructura del menú principal.",
                         errors = new[] { 
                            new  AppError { 
                                 Type = "MenuError", 
-                                Message = result?.ErrorMessage ?? result?.Message, 
+                                Message = "Error sanitizado. Consulte el requestId de la operación.", 
                                 Field = null
                             }
                         },
-                        data = null
+                        data = null,
+                        meta = new DTOs.DTOs.Utilidades.AppMeta { RequestId = Activity.Current?.Id }
                     };
 
                     return errorResponse;
@@ -395,15 +464,16 @@ namespace MiApp.Services.Service.Home.Menu
                     var errorResponse = new DTOs.DTOs.Utilidades.AppResponses<object>
                     {
                         success = false,
-                        message = restMenu?.Message ?? "No se pudo filtrar la estructura del menú principal.",
+                        message = "No se pudo filtrar la estructura del menú principal.",
                         errors = new[] {
                            new  AppError {
                                 Type = "MenuFilterError",
-                                Message = restMenu?.ErrorMessage ?? restMenu?.Message,
+                                Message = "Error sanitizado. Consulte el requestId de la operación.",
                                 Field = null
                             }
                         },
-                        data = restMenu.Data
+                        data = restMenu.Data,
+                        meta = new DTOs.DTOs.Utilidades.AppMeta { RequestId = Activity.Current?.Id }
                     };
                     return errorResponse;
                 }
@@ -416,20 +486,23 @@ namespace MiApp.Services.Service.Home.Menu
                     success = restMenu.Success,
                     message = restMenu.Message,
                     errors = [],
-                    data = dtoList
+                    data = dtoList,
+                    meta = new DTOs.DTOs.Utilidades.AppMeta { RequestId = Activity.Current?.Id }
                 };
                 return response;
             }
             catch (Exception ex)
             {
+                _logger.LogError(ex, "Menu service failed requestId={RequestId} usuarioId={UsuarioId}",
+                    Activity.Current?.Id ?? "unknown", _currentUser.UserIdInt);
                 return new DTOs.DTOs.Utilidades.AppResponses<object>
                 {
                     success = false,
-                    message = ex.Message + "Error general filtrando estructura del menú principal.",
+                    message = "No fue posible cargar el menú principal.",
                     errors = new[] { 
                         new AppError { 
                             Type = "GeneralError", 
-                            Message = ex.Message, 
+                            Message = "Error sanitizado. Consulte el requestId de la operación.", 
                             Field = null
                         }
                     } ,

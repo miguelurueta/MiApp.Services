@@ -32,7 +32,7 @@ using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Gab
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.GabineteMetadata;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.IndiceElectronico;
 using MiApp.Repository.Repositorio.GestorDocumental.AlmacenamientoDocumental.Inventario;
-using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta;
+using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.Core;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Descriptors;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
@@ -473,6 +473,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             {
                 var duplicateReport = _anexoRespuestaMutationReportBuilder.Build(
                     context.RequestId,
+                    existing.IdAnexoRespuesta,
                     anexoRespuesta.IdRespuestaRadicado,
                     idAlmacen,
                     context.NombreGabinete,
@@ -523,6 +524,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     context.Usuario);
                 var report = _anexoRespuestaMutationReportBuilder.Build(
                     context.RequestId,
+                    idAnexoRespuesta,
                     anexoRespuesta.IdRespuestaRadicado,
                     idAlmacen,
                     context.NombreGabinete,
@@ -632,7 +634,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             StorageAnexoRespuestaMutationReport? report = null,
             Exception? innerException = null)
         {
-            var message = $"{StorageAnexoRespuestaErrorCatalog.Resolve(code).TechnicalMessage}: {StorageErrorResponseFactory.Sanitize(detail)}";
+            var descriptor = StorageAnexoRespuestaErrorCatalog.Resolve(code);
+            var sanitizedDetail = StorageErrorResponseFactory.Sanitize(detail);
+            var message = string.IsNullOrWhiteSpace(sanitizedDetail)
+                ? descriptor.TechnicalMessage
+                : sanitizedDetail.StartsWith(descriptor.TechnicalMessage, StringComparison.OrdinalIgnoreCase)
+                    ? sanitizedDetail
+                    : $"{descriptor.TechnicalMessage}: {sanitizedDetail}";
             var exception = innerException == null
                 ? new StorageTransactionException(message)
                 : new StorageTransactionException(message, innerException);

@@ -21,6 +21,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Anexo
     {
         StorageAnexoRespuestaMutationReport Build(
             string? requestId,
+            long? idAnexoRespuesta,
             long idRespuestaRadicado,
             long idAlmacen,
             string? nombreGabinete,
@@ -37,6 +38,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Anexo
     {
         public StorageAnexoRespuestaMutationReport Build(
             string? requestId,
+            long? idAnexoRespuesta,
             long idRespuestaRadicado,
             long idAlmacen,
             string? nombreGabinete,
@@ -51,6 +53,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Anexo
             return new StorageAnexoRespuestaMutationReport
             {
                 RequestId = requestId?.Trim() ?? string.Empty,
+                IdAnexoRespuesta = idAnexoRespuesta,
                 IdRespuestaRadicado = idRespuestaRadicado,
                 IdAlmacen = idAlmacen,
                 NombreGabinete = nombreGabinete?.Trim() ?? string.Empty,

@@ -83,6 +83,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Metadata.RA
             yield return P("ra.radicado.crear", "RADICADO_CREAR", "Crear radicado");
             yield return P("ra.radicado.editar", "RADICADO_EDITAR", "Editar radicado");
             yield return P("ra.radicado.eliminar", "RADICADO_ELIMINAR", "Eliminar radicado");
+            yield return P("ra.consulta-previa.anexar-expediente", "CONSULTA_PREVIA_ANEXAR_EXPEDIENTE", "Anexar expediente desde consulta previa");
+            yield return P("ra.consulta-previa.relacionar-radicado", "CONSULTA_PREVIA_RELACIONAR_RADICADO", "Relacionar radicados desde consulta previa");
 
         }
 

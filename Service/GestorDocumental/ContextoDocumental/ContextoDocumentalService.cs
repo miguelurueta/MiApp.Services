@@ -1,0 +1,183 @@
+using MiApp.DTOs.DTOs.GestorDocumental.ContextoDocumental;
+using MiApp.Models.Models.GestorDocumental.ContextoDocumental;
+using MiApp.Repository.Repositorio.GestorDocumental.ContextoDocumental;
+using Microsoft.Extensions.Logging;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace MiApp.Services.Service.GestorDocumental.ContextoDocumental;
+
+public sealed record ContextoDocumentalRequest(
+    string Radicado, string? SourceModule, string? ResolutionSource, string? Tipo,
+    int? IdRutaWorkflow, int? IdTareaWorkflow, int UsuarioId, string DefaultAlias,
+    string? DefaultWorkflowAlias, string RequestId);
+
+public sealed record ContextoDocumentalServiceResult(
+    bool Success, int HttpStatus, string Code, ContextoDocumentalRadicadoDto? Data);
+
+public interface IContextoDocumentalRadicadoService
+{
+    Task<ContextoDocumentalServiceResult> ResolveAsync(
+        ContextoDocumentalRequest request, CancellationToken cancellationToken);
+}
+
+public interface IContextoDocumentalResolver
+{
+    ContextoDocumentalResolutionSource Source { get; }
+    Task<ContextoDocumentalQueryResult> ResolveAsync(
+        ContextoDocumentalRequest request, CancellationToken cancellationToken);
+}
+
+public static class ContextoDocumentalErrorCatalog
+{
+    public const string InvalidRequest = "GD_DOCUMENT_CONTEXT_INVALID_REQUEST";
+    public const string SourceInvalid = "GD_DOCUMENT_CONTEXT_SOURCE_INVALID";
+    public const string NotFound = "GD_DOCUMENT_CONTEXT_NOT_FOUND";
+    public const string Forbidden = "GD_DOCUMENT_CONTEXT_FORBIDDEN";
+    public const string Ambiguous = "GD_DOCUMENT_CONTEXT_AMBIGUOUS";
+    public const string WorkflowMismatch = "GD_DOCUMENT_CONTEXT_WORKFLOW_MISMATCH";
+    public const string ConfigurationInvalid = "GD_DOCUMENT_CONTEXT_CONFIGURATION_INVALID";
+    public const string Unexpected = "GD_DOCUMENT_CONTEXT_UNEXPECTED";
+}
+
+public sealed class ContextoDocumentalRadicadoService(
+    IEnumerable<IContextoDocumentalResolver> resolvers,
+    ILogger<ContextoDocumentalRadicadoService> logger) : IContextoDocumentalRadicadoService
+{
+    private readonly IReadOnlyDictionary<ContextoDocumentalResolutionSource, IContextoDocumentalResolver> _resolvers =
+        resolvers.GroupBy(x => x.Source).ToDictionary(
+            x => x.Key,
+            x => x.Count() == 1 ? x.Single() : throw new InvalidOperationException($"Duplicate resolver: {x.Key}"));
+
+    public async Task<ContextoDocumentalServiceResult> ResolveAsync(
+        ContextoDocumentalRequest request, CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var requestId = string.IsNullOrWhiteSpace(request?.RequestId) ? "unavailable" : request.RequestId;
+        var radicadoHash = HashRadicado(request?.Radicado);
+
+        if (request is null || string.IsNullOrWhiteSpace(request.Radicado) || request.UsuarioId <= 0 ||
+            string.IsNullOrWhiteSpace(request.DefaultAlias))
+            return ValidationError(requestId, request?.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.InvalidRequest);
+        if (!string.IsNullOrWhiteSpace(request.SourceModule) &&
+            !string.Equals(request.SourceModule.Trim(), ContextoDocumentalPolicyCatalog.ConsultaSourceModule,
+                StringComparison.OrdinalIgnoreCase))
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.SourceInvalid);
+        if (!Enum.TryParse<ContextoDocumentalResolutionSource>(request.ResolutionSource, true, out var source) ||
+            !_resolvers.TryGetValue(source, out var resolver))
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.SourceInvalid);
+
+        if (source == ContextoDocumentalResolutionSource.Radicacion &&
+            (request.IdRutaWorkflow.HasValue || request.IdTareaWorkflow.HasValue))
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.InvalidRequest, source);
+        if (source == ContextoDocumentalResolutionSource.Workflow &&
+            (!string.IsNullOrWhiteSpace(request.Tipo) || request.IdRutaWorkflow is null or <= 0 ||
+             request.IdTareaWorkflow is null or <= 0 || string.IsNullOrWhiteSpace(request.DefaultWorkflowAlias)))
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.InvalidRequest, source);
+        if (source == ContextoDocumentalResolutionSource.Radicacion && request.Tipo is not null &&
+            !new[] { "entrante", "saliente" }.Contains(request.Tipo.Trim(), StringComparer.OrdinalIgnoreCase))
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.InvalidRequest, source);
+
+        try
+        {
+            logger.LogInformation(
+                "Contexto documental resolve start requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} tipo={Tipo} idRutaWorkflow={IdRutaWorkflow} idTareaWorkflow={IdTareaWorkflow} stage={Stage}",
+                requestId, request.UsuarioId, source, radicadoHash, request.Tipo,
+                request.IdRutaWorkflow, request.IdTareaWorkflow, "resolve");
+            var result = await resolver.ResolveAsync(request, cancellationToken).ConfigureAwait(false);
+            if (result.Status != ContextoDocumentalQueryStatus.Ready)
+            {
+                var failure = result.Status switch
+                {
+                    ContextoDocumentalQueryStatus.NotFound => Error(404, ContextoDocumentalErrorCatalog.NotFound),
+                    ContextoDocumentalQueryStatus.Ambiguous => Error(409, ContextoDocumentalErrorCatalog.Ambiguous),
+                    ContextoDocumentalQueryStatus.WorkflowMismatch => Error(409, ContextoDocumentalErrorCatalog.WorkflowMismatch),
+                    _ => Error(500, ContextoDocumentalErrorCatalog.ConfigurationInvalid)
+                };
+                logger.LogWarning(
+                    "Contexto documental resolve rejected requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} stage={Stage} durationMs={DurationMs} errorCode={ErrorCode} httpStatus={HttpStatus} candidateCount={CandidateCount}",
+                    requestId, request.UsuarioId, source, radicadoHash, "resolve", stopwatch.ElapsedMilliseconds,
+                    failure.Code, failure.HttpStatus, result.Candidates.Count);
+                return failure;
+            }
+            var candidate = result.Candidates.First();
+            var success = new ContextoDocumentalServiceResult(true, 200, string.Empty, new ContextoDocumentalRadicadoDto
+            {
+                Radicado = candidate.Radicado, Tipo = candidate.Tipo, NombreGabinete = candidate.NombreGabinete,
+                SourceModule = ContextoDocumentalPolicyCatalog.ConsultaSourceModule,
+                CodigoImpl = ContextoDocumentalPolicyCatalog.ConsultaImplementationCode,
+                NombreModulo = ContextoDocumentalPolicyCatalog.ConsultaModuleName,
+                CampoRadicado = candidate.CampoRadicado,
+                DocumentRelationScope = ContextoDocumentalPolicyCatalog.DocumentsOnlyScope,
+                IdTareaWorkflow = candidate.IdTareaWorkflow, BusinessKey = candidate.BusinessKey
+            });
+            logger.LogInformation(
+                "Contexto documental resolve success requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} stage={Stage} durationMs={DurationMs} metaStatus={MetaStatus} candidateCount={CandidateCount}",
+                requestId, request.UsuarioId, source, radicadoHash, "complete", stopwatch.ElapsedMilliseconds,
+                "ok", result.Candidates.Count);
+            return success;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception exception)
+        {
+            logger.LogError(exception,
+                "Contexto documental resolve failed requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} stage={Stage} durationMs={DurationMs} errorCode={ErrorCode}",
+                requestId, request.UsuarioId, source, radicadoHash, "resolve", stopwatch.ElapsedMilliseconds,
+                ContextoDocumentalErrorCatalog.Unexpected);
+            return Error(500, ContextoDocumentalErrorCatalog.Unexpected);
+        }
+    }
+
+    private static ContextoDocumentalServiceResult Error(int status, string code) => new(false, status, code, null);
+
+    private ContextoDocumentalServiceResult ValidationError(string requestId, int? usuarioId, string radicadoHash,
+        Stopwatch stopwatch, string code, ContextoDocumentalResolutionSource? source = null)
+    {
+        logger.LogWarning(
+            "Contexto documental validation rejected requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} stage={Stage} durationMs={DurationMs} errorCode={ErrorCode} httpStatus={HttpStatus}",
+            requestId, usuarioId, source?.ToString() ?? "invalid", radicadoHash, "validation",
+            stopwatch.ElapsedMilliseconds, code, 400);
+        return Error(400, code);
+    }
+
+    private static string HashRadicado(string? radicado)
+    {
+        if (string.IsNullOrWhiteSpace(radicado)) return "missing";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(radicado.Trim())))[..12];
+    }
+}
+
+public sealed class RadicacionContextResolver(IContextoDocumentalRepository repository) : IContextoDocumentalResolver
+{
+    public ContextoDocumentalResolutionSource Source => ContextoDocumentalResolutionSource.Radicacion;
+    public async Task<ContextoDocumentalQueryResult> ResolveAsync(ContextoDocumentalRequest request, CancellationToken cancellationToken)
+    {
+        var result = await repository.ResolveRadicacionAsync(request.Radicado, request.Tipo, request.DefaultAlias, cancellationToken);
+        if (result.Status != ContextoDocumentalQueryStatus.Ready) return result;
+        var resolved = new List<ContextoDocumentalCandidate>();
+        foreach (var candidate in result.Candidates)
+        {
+            var field = await repository.ResolveCampoRadicadoAsync(candidate.NombreGabinete, request.DefaultAlias, cancellationToken);
+            if (field is null) return new(ContextoDocumentalQueryStatus.InvalidConfiguration, []);
+            resolved.Add(new ContextoDocumentalCandidate { Radicado = candidate.Radicado, Tipo = candidate.Tipo,
+                NombreGabinete = candidate.NombreGabinete, CampoRadicado = field,
+                IdTareaWorkflow = candidate.IdTareaWorkflow, BusinessKey = candidate.BusinessKey });
+        }
+        return new(ContextoDocumentalQueryStatus.Ready, resolved);
+    }
+}
+
+public sealed class WorkflowContextResolver(IContextoDocumentalRepository repository) : IContextoDocumentalResolver
+{
+    public ContextoDocumentalResolutionSource Source => ContextoDocumentalResolutionSource.Workflow;
+    public Task<ContextoDocumentalQueryResult> ResolveAsync(ContextoDocumentalRequest request, CancellationToken cancellationToken) =>
+        repository.ResolveWorkflowAsync(request.Radicado, request.IdRutaWorkflow!.Value,
+            request.IdTareaWorkflow!.Value, request.DefaultWorkflowAlias!, request.DefaultAlias, cancellationToken);
+}

@@ -166,20 +166,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             perfContext,
                             () => _orchestrator.ExecuteAsync(context));
 
-                        var response = new AlmacenarDocumentoResponse
-                        {
-                            IdAlmacen = result.IdAlmacen,
-                            IdRegistroProduccionDocumental = result.IdRegistroProduccionDocumental,
-                            NombreArchivoFinal = result.NombreArchivoFinal,
-                            RequestId = requestId
-                        };
+                        var response = BuildResponse(result);
 
                         return new AppResponses<AlmacenarDocumentoResponse?>
                         {
                             success = true,
                             message = "OK",
                             data = response,
-                            meta = new AppMeta { Status = "success", RequestId = requestId },
+                            meta = new AppMeta { Status = "success", RequestId = requestId, ResponseVersion = "1.1" },
                             errors = Array.Empty<object>()
                         };
                     });
@@ -319,6 +313,71 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             return null;
         }
 
+        private static AlmacenarDocumentoResponse BuildResponse(AlmacenarDocumentoResult result)
+        {
+            return new AlmacenarDocumentoResponse
+            {
+                Documento = new AlmacenarDocumentoInfo
+                {
+                    IdAlmacen = result.IdAlmacen,
+                    IdRegistroProduccionDocumental = result.IdRegistroProduccionDocumental,
+                    NombreArchivoFinal = result.NombreArchivoFinal
+                },
+                AnexoRespuesta = BuildAnexoRespuestaResponse(result),
+                Indice = BuildIndiceResponse(result),
+                Workflow = BuildWorkflowResponse(result)
+            };
+        }
+
+        private static AlmacenarDocumentoAnexoRespuestaInfo? BuildAnexoRespuestaResponse(AlmacenarDocumentoResult result)
+        {
+            var report = result.AnexoRespuestaMutationReport;
+            if (report == null)
+            {
+                return null;
+            }
+
+            return new AlmacenarDocumentoAnexoRespuestaInfo
+            {
+                IdAnexoRespuesta = report.IdAnexoRespuesta,
+                IdRespuestaRadicado = report.IdRespuestaRadicado,
+                IdAlmacen = report.IdAlmacen,
+                NombreGabinete = report.NombreGabinete,
+                NombreArchivo = report.NombreArchivo,
+                Created = report.AnexoRespuestaCreated
+            };
+        }
+
+        private static AlmacenarDocumentoIndiceInfo? BuildIndiceResponse(AlmacenarDocumentoResult result)
+        {
+            if (!result.IndexResolved && string.IsNullOrWhiteSpace(result.IndexProviderKey))
+            {
+                return null;
+            }
+
+            return new AlmacenarDocumentoIndiceInfo
+            {
+                ProviderKey = result.IndexProviderKey ?? string.Empty,
+                Resolved = result.IndexResolved,
+                SourceTrace = result.IndexSourceTrace
+            };
+        }
+
+        private static AlmacenarDocumentoWorkflowInfo? BuildWorkflowResponse(AlmacenarDocumentoResult result)
+        {
+            if (!result.WorkflowLogInserted && result.IdTareaWorkflow == null && result.IdRutaWorkflow == null)
+            {
+                return null;
+            }
+
+            return new AlmacenarDocumentoWorkflowInfo
+            {
+                LogInserted = result.WorkflowLogInserted,
+                IdTareaWorkflow = result.IdTareaWorkflow,
+                IdRutaWorkflow = result.IdRutaWorkflow
+            };
+        }
+
         private static StorageContext BuildStorageContext(
             AlmacenarDocumentoRequest request,
             string defaultDbAlias,
@@ -367,9 +426,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 return;
             }
 
+            var effectiveResolved = CompleteResolvedExpedienteClaseDocumentoFromTrd(context, resolved);
+
             context.Command = CloneWithExpediente(
                 context.Command,
-                MergeExpediente(context.Command.StorageExpediente, resolved));
+                MergeExpediente(context.Command.StorageExpediente, effectiveResolved));
 
             _logger.LogInformation(
                 "CabinetIndex expediente aplicado requestId={RequestId} nombreGabinete={NombreGabinete} idExpediente={IdExpediente} sourceTrace={SourceTrace}",
@@ -377,6 +438,45 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 context.NombreGabinete,
                 resolved.IdExpediente,
                 context.CabinetIndexResolution?.SourceTrace);
+        }
+
+        private StorageExpedienteInputModel CompleteResolvedExpedienteClaseDocumentoFromTrd(
+            StorageContext context,
+            StorageExpedienteInputModel resolved)
+        {
+            var trdIdTipoDocumento = context.Command?.StorageTrd?.IdTipoDocumento;
+            if (resolved.IdClaseDocumento is > 0 || trdIdTipoDocumento is not > 0)
+            {
+                return resolved;
+            }
+
+            _logger.LogInformation(
+                "CabinetIndex IdClaseDocumento fallback aplicado requestId={RequestId} usuarioId={UsuarioId} fase={Fase} stage={Stage} durationMs={DurationMs} provider={Provider} nombreGabinete={NombreGabinete} idExpediente={IdExpediente} idClaseDocumento={IdClaseDocumento} source={Source} metaStatus={MetaStatus} errorCode={ErrorCode}",
+                context.RequestId,
+                context.UsuarioId,
+                "CabinetIndex",
+                "usecase.cabinetIndexResolvedExpedienteFallback",
+                0,
+                context.CabinetIndexResolution?.ProviderName,
+                context.NombreGabinete,
+                resolved.IdExpediente,
+                trdIdTipoDocumento.Value,
+                "StorageTrd.IdTipoDocumento",
+                "fallback",
+                null);
+
+            return new StorageExpedienteInputModel
+            {
+                IdExpediente = resolved.IdExpediente,
+                IdTipoExpediente = resolved.IdTipoExpediente,
+                IdTipoUnidadConservacion = resolved.IdTipoUnidadConservacion,
+                IdUnidadConservacion = resolved.IdUnidadConservacion,
+                IdTipoUnidadDocumental = resolved.IdTipoUnidadDocumental,
+                IdClaseDocumento = trdIdTipoDocumento.Value,
+                NombreExpediente = resolved.NombreExpediente,
+                ClaseDocumento = resolved.ClaseDocumento,
+                NombreUnidadConservacion = resolved.NombreUnidadConservacion
+            };
         }
 
         private static StorageExpedienteInputModel MergeExpediente(

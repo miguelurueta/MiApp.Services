@@ -10,6 +10,7 @@ using MiApp.Repository.Repositorio.Radicador.PlantillaRadicado;
 using MiApp.Repository.Repositorio.Radicador.PlantillaValidacion;
 using MiApp.Repository.Repositorio.Radicador.Tramite;
 using MiApp.Services.Service.Radicacion.PlantillaValidacion;
+using MiApp.Services.Service.Radicacion.Tramite.Configuracion;
 
 namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
 {
@@ -29,6 +30,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
         private readonly IPlantillaValidacionR _IPlantillaValidacionR;
         private readonly ICamposPlantillaValidacionR _CamposPlantillaValidacionR;
         private readonly IRaValoresCamposSeleccionPlantillaRadicadoR _IRaValoresCamposSeleccionPlantillaRadicadoR;
+        private readonly IRadicacionCampoFijoPolicyService _campoFijoPolicy;
         
         public PlantillaRadicacionL(
             ISystemPlantillaRadicadoR iSystemPlantillaRadicadoR,
@@ -40,7 +42,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             ICamposPlantillaValidacionR camposPlantillaValidacionR,
             IRaValoresCamposSeleccionPlantillaRadicadoR iRaValoresCamposSeleccionPlantillaRadicadoR
 ,
-            IPlantillaValidacionL plantillaValidacionL)
+            IPlantillaValidacionL plantillaValidacionL,
+            IRadicacionCampoFijoPolicyService? campoFijoPolicy = null)
         {
             _ISystemPlantillaRadicadoR = iSystemPlantillaRadicadoR;
             _IDetallePlantillaRadicadoR = iDetallePlantillaRadicadoR;
@@ -50,6 +53,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             _IPlantillaValidacionR = iPlantillaValidacionR;
             _CamposPlantillaValidacionR = camposPlantillaValidacionR;
             _IRaValoresCamposSeleccionPlantillaRadicadoR = iRaValoresCamposSeleccionPlantillaRadicadoR;
+            _campoFijoPolicy = campoFijoPolicy ?? new RadicacionCampoFijoPolicyService();
            
         }
 
@@ -172,6 +176,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                         }
                     }
                 }
+
+                var destinosValidacionDinamica = await ConstruirMetadataDestinosValidacionDinamica(
+                    CamposPlantillaValidacion,
+                    defaultDbAlias);
 
                 // =========================================================
                 // 4) Lista final de configuración de campos (respuesta)
@@ -362,7 +370,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     control_tip_correo = 0,
                     tipo_campo = "VARCHAR",
                     ComportamientoCampo = "AUTOCOMPLETE",
-                    max_leng_campo = 30,
+                    max_leng_campo = _campoFijoPolicy.ResolverMaxLengthOrDefault("Asunto", 60),
                     name_space_campo = "",
                     name_tab_control = "div_datos_registro_tramite",
                     dbms_control = defaultDbAlias,
@@ -373,7 +381,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     clas_service_control = "NA",
                     Tupcae_label = "",
                     Place_Holder = "",
-                    tooltipAyuda = "Digite el asunto en una descripción breve no mas de 30 caracteres",
+                    tooltipAyuda = "Digite el asunto en una descripción breve no mas de 60 caracteres",
                     error_gestion = "YES",
                     TagSesion = "CLASIFIC",
                     apiMethod = "ServiceSolicitaDatosAutoCompletePlantillaRadicado",
@@ -696,7 +704,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     control_tip_correo = 0,
                     tipo_campo = "VARCHAR",
                     ComportamientoCampo = "AUTOCOMPLETE",
-                    max_leng_campo = 40,
+                    max_leng_campo = _campoFijoPolicy.ResolverMaxLengthOrDefault("Anexos_Cor", 60),
                     name_space_campo = "",
                     name_tab_control = "",
                     dbms_control = defaultDbAlias,
@@ -813,6 +821,8 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 // =========================================================
                 // 14) Return final (igual VB)
                 // =========================================================
+                AplicarMetadataDestinosValidacionDinamica(ClassConfiguracionGeneralCampos, destinosValidacionDinamica);
+
                 return new AppResponses<List<Class_config_general_service>>
                 {
                     success = true,
@@ -843,6 +853,78 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     },
                     data = null
                 };
+            }
+        }
+
+        private async Task<Dictionary<string, (string CampoOrigen, int IdScript)>> ConstruirMetadataDestinosValidacionDinamica(
+            List<validacion_plantilla>? scriptsValidacion,
+            string defaultDbAlias)
+        {
+            var destinos = new Dictionary<string, (string CampoOrigen, int IdScript)>(StringComparer.OrdinalIgnoreCase);
+
+            if (scriptsValidacion == null || scriptsValidacion.Count == 0)
+            {
+                return destinos;
+            }
+
+            foreach (var script in scriptsValidacion.Where(x => x.ID_SCRIPT > 0 && x.ESTADO_ESCRIPT == 1))
+            {
+                var relaciones = await _IPlantillaValidacionR.SolicitaRelacionCamposValidacionDinamica(
+                    script.ID_SCRIPT,
+                    defaultDbAlias);
+
+                if (!relaciones.Success || relaciones.Data == null)
+                {
+                    continue;
+                }
+
+                foreach (var relacion in relaciones.Data)
+                {
+                    if (string.IsNullOrWhiteSpace(relacion.Campo_Destino_Plan_Radic))
+                    {
+                        continue;
+                    }
+
+                    if (!string.Equals(
+                            relacion.Campo_Destino_Plan_Radic,
+                            script.Campo_Plantilla,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    destinos[relacion.Campo_Destino_Plan_Radic] = (script.Campo_Plantilla, script.ID_SCRIPT);
+                }
+            }
+
+            return destinos;
+        }
+
+        private static void AplicarMetadataDestinosValidacionDinamica(
+            List<Class_config_general_service> campos,
+            Dictionary<string, (string CampoOrigen, int IdScript)> destinos)
+        {
+            if (destinos.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var campo in campos)
+            {
+                if (string.IsNullOrWhiteSpace(campo.name_campo))
+                {
+                    continue;
+                }
+
+                if (!destinos.TryGetValue(campo.name_campo, out var metadata))
+                {
+                    continue;
+                }
+
+                campo.disable_campo = 1;
+                campo.validacionDinamicaDestino = true;
+                campo.validacionDinamicaOrigen = metadata.CampoOrigen;
+                campo.idScriptOrigen = metadata.IdScript;
             }
         }
     }

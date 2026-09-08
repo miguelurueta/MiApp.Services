@@ -126,6 +126,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
                 systemRow.NumPagCarp);
             
             var reservation = _identityPolicy.Calculate(systemRow, paginasDocumento);
+            LogFolderPolicyWarningIfNeeded(context, systemRow, reservation, paginasDocumento);
 
             var identityPerfContext = perfContext.WithStorageIdentity(
                 reservation.Identity.IdAlmacen,
@@ -217,6 +218,32 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Ident
             }
 
             return paginasDocumento;
+        }
+
+        private void LogFolderPolicyWarningIfNeeded(
+            StorageContext context,
+            SystemStorageRow systemRow,
+            StorageIdentityReservationResult reservation,
+            int paginasDocumento)
+        {
+            if (reservation.WarnNumeroCarpetaDesde <= 0 || reservation.NewFolder < reservation.WarnNumeroCarpetaDesde)
+            {
+                return;
+            }
+
+            _logger.LogWarning(
+                "Storage folder rotation warning: folder number near limit requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete} disco={Disco} carpetaActual={CarpetaActual} carpetaNueva={CarpetaNueva} numPagCarpActual={NumPagCarpActual} paginasDocumento={PaginasDocumento} maxPaginasPorCarpeta={MaxPaginasPorCarpeta} maxNumeroCarpeta={MaxNumeroCarpeta} warnNumeroCarpetaDesde={WarnNumeroCarpetaDesde}",
+                context.RequestId,
+                context.UsuarioId,
+                context.NombreGabinete,
+                systemRow.Disco,
+                reservation.PreviousFolder,
+                reservation.NewFolder,
+                reservation.PreviousFolderPages,
+                paginasDocumento,
+                reservation.MaxPaginasPorCarpeta,
+                reservation.MaxNumeroCarpeta,
+                reservation.WarnNumeroCarpetaDesde);
         }
     }
 }

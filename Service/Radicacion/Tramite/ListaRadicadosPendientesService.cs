@@ -18,6 +18,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         Task<AppResponses<DynamicUiTableDto>> SolicitaListaRadicadosPendientes(
             int idUsuarioGestion,
             string defaultDbAlias);
+
+        /// <summary>
+        /// Obtiene la lista de radicados pendientes con request AppTable server-side.
+        /// </summary>
+        Task<AppResponses<DynamicUiTableDto>> SolicitaListaRadicadosPendientes(
+            int idUsuarioGestion,
+            string defaultDbAlias,
+            DynamicUiTableQueryRequestDto request);
     }
 
     public sealed class ListaRadicadosPendientesService : IListaRadicadosPendientesService
@@ -46,6 +54,26 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             int idUsuarioGestion,
             string defaultDbAlias)
         {
+            return await SolicitaListaRadicadosPendientes(
+                idUsuarioGestion,
+                defaultDbAlias,
+                new DynamicUiTableQueryRequestDto
+                {
+                    TableId = "lista-radicados-pendientes",
+                    Page = 1,
+                    PageSize = 0,
+                    SortField = "id_estado_radicado",
+                    SortDir = "desc",
+                    IncludeConfig = true,
+                    UseColumnConfigFromDb = false
+                });
+        }
+
+        public async Task<AppResponses<DynamicUiTableDto>> SolicitaListaRadicadosPendientes(
+            int idUsuarioGestion,
+            string defaultDbAlias,
+            DynamicUiTableQueryRequestDto request)
+        {
             if (idUsuarioGestion <= 0)
             {
                 return Validation("idUsuarioGestion", "IdUsuarioGestion requerido");
@@ -58,6 +86,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
             try
             {
+                var effectiveRequest = NormalizeRequest(request, defaultDbAlias);
                 var usuarioGestion = await _remitDestInternoRepository
                     .SolicitaEstructuraIdUsuarioGestion(idUsuarioGestion, defaultDbAlias);
 
@@ -85,7 +114,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 var lista = await _radicadosPendientesRepository.SolicitaListaRadicadosPendientes(
                     plantilla.data.id_Plantilla,
                     idUsuarioRadicacion,
-                    defaultDbAlias);
+                    defaultDbAlias,
+                    effectiveRequest.PageSize > 0 ? effectiveRequest.PageSize : null,
+                    effectiveRequest.PageSize > 0 ? (effectiveRequest.Page - 1) * effectiveRequest.PageSize : null,
+                    effectiveRequest.Search,
+                    effectiveRequest.SortField,
+                    effectiveRequest.SortDir);
 
                 if (!lista.success)
                 {
@@ -98,27 +132,46 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                if (lista.data == null || lista.data.Count == 0)
+                List<ListaRadicadosPendientesDto> dto = lista.data == null || lista.data.Count == 0
+                    ? []
+                    : _mapper.Map<List<ListaRadicadosPendientesDto>>(lista.data);
+                var total = dto.Count;
+                if (effectiveRequest.PageSize > 0)
+                {
+                    var count = await _radicadosPendientesRepository.CuentaListaRadicadosPendientes(
+                        plantilla.data.id_Plantilla,
+                        idUsuarioRadicacion,
+                        defaultDbAlias,
+                        effectiveRequest.Search);
+
+                    if (!count.success)
+                    {
+                        return new AppResponses<DynamicUiTableDto>
+                        {
+                            success = false,
+                            message = count.message,
+                            errors = count.errors,
+                            data = null!
+                        };
+                    }
+
+                    total = count.data;
+                }
+                else if (dto.Count == 0)
                 {
                     return SuccessNoResults();
                 }
 
-                var dto = _mapper.Map<List<ListaRadicadosPendientesDto>>(lista.data);
+                if (effectiveRequest.PageSize <= 0)
+                {
+                    effectiveRequest.PageSize = Math.Max(dto.Count, 1);
+                }
+
                 var table = await _dynamicUiTableBuilder.BuildAsync(new DynamicUiTableBuildInput
                 {
-                    Request = new DynamicUiTableQueryRequestDto
-                    {
-                        TableId = "lista-radicados-pendientes",
-                        DefaultDbAlias = defaultDbAlias,
-                        Page = 1,
-                        PageSize = dto.Count,
-                        SortField = "consecutivo_radicado",
-                        SortDir = "desc",
-                        IncludeConfig = true,
-                        UseColumnConfigFromDb = false
-                    },
+                    Request = effectiveRequest,
                     Rows = dto.Cast<object>().ToList(),
-                    Total = dto.Count,
+                    Total = total,
                     Actions = [],
                     CellActions = BuildCellActions(),
                     Columns = BuildColumns(),
@@ -177,6 +230,41 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             data = null!
         };
 
+        private static DynamicUiTableQueryRequestDto NormalizeRequest(
+            DynamicUiTableQueryRequestDto? request,
+            string defaultDbAlias)
+        {
+            var effective = request ?? new DynamicUiTableQueryRequestDto();
+            effective.TableId = string.IsNullOrWhiteSpace(effective.TableId)
+                ? "lista-radicados-pendientes"
+                : effective.TableId;
+            effective.DefaultDbAlias = defaultDbAlias;
+            effective.Page = effective.Page <= 0 ? 1 : effective.Page;
+            effective.PageSize = effective.PageSize < 0 ? 25 : Math.Min(effective.PageSize, 100);
+            effective.Search = effective.Search?.Trim() ?? string.Empty;
+            effective.SortField = NormalizeSortField(effective.SortField);
+            effective.SortDir = string.Equals(effective.SortDir, "asc", StringComparison.OrdinalIgnoreCase)
+                ? "asc"
+                : "desc";
+            effective.IncludeConfig = true;
+            effective.UseColumnConfigFromDb = false;
+            return effective;
+        }
+
+        private static string NormalizeSortField(string sortField)
+        {
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "id_estado_radicado",
+                "consecutivo_radicado",
+                "remitente",
+                "tramite",
+                "fecha_registro"
+            };
+
+            return allowed.Contains(sortField) ? sortField : "id_estado_radicado";
+        }
+
         private static List<UiColumnDto> BuildColumns() =>
         [
             new UiColumnDto
@@ -193,6 +281,18 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             },
             new UiColumnDto
             {
+                Key = "id_tarea_workflow",
+                ColumnName = "id_tarea_workflow",
+                HeaderName = "IdTareaWorkflow",
+                DataType = "number",
+                RenderType = "hidden",
+                Visible = false,
+                Sortable = false,
+                Order = 2,
+                Width = 0
+            },
+            new UiColumnDto
+            {
                 Key = "consecutivo_radicado",
                 ColumnName = "consecutivo_radicado",
                 HeaderName = "Numero Radicado",
@@ -200,7 +300,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 RenderType = "grid_text",
                 Visible = true,
                 Sortable = true,
-                Order = 2,
+                Order = 3,
                 Width = 180
             },
             new UiColumnDto
@@ -212,7 +312,19 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 RenderType = "grid_text",
                 Visible = true,
                 Sortable = true,
-                Order = 3,
+                Order = 4,
+                Width = 220
+            },
+            new UiColumnDto
+            {
+                Key = "tramite",
+                ColumnName = "tramite",
+                HeaderName = "Tramite",
+                DataType = "text",
+                RenderType = "grid_text",
+                Visible = true,
+                Sortable = true,
+                Order = 5,
                 Width = 220
             },
             new UiColumnDto
@@ -224,7 +336,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 RenderType = "grid_date",
                 Visible = true,
                 Sortable = true,
-                Order = 4,
+                Order = 6,
                 Width = 140
             }
         ];
@@ -247,7 +359,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         RowIdField = "id_estado_radicado",
                         PayloadFields = new Dictionary<string, string>
                         {
-                            ["id_estado_radicado"] = "id_estado_radicado"
+                            ["id_estado_radicado"] = "id_estado_radicado",
+                            ["id_tarea_workflow"] = "id_tarea_workflow",
+                            ["consecutivo_radicado"] = "consecutivo_radicado"
                         }
                     }
                 }
