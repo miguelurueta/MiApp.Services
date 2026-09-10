@@ -161,13 +161,20 @@ public sealed class RadicacionContextResolver(IContextoDocumentalRepository repo
     {
         var result = await repository.ResolveRadicacionAsync(request.Radicado, request.Tipo, request.DefaultAlias, cancellationToken);
         if (result.Status != ContextoDocumentalQueryStatus.Ready) return result;
-        var resolved = new List<ContextoDocumentalCandidate>();
-        foreach (var candidate in result.Candidates)
+        var candidates = result.Candidates
+            .GroupBy(candidate => $"{candidate.Radicado}|{candidate.Tipo}|{candidate.NombreGabinete}|{candidate.IdTareaWorkflow}",
+                StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .ToArray();
+        var resolved = new List<ContextoDocumentalCandidate>(candidates.Length);
+        foreach (var candidate in candidates)
         {
-            var field = await repository.ResolveCampoRadicadoAsync(candidate.NombreGabinete, request.DefaultAlias, cancellationToken);
-            if (field is null) return new(ContextoDocumentalQueryStatus.InvalidConfiguration, []);
+            var hasRelationField = await repository.HasDocumentRelationFieldAsync(
+                candidate.NombreGabinete, request.DefaultAlias, cancellationToken);
+            if (!hasRelationField) return new(ContextoDocumentalQueryStatus.InvalidConfiguration, []);
             resolved.Add(new ContextoDocumentalCandidate { Radicado = candidate.Radicado, Tipo = candidate.Tipo,
-                NombreGabinete = candidate.NombreGabinete, CampoRadicado = field,
+                NombreGabinete = candidate.NombreGabinete,
+                CampoRadicado = ContextoDocumentalPolicyCatalog.DocumentRelationField,
                 IdTareaWorkflow = candidate.IdTareaWorkflow, BusinessKey = candidate.BusinessKey });
         }
         return new(ContextoDocumentalQueryStatus.Ready, resolved);
