@@ -1,10 +1,10 @@
-using System.Text.RegularExpressions;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.Documentos.ListaDocumentosRadicados;
 using MiApp.DTOs.DTOs.UI.MuiTable;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.ContextoDocumental;
 using MiApp.Repository.Repositorio.GestorDocumental.Documentos.ListaDocumentosRadicados;
+using MiApp.Services.Service.GestorDocumental.ContextoDocumental;
 using MiApp.Services.Service.GestorDocumental.EliminarDocumento.Restriction;
 using Microsoft.Extensions.Logging;
 
@@ -17,6 +17,14 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             int idUsuarioGestion,
             string defaultDbAlias);
 
+        Task<AppResponses<object>> SolicitaListaDocumentosRadicadosTreeAsync(
+            ListaDocumentosRadicadosTreeQueryRequestDto req,
+            int idUsuarioGestion,
+            string defaultDbAlias,
+            string? defaultWorkflowDbAlias,
+            string requestId,
+            CancellationToken cancellationToken);
+
         Task<AppResponses<ListaDocumentosRadicadosTreeMutationResultDto?>> EjecutaAccionListaDocumentosRadicadosTreeAsync(
             ListaDocumentosRadicadosTreeActionRequestDto req,
             int idUsuarioGestion,
@@ -25,22 +33,17 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
 
     public sealed class ListaDocumentosRadicadoService : IListaDocumentosRadicadoService
     {
-        private static readonly Regex NombreGabineteRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled);
-        private static readonly HashSet<string> DocumentRelationScopeWhitelist = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "documentsOnly",
-            "includeResponseAttachments",
-            "responseAttachmentsOnly"
-        };
-
         private readonly IListaDocumentosRadicadosRepository _repository;
+        private readonly IContextoDocumentalRadicadoService _contextService;
         private readonly ILogger<ListaDocumentosRadicadoService> _logger;
 
         public ListaDocumentosRadicadoService(
             IListaDocumentosRadicadosRepository repository,
-            ILogger<ListaDocumentosRadicadoService> logger)
+            ILogger<ListaDocumentosRadicadoService> logger,
+            IContextoDocumentalRadicadoService contextService)
         {
             _repository = repository;
+            _contextService = contextService;
             _logger = logger;
         }
 
@@ -48,6 +51,21 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             ListaDocumentosRadicadosTreeQueryRequestDto req,
             int idUsuarioGestion,
             string defaultDbAlias)
+        {
+            if (req != null && string.IsNullOrWhiteSpace(req.ResolutionSource))
+                req.ResolutionSource = ContextoDocumentalResolutionSource.Radicacion.ToString();
+            return await SolicitaListaDocumentosRadicadosTreeAsync(
+                    req, idUsuarioGestion, defaultDbAlias, null, Guid.NewGuid().ToString("N"), CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<AppResponses<object>> SolicitaListaDocumentosRadicadosTreeAsync(
+            ListaDocumentosRadicadosTreeQueryRequestDto req,
+            int idUsuarioGestion,
+            string defaultDbAlias,
+            string? defaultWorkflowDbAlias,
+            string requestId,
+            CancellationToken cancellationToken)
         {
             try
             {
@@ -64,6 +82,11 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                         req?.Radicado);
                     return validationError;
                 }
+
+                var contextError = await RevalidateContextAsync(
+                    req, idUsuarioGestion, defaultDbAlias, defaultWorkflowDbAlias, requestId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (contextError != null) return contextError;
 
                 _logger.LogInformation(
                     "ListaDocumentosRadicados query iniciada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, documentRelationScope={DocumentRelationScope}, enablePagination={EnablePagination}, page={Page}, pageSize={PageSize}",
@@ -91,8 +114,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     };
                 }
 
-                var hasValidSourceModule = DeleteSourceModuleCatalog.TryNormalize(req.SourceModule, out var sourceModule);
-                req.SourceModule = hasValidSourceModule ? sourceModule : string.Empty;
+                req.SourceModule = ContextoDocumentalPolicyCatalog.ConsultaSourceModule;
 
                 var totalRecords = repoResult.data?.TotalRecords ?? 0;
                 var rows = MapRows(repoResult.data?.Rows, req.ViewMode, req.NombreGabinete, req.SourceModule);
@@ -107,7 +129,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 object payload;
                 if (req.IncludeConfig)
                 {
-                    payload = BuildTable(req, rows, totalRecords, hasValidSourceModule);
+                    payload = BuildTable(req, rows, totalRecords, false);
                 }
                 else
                 {
@@ -136,7 +158,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     req.Radicado,
                     req.DocumentRelationScope,
                     req.SourceModule,
-                    hasValidSourceModule,
+                    false,
                     req.EnablePagination ?? true,
                     rows.Count,
                     totalRecords);
@@ -236,6 +258,27 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 || string.Equals(viewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase);
         }
 
+        private async Task<AppResponses<object>?> RevalidateContextAsync(
+            ListaDocumentosRadicadosTreeQueryRequestDto req,
+            int idUsuarioGestion,
+            string defaultDbAlias,
+            string? defaultWorkflowDbAlias,
+            string requestId,
+            CancellationToken cancellationToken)
+        {
+            var result = await _contextService.ResolveAsync(new ContextoDocumentalRequest(
+                req.Radicado, req.SourceModule, req.ResolutionSource, req.Tipo,
+                req.IdRutaWorkflow, req.IdTareaWorkflow, idUsuarioGestion, defaultDbAlias,
+                defaultWorkflowDbAlias, requestId), cancellationToken).ConfigureAwait(false);
+            if (!result.Success || result.Data is null)
+                return Validation("ResolutionSource", "No fue posible resolver un contexto documental valido");
+
+            req.NombreGabinete = result.Data.NombreGabinete;
+            req.CampoRadicado = result.Data.CampoRadicado;
+
+            return null;
+        }
+
         private static AppResponses<object>? ValidateAndNormalizeQueryRequest(
             ListaDocumentosRadicadosTreeQueryRequestDto? req,
             int idUsuarioGestion,
@@ -260,8 +303,12 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             req.NombreGabinete = req.NombreGabinete?.Trim() ?? string.Empty;
             req.CampoRadicado = req.CampoRadicado?.Trim() ?? string.Empty;
             req.Radicado = req.Radicado?.Trim() ?? string.Empty;
+            req.ResolutionSource = req.ResolutionSource?.Trim() ?? string.Empty;
+            req.Tipo = string.IsNullOrWhiteSpace(req.Tipo) ? null : req.Tipo.Trim();
             req.TableId = req.TableId?.Trim() ?? string.Empty;
-            req.SourceModule = req.SourceModule?.Trim() ?? string.Empty;
+            req.SourceModule = string.IsNullOrWhiteSpace(req.SourceModule)
+                ? ContextoDocumentalPolicyCatalog.ConsultaSourceModule
+                : req.SourceModule.Trim();
             req.DocumentRelationScope = string.IsNullOrWhiteSpace(req.DocumentRelationScope)
                 ? "documentsOnly"
                 : req.DocumentRelationScope.Trim();
@@ -286,37 +333,24 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 return Validation("StructuredFilters", "StructuredFilters requerido");
             }
 
-            if (string.IsNullOrWhiteSpace(req.NombreGabinete))
-            {
-                return Validation("NombreGabinete", "NombreGabinete requerido");
-            }
-
-            if (!NombreGabineteRegex.IsMatch(req.NombreGabinete))
-            {
-                return Validation("NombreGabinete", "NombreGabinete invalido");
-            }
-
-            if (string.IsNullOrWhiteSpace(req.CampoRadicado))
-            {
-                return Validation("CampoRadicado", "CampoRadicado requerido");
-            }
-
-            if (!ContextoDocumentalPolicyCatalog.IsAllowedRadicadoField(req.CampoRadicado))
-            {
-                return Validation("CampoRadicado", "CampoRadicado invalido");
-            }
-
             if (string.IsNullOrWhiteSpace(req.Radicado))
             {
                 return Validation("Radicado", "Radicado requerido");
             }
 
-            if (!DocumentRelationScopeWhitelist.Contains(req.DocumentRelationScope))
+            if (!Enum.TryParse<ContextoDocumentalResolutionSource>(req.ResolutionSource, true, out _))
+                return Validation("ResolutionSource", "ResolutionSource requerido o invalido");
+
+            if (!string.Equals(req.SourceModule, ContextoDocumentalPolicyCatalog.ConsultaSourceModule,
+                    StringComparison.OrdinalIgnoreCase))
+                return Validation("SourceModule", "SourceModule invalido");
+
+            if (!string.Equals(req.DocumentRelationScope, ContextoDocumentalPolicyCatalog.DocumentsOnlyScope,
+                    StringComparison.OrdinalIgnoreCase))
             {
                 return Validation("DocumentRelationScope", "DocumentRelationScope invalido");
             }
 
-            req.CampoRadicado = req.CampoRadicado.ToUpperInvariant();
             return null;
         }
 
@@ -332,9 +366,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             foreach (var row in data ?? [])
             {
                 var rowId = $"doc-{row.ID}";
-                var canDelete = row.ID > 0
-                    && !string.IsNullOrWhiteSpace(gabinete)
-                    && !string.IsNullOrWhiteSpace(source);
+                const bool canDelete = false;
                 rows.Add(new UiRowDto
                 {
                     Id = rowId,
