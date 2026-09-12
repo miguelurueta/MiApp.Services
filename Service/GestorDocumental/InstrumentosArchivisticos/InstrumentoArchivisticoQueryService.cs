@@ -19,6 +19,37 @@ public sealed class InstrumentoArchivisticoQueryService : IInstrumentoArchivisti
         catch (UnauthorizedAccessException ex) { return InstrumentoArchivisticoErrorResponseFactory.Build<InstrumentoArchivisticoDetalleDto>(InstrumentoArchivisticoErrorCatalog.ScopeUnresolved, requestId, ex.Message); }
         catch (Exception ex) { return InstrumentoArchivisticoErrorResponseFactory.Build<InstrumentoArchivisticoDetalleDto>(InstrumentoArchivisticoErrorCatalog.ReadFailed, requestId, ex.Message); }
     }
+    public async Task<AppResponses<IReadOnlyList<InstrumentoArchivisticoSerieDto>>> ListSeriesAsync(int idInstrumento, string alias, string requestId)
+    {
+        if (idInstrumento <= 0)
+            return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.IdInvalid, requestId);
+        try
+        {
+            var scope = await _scopePolicy.ResolveAsync(alias);
+            var instrument = await _repository.GetByIdAsync(idInstrumento, alias);
+            if (instrument is null || (!scope.EsGlobal && instrument.IdOrganigrama != scope.IdOrganigrama))
+                return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.NotFound, requestId);
+            var rows = await _repository.ListSeriesAsync(idInstrumento, scope.EsGlobal ? null : scope.AuthorizedAreaIds, alias);
+            var data = rows.Select(x => new InstrumentoArchivisticoSerieDto
+            {
+                IdSerie = x.IdSerie,
+                CodigoSerie = x.ConsecutivoSerie.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                NombreSerie = x.NombreSerie ?? string.Empty,
+                IdInstrumento = x.IdInstrumento,
+                IdArea = x.IdArea,
+                Seleccionable = x.EstadoPublicoSerie == 1
+            }).ToList();
+            return Ok<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(data, requestId);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.ScopeUnresolved, requestId, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.SeriesListFailed, requestId, ex.Message);
+        }
+    }
     private static InstrumentoArchivisticoDto Map(InstrumentoArchivisticoRow row, string scope) => new() { IdInstrumento = row.IdInstrumento, NombreInstrumento = row.NombreInstrumento ?? string.Empty, IdTipoInstrumento = row.IdTipoInstrumento, TipoInstrumento = row.IdTipoInstrumento switch { 1 => "TRD", 2 => "TVD", _ => "DESCONOCIDO" }, IdOrganigrama = row.IdOrganigrama, Activo = row.EstadoInstrumento == 1, ScopeEfectivo = scope };
     private static AppResponses<T> Ok<T>(T data, string id) => new() { success = true, message = "OK", data = data, errors = [], meta = new AppMeta { Status = "success", RequestId = id } };
 }

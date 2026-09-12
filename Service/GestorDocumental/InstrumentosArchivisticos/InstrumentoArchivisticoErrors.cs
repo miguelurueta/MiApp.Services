@@ -11,6 +11,7 @@ public static class InstrumentoArchivisticoErrorCatalog
     public const string NotFound = "INSTRUMENTO_NOT_FOUND";
     public const string ListFailed = "INSTRUMENTO_LIST_FAILED";
     public const string ReadFailed = "INSTRUMENTO_READ_FAILED";
+    public const string SeriesListFailed = "INSTRUMENTO_SERIES_LIST_FAILED";
 
     private static readonly IReadOnlyDictionary<string, InstrumentoArchivisticoErrorDescriptor> Items =
         new[]
@@ -19,7 +20,8 @@ public static class InstrumentoArchivisticoErrorCatalog
             D(IdInvalid, "Validation", "idInstrumento", "El identificador del instrumento no es válido.", 400, "invalid_request"),
             D(NotFound, "NotFound", "idInstrumento", "El instrumento no existe.", 404, "not_found"),
             D(ListFailed, "Infrastructure", "instrumentos", "No fue posible consultar los instrumentos archivísticos.", 500, "error"),
-            D(ReadFailed, "Infrastructure", "instrumento", "No fue posible consultar el instrumento archivístico.", 500, "error")
+            D(ReadFailed, "Infrastructure", "instrumento", "No fue posible consultar el instrumento archivístico.", 500, "error"),
+            D(SeriesListFailed, "Infrastructure", "series", "No fue posible consultar las series del instrumento archivístico.", 500, "error")
         }.ToDictionary(x => x.Code, StringComparer.Ordinal);
 
     public static InstrumentoArchivisticoErrorDescriptor Resolve(string? code) =>
