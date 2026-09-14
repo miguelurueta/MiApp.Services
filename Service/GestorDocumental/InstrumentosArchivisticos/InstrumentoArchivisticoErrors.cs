@@ -13,6 +13,15 @@ public static class InstrumentoArchivisticoErrorCatalog
     public const string ReadFailed = "INSTRUMENTO_READ_FAILED";
     public const string SeriesListFailed = "INSTRUMENTO_SERIES_LIST_FAILED";
     public const string CyclesListFailed = "INSTRUMENTO_CYCLES_LIST_FAILED";
+    public const string ContextUnresolved = "INSTRUMENTO_CONTEXT_UNRESOLVED";
+    public const string SeriesIdInvalid = "INSTRUMENTO_SERIE_ID_INVALID";
+    public const string SubSeriesIdInvalid = "INSTRUMENTO_SUBSERIE_ID_INVALID";
+    public const string FechaBaseRequired = "INSTRUMENTO_FECHA_BASE_REQUIRED";
+    public const string FechaBaseInvalid = "INSTRUMENTO_FECHA_BASE_INVALID";
+    public const string SeriesNotFound = "INSTRUMENTO_SERIE_NOT_FOUND";
+    public const string SubSeriesNotFound = "INSTRUMENTO_SUBSERIE_NOT_FOUND";
+    public const string TypeUnsupported = "INSTRUMENTO_TYPE_UNSUPPORTED";
+    public const string RetentionReadFailed = "INSTRUMENTO_RETENCION_READ_FAILED";
 
     private static readonly IReadOnlyDictionary<string, InstrumentoArchivisticoErrorDescriptor> Items =
         new[]
@@ -23,7 +32,16 @@ public static class InstrumentoArchivisticoErrorCatalog
             D(ListFailed, "Infrastructure", "instrumentos", "No fue posible consultar los instrumentos archivísticos.", 500, "error"),
             D(ReadFailed, "Infrastructure", "instrumento", "No fue posible consultar el instrumento archivístico.", 500, "error"),
             D(SeriesListFailed, "Infrastructure", "series", "No fue posible consultar las series del instrumento archivístico.", 500, "error"),
-            D(CyclesListFailed, "Infrastructure", "cycles", "No fue posible consultar los ciclos del instrumento archivístico.", 500, "error")
+            D(CyclesListFailed, "Infrastructure", "cycles", "No fue posible consultar los ciclos del instrumento archivístico.", 500, "error"),
+            D(ContextUnresolved, "Security", "context", "No fue posible resolver el contexto del usuario.", 403, "forbidden"),
+            D(SeriesIdInvalid, "Validation", "idSerie", "El identificador de la serie no es válido.", 400, "invalid_request"),
+            D(SubSeriesIdInvalid, "Validation", "idSubSerie", "El identificador de la subserie no es válido.", 400, "invalid_request"),
+            D(FechaBaseRequired, "Validation", "fechaBase", "La fecha base es obligatoria.", 400, "invalid_request"),
+            D(FechaBaseInvalid, "Validation", "fechaBase", "La fecha base debe usar el formato yyyy-MM-dd.", 400, "invalid_request"),
+            D(SeriesNotFound, "NotFound", "idSerie", "La serie no existe o no pertenece al instrumento.", 404, "not_found"),
+            D(SubSeriesNotFound, "NotFound", "idSubSerie", "La subserie no existe o no pertenece a la serie.", 404, "not_found"),
+            D(TypeUnsupported, "Business", "idTipoInstrumento", "El tipo de instrumento no admite cálculo de retención.", 422, "unprocessable"),
+            D(RetentionReadFailed, "Infrastructure", "retencion", "No fue posible calcular la retención archivística.", 500, "error")
         }.ToDictionary(x => x.Code, StringComparer.Ordinal);
 
     public static InstrumentoArchivisticoErrorDescriptor Resolve(string? code) =>
