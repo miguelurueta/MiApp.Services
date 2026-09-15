@@ -166,7 +166,8 @@ public sealed class RadicacionContextResolver(IContextoDocumentalRepository repo
     public async Task<ContextoDocumentalQueryResult> ResolveAsync(ContextoDocumentalRequest request, CancellationToken cancellationToken)
     {
         var result = await repository.ResolveRadicacionAsync(
-            request.Radicado, request.Tipo, request.UsuarioRadicadorId!.Value, request.DefaultAlias, cancellationToken);
+            request.Radicado, request.Tipo, request.DefaultAlias, cancellationToken,
+            request.UsuarioRadicadorId!.Value);
         if (result.Status != ContextoDocumentalQueryStatus.Ready) return result;
         var candidates = result.Candidates
             .GroupBy(candidate => $"{candidate.Radicado}|{candidate.Tipo}|{candidate.NombreGabinete}|{candidate.IdTareaWorkflow}",
@@ -194,5 +195,5 @@ public sealed class WorkflowContextResolver(IContextoDocumentalRepository reposi
     public Task<ContextoDocumentalQueryResult> ResolveAsync(ContextoDocumentalRequest request, CancellationToken cancellationToken) =>
         repository.ResolveWorkflowAsync(request.Radicado, request.IdRutaWorkflow!.Value,
             request.IdTareaWorkflow!.Value, request.DefaultWorkflowAlias!, request.DefaultAlias,
-            request.UsuarioLogin!, cancellationToken);
+            cancellationToken, request.UsuarioLogin!);
 }
