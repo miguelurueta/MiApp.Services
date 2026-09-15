@@ -23,7 +23,9 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             string defaultDbAlias,
             string? defaultWorkflowDbAlias,
             string requestId,
-            CancellationToken cancellationToken);
+            CancellationToken cancellationToken,
+            string? usuarioLogin = null,
+            int? usuarioRadicadorId = null);
 
         Task<AppResponses<ListaDocumentosRadicadosTreeMutationResultDto?>> EjecutaAccionListaDocumentosRadicadosTreeAsync(
             ListaDocumentosRadicadosTreeActionRequestDto req,
@@ -65,10 +67,17 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             string defaultDbAlias,
             string? defaultWorkflowDbAlias,
             string requestId,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? usuarioLogin = null,
+            int? usuarioRadicadorId = null)
         {
             try
             {
+                if (req is not null)
+                {
+                    req.SourceModule = ContextoDocumentalPolicyCatalog.ConsultaSourceModule;
+                    req.DocumentRelationScope = ContextoDocumentalPolicyCatalog.DocumentsOnlyScope;
+                }
                 var validationError = ValidateAndNormalizeQueryRequest(req, idUsuarioGestion, defaultDbAlias);
                 if (validationError != null)
                 {
@@ -84,7 +93,8 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 }
 
                 var contextError = await RevalidateContextAsync(
-                    req, idUsuarioGestion, defaultDbAlias, defaultWorkflowDbAlias, requestId, cancellationToken)
+                    req, idUsuarioGestion, defaultDbAlias, defaultWorkflowDbAlias, requestId, cancellationToken,
+                    usuarioLogin, usuarioRadicadorId)
                     .ConfigureAwait(false);
                 if (contextError != null) return contextError;
 
@@ -264,12 +274,14 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             string defaultDbAlias,
             string? defaultWorkflowDbAlias,
             string requestId,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? usuarioLogin,
+            int? usuarioRadicadorId)
         {
             var result = await _contextService.ResolveAsync(new ContextoDocumentalRequest(
                 req.Radicado, req.SourceModule, req.ResolutionSource, req.Tipo,
                 req.IdRutaWorkflow, req.IdTareaWorkflow, idUsuarioGestion, defaultDbAlias,
-                defaultWorkflowDbAlias, requestId), cancellationToken).ConfigureAwait(false);
+                defaultWorkflowDbAlias, requestId, usuarioLogin, usuarioRadicadorId), cancellationToken).ConfigureAwait(false);
             if (!result.Success || result.Data is null)
                 return Validation("ResolutionSource", "No fue posible resolver un contexto documental valido");
 
@@ -354,11 +366,12 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             return null;
         }
 
-        private static List<UiRowDto> MapRows(
+        internal static List<UiRowDto> MapRows(
             IEnumerable<ListaDocumentosRadicadosLegacyRowDto>? data,
             string viewMode,
             string? nombreGabinete,
-            string? sourceModule)
+            string? sourceModule,
+            IReadOnlyDictionary<long, bool>? deleteCapabilities = null)
         {
             var rows = new List<UiRowDto>();
             var gabinete = nombreGabinete?.Trim() ?? string.Empty;
@@ -366,7 +379,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             foreach (var row in data ?? [])
             {
                 var rowId = $"doc-{row.ID}";
-                const bool canDelete = false;
+                var canDelete = deleteCapabilities?.TryGetValue(row.ID, out var allowed) == true && allowed;
                 rows.Add(new UiRowDto
                 {
                     Id = rowId,
@@ -400,20 +413,23 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             return rows;
         }
 
-        private static DynamicUiTableDto BuildTable(
+        internal static DynamicUiTableDto BuildTable(
             ListaDocumentosRadicadosTreeQueryRequestDto req,
             List<UiRowDto> rows,
             int totalRecords,
-            bool deleteActionsAvailable)
+            bool deleteActionsAvailable,
+            bool addActionsAvailable = true)
         {
             var enablePagination = req.EnablePagination ?? true;
             var enableColumnFilters = req.EnableColumnFilters ?? true;
             if (string.Equals(req.ViewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase))
             {
-                return BuildFlatDocumentsTable(req, rows, totalRecords, enablePagination, enableColumnFilters, deleteActionsAvailable);
+                return BuildFlatDocumentsTable(req, rows, totalRecords, enablePagination, enableColumnFilters,
+                    deleteActionsAvailable, addActionsAvailable);
             }
 
-            return BuildHierarchicalTable(req, rows, totalRecords, enablePagination, enableColumnFilters, deleteActionsAvailable);
+            return BuildHierarchicalTable(req, rows, totalRecords, enablePagination, enableColumnFilters,
+                deleteActionsAvailable, addActionsAvailable);
         }
 
         private static DynamicUiTableDto BuildFlatDocumentsTable(
@@ -422,7 +438,8 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             int totalRecords,
             bool enablePagination,
             bool enableColumnFilters,
-            bool deleteActionsAvailable)
+            bool deleteActionsAvailable,
+            bool addActionsAvailable)
         {
             return new DynamicUiTableDto
             {
@@ -475,16 +492,14 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                             Tone = "primary",
                             BehaviorConfig = new Dictionary<string, object?>
                             {
-                                ["menuItems"] = new[] { "ver_documento", "acciones_avanzadas" }
+                                ["menuItems"] = addActionsAvailable || deleteActionsAvailable
+                                    ? new[] { "ver_documento", "acciones_avanzadas" }
+                                    : new[] { "ver_documento" }
                             }
                         }
                     }
                 ],
-                MenuActions =
-                [
-                    BuildViewDocumentMenuAction(),
-                    BuildAdvancedActionsMenu(deleteActionsAvailable)
-                ],
+                MenuActions = BuildMenuActions(deleteActionsAvailable, addActionsAvailable),
                 Pagination = enablePagination
                     ? new PaginationDto
                     {
@@ -507,7 +522,8 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             int totalRecords,
             bool enablePagination,
             bool enableColumnFilters,
-            bool deleteActionsAvailable)
+            bool deleteActionsAvailable,
+            bool addActionsAvailable)
         {
             return new DynamicUiTableDto
             {
@@ -521,7 +537,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     new UiColumnDto { Key = "PAG", ColumnName = "PAG", HeaderName = "Paginas", DataType = "number", RenderType = "grid_text", Visible = true, Sortable = true, Filterable = enableColumnFilters, Order = 4, Width = 100 }
                 ],
                 Rows = rows,
-                RowActions = BuildHierarchicalRowActions(deleteActionsAvailable),
+                RowActions = BuildHierarchicalRowActions(deleteActionsAvailable, addActionsAvailable),
                 Pagination = enablePagination
                     ? new PaginationDto
                     {
@@ -538,11 +554,19 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             };
         }
 
-        private static UiActionDto BuildAdvancedActionsMenu(bool deleteActionsAvailable)
+        private static List<UiActionDto> BuildMenuActions(bool deleteActionsAvailable, bool addActionsAvailable)
         {
-            var children = new List<UiActionDto>
-            {
-                new()
+            var actions = new List<UiActionDto> { BuildViewDocumentMenuAction() };
+            if (deleteActionsAvailable || addActionsAvailable)
+                actions.Add(BuildAdvancedActionsMenu(deleteActionsAvailable, addActionsAvailable));
+            return actions;
+        }
+
+        private static UiActionDto BuildAdvancedActionsMenu(bool deleteActionsAvailable, bool addActionsAvailable)
+        {
+            var children = new List<UiActionDto>();
+            if (addActionsAvailable)
+                children.Add(new UiActionDto
                 {
                     ActionId = "agregar_item",
                     Label = "Agregar",
@@ -550,8 +574,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     Presentation = "menu_item",
                     Behavior = "api_call",
                     Tone = "info"
-                }
-            };
+                });
 
             if (deleteActionsAvailable)
             {
@@ -569,12 +592,14 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             };
         }
 
-        private static List<UiActionDto> BuildHierarchicalRowActions(bool deleteActionsAvailable)
+        private static List<UiActionDto> BuildHierarchicalRowActions(bool deleteActionsAvailable, bool addActionsAvailable)
         {
             var actions = new List<UiActionDto>
             {
-                BuildViewDocumentRowAction(),
-                new()
+                BuildViewDocumentRowAction()
+            };
+            if (addActionsAvailable)
+                actions.Add(new UiActionDto
                 {
                     ActionId = "agregar_item",
                     Label = "Agregar",
@@ -582,8 +607,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     Presentation = "menu_item",
                     Behavior = "api_call",
                     Tone = "info"
-                }
-            };
+                });
 
             if (deleteActionsAvailable)
             {

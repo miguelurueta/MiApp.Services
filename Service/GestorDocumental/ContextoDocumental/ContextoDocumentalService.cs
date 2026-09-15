@@ -11,7 +11,8 @@ namespace MiApp.Services.Service.GestorDocumental.ContextoDocumental;
 public sealed record ContextoDocumentalRequest(
     string Radicado, string? SourceModule, string? ResolutionSource, string? Tipo,
     int? IdRutaWorkflow, int? IdTareaWorkflow, int UsuarioId, string DefaultAlias,
-    string? DefaultWorkflowAlias, string RequestId);
+    string? DefaultWorkflowAlias, string RequestId, string? UsuarioLogin = null,
+    int? UsuarioRadicadorId = null);
 
 public sealed record ContextoDocumentalServiceResult(
     bool Success, int HttpStatus, string Code, ContextoDocumentalRadicadoDto? Data);
@@ -75,9 +76,13 @@ public sealed class ContextoDocumentalRadicadoService(
             (request.IdRutaWorkflow.HasValue || request.IdTareaWorkflow.HasValue))
             return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
                 ContextoDocumentalErrorCatalog.InvalidRequest, source);
+        if (source == ContextoDocumentalResolutionSource.Radicacion && request.UsuarioRadicadorId is null or <= 0)
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.InvalidRequest, source);
         if (source == ContextoDocumentalResolutionSource.Workflow &&
             (!string.IsNullOrWhiteSpace(request.Tipo) || request.IdRutaWorkflow is null or <= 0 ||
-             request.IdTareaWorkflow is null or <= 0 || string.IsNullOrWhiteSpace(request.DefaultWorkflowAlias)))
+             request.IdTareaWorkflow is null or <= 0 || string.IsNullOrWhiteSpace(request.DefaultWorkflowAlias) ||
+             string.IsNullOrWhiteSpace(request.UsuarioLogin)))
             return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
                 ContextoDocumentalErrorCatalog.InvalidRequest, source);
         if (source == ContextoDocumentalResolutionSource.Radicacion && request.Tipo is not null &&
@@ -97,6 +102,7 @@ public sealed class ContextoDocumentalRadicadoService(
                 var failure = result.Status switch
                 {
                     ContextoDocumentalQueryStatus.NotFound => Error(404, ContextoDocumentalErrorCatalog.NotFound),
+                    ContextoDocumentalQueryStatus.Forbidden => Error(403, ContextoDocumentalErrorCatalog.Forbidden),
                     ContextoDocumentalQueryStatus.Ambiguous => Error(409, ContextoDocumentalErrorCatalog.Ambiguous),
                     ContextoDocumentalQueryStatus.WorkflowMismatch => Error(409, ContextoDocumentalErrorCatalog.WorkflowMismatch),
                     _ => Error(500, ContextoDocumentalErrorCatalog.ConfigurationInvalid)
@@ -159,7 +165,9 @@ public sealed class RadicacionContextResolver(IContextoDocumentalRepository repo
     public ContextoDocumentalResolutionSource Source => ContextoDocumentalResolutionSource.Radicacion;
     public async Task<ContextoDocumentalQueryResult> ResolveAsync(ContextoDocumentalRequest request, CancellationToken cancellationToken)
     {
-        var result = await repository.ResolveRadicacionAsync(request.Radicado, request.Tipo, request.DefaultAlias, cancellationToken);
+        var result = await repository.ResolveRadicacionAsync(
+            request.Radicado, request.Tipo, request.DefaultAlias, cancellationToken,
+            request.UsuarioRadicadorId!.Value);
         if (result.Status != ContextoDocumentalQueryStatus.Ready) return result;
         var candidates = result.Candidates
             .GroupBy(candidate => $"{candidate.Radicado}|{candidate.Tipo}|{candidate.NombreGabinete}|{candidate.IdTareaWorkflow}",
@@ -186,5 +194,6 @@ public sealed class WorkflowContextResolver(IContextoDocumentalRepository reposi
     public ContextoDocumentalResolutionSource Source => ContextoDocumentalResolutionSource.Workflow;
     public Task<ContextoDocumentalQueryResult> ResolveAsync(ContextoDocumentalRequest request, CancellationToken cancellationToken) =>
         repository.ResolveWorkflowAsync(request.Radicado, request.IdRutaWorkflow!.Value,
-            request.IdTareaWorkflow!.Value, request.DefaultWorkflowAlias!, request.DefaultAlias, cancellationToken);
+            request.IdTareaWorkflow!.Value, request.DefaultWorkflowAlias!, request.DefaultAlias,
+            cancellationToken, request.UsuarioLogin!);
 }
