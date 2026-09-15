@@ -1,0 +1,261 @@
+using System.Diagnostics;
+using System.Net.Mail;
+using System.Text.Json;
+using MiApp.DTOs.DTOs.Email.Core;
+using MiApp.DTOs.DTOs.Email.Queue;
+using MiApp.DTOs.DTOs.Errors;
+using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Models.Models.Email;
+using MiApp.Repository.Repositorio.Email;
+using MiApp.Services.Service.Email.Queue;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace MiApp.Services.Service.Email;
+
+/// <summary>Valida y persiste el despacho antes de publicar. Nunca envia correos ni accede a SQL.</summary>
+public sealed class ServicioDespachoCorreo(
+    IRepositorioCorreo repositorio, IServicioColaCorreo cola, IIdempotencyKeyFactory idempotencyFactory,
+    IOptions<EmailDispatchOptions> options, ILogger<ServicioDespachoCorreo> logger) : IServiceDespachoCorreo
+{
+    private static readonly ActivitySource ActivitySource = new("MiApp.Email.Service");
+    private readonly EmailDispatchOptions _options = options.Value;
+    private static readonly HashSet<string> Documentary = ["RESPUESTA_CORRESPONDENCIA", "RADICACION_ENTRADA", "RADICACION_SALIDA", "ENVIO_DOCUMENTO_OFICIAL"];
+
+    public async Task<AppResponses<RespuestaEnvioCorreoDto>> SolicitarEnvioAsync(
+        SolicitudEnvioCorreoDto solicitud, string defaultDbAlias, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var requestId = Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
+        var started = Stopwatch.GetTimestamp();
+        var stage = "validation";
+        var code = "";
+        var partialSuccess = false;
+        using var activity = ActivitySource.StartActivity("EmailService.RequestDispatch");
+        activity?.SetTag("requestId", requestId);
+        AppResponses<RespuestaEnvioCorreoDto> Fail(string error)
+        { code = error; return Failure<RespuestaEnvioCorreoDto>(error, requestId); }
+        try
+        {
+            if (!_options.IsValid()) return Fail("EMAIL_OPTIONS_INVALID");
+            if (solicitud is null || !Required(defaultDbAlias, 120)) return Fail("EMAIL_REQUEST_INVALID");
+            var validation = Validate(solicitud, out var to, out var cc, out var bcc, out var partial);
+            if (validation is not null) return Fail(validation);
+            partialSuccess = partial;
+
+            stage = "catalogs";
+            var processCode = solicitud.CodigoProceso.Trim();
+            var process = await repositorio.ObtenerProcesoAsync(processCode, defaultDbAlias, ct);
+            if (!process.success) return Fail("EMAIL_REPOSITORY_ERROR");
+            if (process.data is null || process.data.Estado != 1) return Fail("EMAIL_PROCESS_NOT_FOUND");
+            if ((process.data.RequiereRadicado != 0 || Documentary.Contains(processCode)) && string.IsNullOrWhiteSpace(solicitud.NumeroRadicado))
+                return Fail("EMAIL_RADICADO_REQUIRED");
+            if (processCode is "NOTIFICACION_TAREA_WORKFLOW" or "ALERTA_VENCIMIENTO" && solicitud.EntidadNegocio.Trim() != "workflow_tarea")
+                return Fail("EMAIL_WORKFLOW_REQUIRED");
+            if (processCode is "LOGIN_OTP" or "RECUPERACION_CLAVE" && solicitud.EntidadNegocio.Trim() != "usuarios")
+                return Fail("EMAIL_USER_REQUIRED");
+            var providerCode = Clean(solicitud.ProveedorEnvio) ?? process.data.ProveedorEnvioDefecto;
+            var typeCode = Clean(solicitud.TipoEnvio) ?? process.data.TipoEnvioDefecto;
+            if (providerCode is not ("AZURE_ACS" or "CERTIMAIL")) return Fail("EMAIL_PROVIDER_INVALID");
+            if (typeCode is not ("NORMAL" or "CERTIFICADO")) return Fail("EMAIL_TYPE_INVALID");
+            var provider = await repositorio.ObtenerProveedorAsync(providerCode, defaultDbAlias, ct);
+            if (!provider.success) return Fail("EMAIL_REPOSITORY_ERROR");
+            if (provider.data is null || provider.data.Estado != 1) return Fail("EMAIL_PROVIDER_INVALID");
+            var type = await repositorio.ObtenerTipoEnvioAsync(typeCode, defaultDbAlias, ct);
+            if (!type.success) return Fail("EMAIL_REPOSITORY_ERROR");
+            if (type.data is null || type.data.Estado != 1) return Fail("EMAIL_TYPE_INVALID");
+
+            var now = DateTime.UtcNow;
+            var entity = new RaEmailOutbox
+            {
+                IdEmailProceso = process.data.IdEmailProceso, CodigoProceso = processCode,
+                EntidadNegocio = solicitud.EntidadNegocio.Trim(), IdEntidadNegocio = solicitud.IdEntidadNegocio.Trim(),
+                NumeroRadicado = Clean(solicitud.NumeroRadicado), ReferenciaFuncional = Reference(solicitud),
+                CorrelationId = Clean(solicitud.CorrelationId) ?? Guid.NewGuid().ToString("N"),
+                FromEmail = solicitud.FromEmail.Trim().ToLowerInvariant(), FromName = Clean(solicitud.FromName),
+                ToEmails = JsonSerializer.Serialize(to), CcEmails = JsonSerializer.Serialize(cc), BccEmails = JsonSerializer.Serialize(bcc),
+                Subject = solicitud.Subject.Trim(), HtmlBody = solicitud.HtmlBody, TextBody = solicitud.TextBody,
+                ProveedorEnvio = providerCode, TipoEnvio = typeCode,
+                RequiereCertificado = solicitud.RequiereCertificado || process.data.RequiereCertificado != 0 || typeCode == "CERTIFICADO" ? 1 : 0,
+                EstadoEnvio = "EN_COLA", Estado = 1, TipoOperacion = "ENVIO", CreatedAt = now, QueuedAt = now
+            };
+            if (entity.RequiereCertificado != 0 && provider.data.PermiteCertificado != 1) return Fail("EMAIL_PROVIDER_INVALID");
+            if (entity.ReferenciaFuncional?.Length > 150) return Fail("EMAIL_REQUEST_INVALID");
+            entity.IdempotencyKey = Clean(solicitud.IdempotencyKey) ?? idempotencyFactory.Crear(entity, defaultDbAlias);
+            stage = "idempotency";
+            var existing = await repositorio.ObtenerEnvioPorIdempotenciaAsync(entity.IdempotencyKey, defaultDbAlias, ct);
+            if (!existing.success) return Fail("EMAIL_REPOSITORY_ERROR");
+            if (existing.data is not null)
+            {
+                var replay = Replay(existing.data, entity, partial, requestId);
+                if (!replay.success) code = "EMAIL_IDEMPOTENCY_CONFLICT";
+                return replay;
+            }
+
+            ct.ThrowIfCancellationRequested();
+            entity.MessageId = Guid.NewGuid().ToString("N");
+            var reservation = new RaEmailIdempotencia
+            {
+                IdempotencyKey = entity.IdempotencyKey, MessageId = entity.MessageId, CorrelationId = entity.CorrelationId,
+                CodigoProceso = entity.CodigoProceso, EntidadNegocio = entity.EntidadNegocio, IdEntidadNegocio = entity.IdEntidadNegocio,
+                NumeroRadicado = entity.NumeroRadicado, ReferenciaFuncional = entity.ReferenciaFuncional, Estado = 1, CreatedAt = now
+            };
+            var initialState = new RaEmailEstado
+            {
+                MessageId = entity.MessageId, CorrelationId = entity.CorrelationId, CodigoProceso = entity.CodigoProceso,
+                EntidadNegocio = entity.EntidadNegocio, IdEntidadNegocio = entity.IdEntidadNegocio,
+                NumeroRadicado = entity.NumeroRadicado, ReferenciaFuncional = entity.ReferenciaFuncional,
+                ProveedorEnvio = providerCode, TipoEnvio = typeCode, EstadoEnvio = "EN_COLA", Estado = 1, CreatedAt = now
+            };
+            stage = "persistence";
+            var result = await repositorio.RegistrarDespachoAtomicoAsync(entity, reservation, initialState, defaultDbAlias, ct);
+            if (!result.success)
+            {
+                if (result.errors?.OfType<AppError>().Any(e => e.Code == "EMAIL_IDEMPOTENCY_DUPLICATE") == true)
+                {
+                    var winner = await repositorio.ObtenerEnvioPorIdempotenciaAsync(entity.IdempotencyKey, defaultDbAlias, ct);
+                    if (winner.success && winner.data is not null)
+                    {
+                        var replay = Replay(winner.data, entity, partial, requestId);
+                        if (!replay.success) code = "EMAIL_IDEMPOTENCY_CONFLICT";
+                        return replay;
+                    }
+                }
+                return Fail("EMAIL_REPOSITORY_ERROR");
+            }
+            if (result.data <= 0) return Fail("EMAIL_REPOSITORY_ERROR");
+            entity.IdEmailOutbox = result.data;
+            activity?.SetTag("email.message_id", entity.MessageId);
+            stage = "publish";
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                await cola.PublicarAsync(new EmailQueueMessageV1
+                {
+                    IdEmailOutbox = entity.IdEmailOutbox, MessageId = entity.MessageId, CorrelationId = entity.CorrelationId,
+                    CodigoProceso = entity.CodigoProceso!, EntidadNegocio = entity.EntidadNegocio!, IdEntidadNegocio = entity.IdEntidadNegocio!,
+                    NumeroRadicado = entity.NumeroRadicado ?? "", ReferenciaFuncional = entity.ReferenciaFuncional ?? "",
+                    ProveedorEnvio = providerCode, TipoEnvio = typeCode, RequiereCertificado = entity.RequiereCertificado, CreatedAtUtc = now
+                }, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception)
+            {
+                var failure = Fail("EMAIL_QUEUE_PUBLISH_ERROR");
+                failure.data = Response(entity, false);
+                failure.meta!.Metadata = new() { ["persisted"] = true, ["recoveryRequired"] = true, ["publicationOutcome"] = "unknown" };
+                return failure;
+            }
+            return Success(entity, false, partial, requestId);
+        }
+        catch (OperationCanceledException) { code = "EMAIL_CANCELLED"; throw; }
+        catch (Exception) { return Fail("EMAIL_SERVICE_ERROR"); }
+        finally
+        {
+            activity?.SetTag("stage", stage);
+            activity?.SetTag("errorCode", code);
+            var metaStatus = code.Length > 0 ? "ERROR" : partialSuccess ? "partial_success" : "OK";
+            activity?.SetTag("metaStatus", metaStatus);
+            if (code.Length > 0) activity?.SetStatus(ActivityStatusCode.Error, code);
+            logger.LogInformation("Email dispatch requestId={requestId} stage={stage} durationMs={durationMs} errorCode={errorCode} metaStatus={metaStatus}",
+                requestId, stage, Stopwatch.GetElapsedTime(started).TotalMilliseconds, code, metaStatus);
+        }
+    }
+
+    public async Task<AppResponses<IReadOnlyList<RaEmailEstado>>> ConsultarEstadosAsync(string messageId, string defaultDbAlias, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var requestId = Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
+        if (!Required(messageId, 80) || !Required(defaultDbAlias, 120)) return Failure<IReadOnlyList<RaEmailEstado>>("EMAIL_REQUEST_INVALID", requestId);
+        try
+        {
+            var states = await repositorio.ObtenerEstadosPorMessageIdAsync(messageId.Trim(), defaultDbAlias, ct);
+            if (!states.success) return Failure<IReadOnlyList<RaEmailEstado>>("EMAIL_REPOSITORY_ERROR", requestId);
+            return new() { success = true, message = "OK", data = states.data ?? [], meta = new() { RequestId = requestId, Status = "OK" }, errors = [] };
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception) { return Failure<IReadOnlyList<RaEmailEstado>>("EMAIL_REPOSITORY_ERROR", requestId); }
+    }
+
+    private string? Validate(SolicitudEnvioCorreoDto request, out List<CorreoDestinatarioDto> to,
+        out List<CorreoDestinatarioDto> cc, out List<CorreoDestinatarioDto> bcc, out bool partial)
+    {
+        to = []; cc = []; bcc = []; partial = false;
+        if (!Required(request.CodigoProceso, 80) || !Required(request.EntidadNegocio, 100) || !Required(request.IdEntidadNegocio, 100)
+            || !Optional(request.NumeroRadicado, 80) || !Optional(request.ReferenciaFuncional, 150)
+            || !Optional(request.IdempotencyKey, 180) || !Optional(request.FromName, 255)
+            || !Optional(request.CorrelationId, 120) || !Optional(request.ProveedorEnvio, 50) || !Optional(request.TipoEnvio, 50)) return "EMAIL_REQUEST_INVALID";
+        if (string.IsNullOrWhiteSpace(request.CorrelationId) && !_options.GenerateCorrelationIdIfMissing) return "EMAIL_CORRELATION_REQUIRED";
+        if (!string.IsNullOrWhiteSpace(request.CorrelationId) && request.CorrelationId.Trim().Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or ':')))
+            return "EMAIL_CORRELATION_INVALID";
+        if (!Required(request.Subject, _options.MaxSubjectLength) || !Address(request.FromEmail)
+            || (string.IsNullOrWhiteSpace(request.HtmlBody) && string.IsNullOrWhiteSpace(request.TextBody))
+            || request.HtmlBody?.Length > _options.MaxHtmlBodyLength || request.TextBody?.Length > _options.MaxTextBodyLength) return "EMAIL_CONTENT_INVALID";
+        if (request.To is null || request.To.Count == 0 || request.Cc is null || request.Bcc is null
+            || (long)request.To.Count + request.Cc.Count + request.Bcc.Count > _options.MaxRecipients
+            || request.Cc.Count > _options.MaxCcRecipients || request.Bcc.Count > _options.MaxBccRecipients) return "EMAIL_RECIPIENTS_INVALID";
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var discarded = false;
+        bool CleanRecipients(IReadOnlyList<CorreoDestinatarioDto> source, List<CorreoDestinatarioDto> destination)
+        {
+            foreach (var recipient in source)
+            {
+                if (recipient is not null && (Control(recipient.Email) || Control(recipient.Name))) return false;
+                if (recipient is null || !Address(recipient.Email) || !Optional(recipient.Name, 255)) { discarded = true; continue; }
+                var email = recipient.Email.Trim().ToLowerInvariant();
+                if (seen.Add(email)) destination.Add(new() { Email = email, Name = Clean(recipient.Name) });
+            }
+            return true;
+        }
+        if (!CleanRecipients(request.To, to) || !CleanRecipients(request.Cc, cc) || !CleanRecipients(request.Bcc, bcc)
+            || to.Count == 0 || (discarded && !_options.EnablePartialSuccess)) return "EMAIL_RECIPIENTS_INVALID";
+        partial = discarded;
+        return null;
+    }
+
+    private AppResponses<RespuestaEnvioCorreoDto> Replay(RaEmailOutbox original, RaEmailOutbox candidate, bool partial, string requestId)
+        => idempotencyFactory.EsEquivalente(original, candidate, _options.EnableStrictIdempotency)
+            ? Success(original, true, partial, requestId) : Failure<RespuestaEnvioCorreoDto>("EMAIL_IDEMPOTENCY_CONFLICT", requestId);
+
+    private static string? Reference(SolicitudEnvioCorreoDto request) => Clean(request.ReferenciaFuncional) ?? request.CodigoProceso.Trim() switch
+    {
+        "LOGIN_OTP" or "RECUPERACION_CLAVE" => "usuario:" + request.IdEntidadNegocio.Trim(),
+        "NOTIFICACION_TAREA_WORKFLOW" => "workflow_tarea:" + request.IdEntidadNegocio.Trim(),
+        "ALERTA_VENCIMIENTO" => "alerta_vencimiento:" + request.IdEntidadNegocio.Trim(),
+        "RESPUESTA_CORRESPONDENCIA" or "RADICACION_ENTRADA" or "RADICACION_SALIDA" => "radicado:" + Clean(request.NumeroRadicado),
+        "ENVIO_DOCUMENTO_OFICIAL" => "documento_oficial:" + request.IdEntidadNegocio.Trim(),
+        _ => request.EntidadNegocio.Trim() + ":" + request.IdEntidadNegocio.Trim()
+    };
+    private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static bool Control(string? value) => value?.Any(char.IsControl) == true;
+    private static bool Required(string? value, int limit) => !string.IsNullOrWhiteSpace(value) && value.Length <= limit && !Control(value);
+    private static bool Optional(string? value, int limit) => value is null || (value.Length <= limit && !Control(value));
+    private static bool Address(string? value) => Required(value, 255) && MailAddress.TryCreate(value!.Trim(), out var address)
+        && address.Address.Equals(value.Trim(), StringComparison.OrdinalIgnoreCase) && address.Host.Contains('.');
+
+    private static RespuestaEnvioCorreoDto Response(RaEmailOutbox entity, bool replay) => new()
+    {
+        IdEmailOutbox = entity.IdEmailOutbox, MessageId = entity.MessageId, CorrelationId = entity.CorrelationId,
+        CodigoProceso = entity.CodigoProceso ?? "", EntidadNegocio = entity.EntidadNegocio ?? "", IdEntidadNegocio = entity.IdEntidadNegocio ?? "",
+        NumeroRadicado = entity.NumeroRadicado, ReferenciaFuncional = entity.ReferenciaFuncional,
+        ProveedorEnvio = entity.ProveedorEnvio, TipoEnvio = entity.TipoEnvio, EstadoEnvio = entity.EstadoEnvio, FueIdempotente = replay
+    };
+    private static AppResponses<RespuestaEnvioCorreoDto> Success(RaEmailOutbox entity, bool replay, bool partial, string requestId) => new()
+    {
+        success = true, message = replay ? "Solicitud idempotente recuperada." : "Solicitud publicada.", data = Response(entity, replay), errors = [],
+        meta = new() { RequestId = requestId, Status = partial ? "partial_success" : "OK",
+            Metadata = new() { ["PartialSuccess"] = partial, ["idempotent"] = replay, ["Code"] = replay ? "EMAIL_IDEMPOTENCY_EXISTS" : "EMAIL_QUEUED" } }
+    };
+    private static AppResponses<T> Failure<T>(string code, string requestId) => new()
+    {
+        success = false, message = code switch
+        {
+            "EMAIL_QUEUE_PUBLISH_ERROR" => "El correo fue registrado; la publicacion requiere recuperacion.",
+            "EMAIL_IDEMPOTENCY_CONFLICT" => "La clave ya pertenece a una solicitud diferente.",
+            "EMAIL_REPOSITORY_ERROR" or "EMAIL_SERVICE_ERROR" => "No fue posible completar la solicitud.",
+            _ => "La solicitud de correo no cumple las validaciones requeridas."
+        },
+        meta = new() { RequestId = requestId, Status = "ERROR" },
+        errors = [new AppError { Type = "EmailDispatch", Code = code, Message = "Solicitud de correo no completada.", UserMessage = "Revise la solicitud o contacte soporte con el identificador de seguimiento." }]
+    };
+}
