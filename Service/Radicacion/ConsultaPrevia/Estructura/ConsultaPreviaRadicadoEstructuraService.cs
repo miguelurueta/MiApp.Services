@@ -3,6 +3,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.ConsultaPrevia;
 using MiApp.Repository.Repositorio.Radicador.ConsultaPrevia.Estructura;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors;
+using MiApp.Services.Service.Radicacion.ConsultaPrevia.Autocomplete;
 
 namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
 {
@@ -56,13 +57,21 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
 
         private readonly IConsultaPreviaRadicadoEstructuraRepository _repository;
         private readonly ConsultaPreviaRadicadoErrorResponseFactory _errorFactory;
+        private readonly IConsultaPreviaRadicadoAutocompleteCatalog? _autocompleteCatalog;
+        private readonly HashSet<string> _availableAutocompleteStrategies;
 
         public ConsultaPreviaRadicadoEstructuraService(
             IConsultaPreviaRadicadoEstructuraRepository repository,
-            ConsultaPreviaRadicadoErrorResponseFactory errorFactory)
+            ConsultaPreviaRadicadoErrorResponseFactory errorFactory,
+            IConsultaPreviaRadicadoAutocompleteCatalog? autocompleteCatalog = null,
+            IEnumerable<IConsultaPreviaRadicadoAutocompleteProvider>? autocompleteProviders = null)
         {
             _repository = repository;
             _errorFactory = errorFactory;
+            _autocompleteCatalog = autocompleteCatalog;
+            _availableAutocompleteStrategies = (autocompleteProviders ?? [])
+                .Select(provider => provider.Strategy)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
 
         public async Task<AppResponses<ConsultaPreviaRadicadoEstructuraDto>> GetEstructuraAsync(
@@ -152,7 +161,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
             return null;
         }
 
-        private static AppResponses<ConsultaPreviaRadicadoEstructuraDto> Success(
+        private AppResponses<ConsultaPreviaRadicadoEstructuraDto> Success(
             long idPlantilla,
             string tipo,
             IReadOnlyList<ConsultaPreviaRadicadoCampoMetadata> campos,
@@ -171,6 +180,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
                 .Take(MaxCampos)
                 .Select(MapToDto)
                 .ToArray();
+
+            ApplyAutocompleteMetadata(mapped);
 
             return new AppResponses<ConsultaPreviaRadicadoEstructuraDto>
             {
@@ -222,7 +233,9 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
                 PermiteRango = tipoDato == "date",
                 EsFijo = true,
                 Origen = "constante",
-                LongitudMaxima = null
+                LongitudMaxima = null,
+                CampoSistema = 1,
+                ComportamientoCampo = string.Empty
             };
         }
 
@@ -259,7 +272,9 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
                 PermiteRango = tipoDato == "date" || tipoDato == "number",
                 EsFijo = false,
                 Origen = "plantilla",
-                LongitudMaxima = campo.LongitudMaxima
+                LongitudMaxima = campo.LongitudMaxima,
+                CampoSistema = campo.CampoSistema,
+                ComportamientoCampo = campo.ComportamientoCampo?.Trim() ?? string.Empty
             };
         }
 
@@ -271,6 +286,9 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
                 NombreCanonico = campo.NombreCanonico,
                 Etiqueta = campo.Etiqueta,
                 TipoDato = campo.TipoDato,
+                Control = string.Equals(campo.TipoDato, "date", StringComparison.OrdinalIgnoreCase)
+                    ? "date"
+                    : "text",
                 Operador = campo.Operador,
                 Orden = campo.Orden,
                 Visible = campo.Visible,
@@ -279,8 +297,35 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
                 EsFijo = campo.EsFijo,
                 Origen = campo.Origen,
                 LongitudMaxima = campo.LongitudMaxima,
+                CampoSistema = campo.CampoSistema,
+                ComportamientoCampo = campo.ComportamientoCampo,
                 Opciones = []
             };
+        }
+
+        private void ApplyAutocompleteMetadata(ConsultaPreviaRadicadoCampoDto[] campos)
+        {
+            if (_autocompleteCatalog == null || _availableAutocompleteStrategies.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var campo in campos)
+            {
+                var policy = _autocompleteCatalog.Resolve(campo.NombreCanonico, campos);
+                if (policy == null || !_availableAutocompleteStrategies.Contains(policy.Strategy))
+                {
+                    continue;
+                }
+
+                campo.Control = "autocomplete";
+                campo.Autocomplete = new ConsultaPreviaRadicadoAutocompleteConfigDto
+                {
+                    Enabled = true,
+                    MinSearchLength = policy.MinSearchLength,
+                    MaxResults = policy.MaxResults
+                };
+            }
         }
 
         private static string NormalizeTipoDato(string? tipoCampo)

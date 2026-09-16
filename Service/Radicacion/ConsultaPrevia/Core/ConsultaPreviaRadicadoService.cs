@@ -5,6 +5,7 @@ using MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Query;
+using MiApp.Services.Service.Radicacion.ConsultaPrevia.Autocomplete;
 
 namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
 {
@@ -14,17 +15,20 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
         private readonly IConsultaPreviaRadicadoQueryService? _queryService;
         private readonly IConsultaPreviaRadicadoDetalleService? _detalleService;
         private readonly IConsultaPreviaRadicadoActionService? _actionService;
+        private readonly IConsultaPreviaRadicadoAutocompleteService? _autocompleteService;
 
         public ConsultaPreviaRadicadoService(
             IConsultaPreviaRadicadoEstructuraService estructuraService,
             IConsultaPreviaRadicadoQueryService? queryService = null,
             IConsultaPreviaRadicadoDetalleService? detalleService = null,
-            IConsultaPreviaRadicadoActionService? actionService = null)
+            IConsultaPreviaRadicadoActionService? actionService = null,
+            IConsultaPreviaRadicadoAutocompleteService? autocompleteService = null)
         {
             _estructuraService = estructuraService;
             _queryService = queryService;
             _detalleService = detalleService;
             _actionService = actionService;
+            _autocompleteService = autocompleteService;
         }
 
         public Task<AppResponses<ConsultaPreviaRadicadoEstructuraDto>> GetEstructuraAsync(
@@ -63,6 +67,36 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
             }
 
             return _queryService.QueryAsync(
+                request,
+                defaultDbAlias,
+                usuarioId,
+                requestId,
+                cancellationToken);
+        }
+
+        public Task<AppResponses<ConsultaPreviaRadicadoAutocompleteResponseDto>> GetAutocompleteAsync(
+            long idPlantilla,
+            string nombreCanonico,
+            ConsultaPreviaRadicadoAutocompleteRequestDto request,
+            string defaultDbAlias,
+            long usuarioId,
+            string requestId,
+            CancellationToken cancellationToken)
+        {
+            if (_autocompleteService == null)
+            {
+                return Task.FromResult(new AppResponses<ConsultaPreviaRadicadoAutocompleteResponseDto>
+                {
+                    success = false,
+                    message = "Servicio de autocomplete de consulta previa no configurado.",
+                    data = null!,
+                    errors = []
+                });
+            }
+
+            return _autocompleteService.GetAutocompleteAsync(
+                idPlantilla,
+                nombreCanonico,
                 request,
                 defaultDbAlias,
                 usuarioId,

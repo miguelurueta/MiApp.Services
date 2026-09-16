@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using MiApp.DTOs.DTOs.Radicacion.ConsultaPrevia;
 using MiApp.DTOs.DTOs.UI.MuiTable;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -7,6 +6,7 @@ using MiApp.Models.Models.Radicacion.ConsultaPrevia;
 using MiApp.Repository.Repositorio.Radicador.ConsultaPrevia.Query;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura;
+using MiApp.Services.Service.Radicacion.ConsultaPrevia.Fields;
 
 namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
 {
@@ -14,38 +14,21 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
     {
         private const int DefaultPageSize = 25;
         private const int MaxPageSize = 100;
-        private static readonly Regex SafeColumnRegex = new(@"^[A-Za-z0-9_]+$", RegexOptions.Compiled);
-
-        private static readonly IReadOnlyDictionary<string, string> FixedColumns =
-            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["radicado"] = "r.Consecutivo_Rad",
-                ["codigoBarras"] = "r.Consecutivo_CodBarra",
-                ["fechaRadicacion"] = "r.Fecha_Radicado",
-                ["remitente"] = "r.Remitente_Cor",
-                ["destinatario"] = "r.Destinatario_Cor",
-                ["cargoDestinatario"] = "r.CARGO_DESTINATARIO",
-                ["areaDestinatario"] = "r.Area_remit_dest_interno",
-                ["asunto"] = "r.Asunto",
-                ["expedienteRelacionado"] = "r.Expediente",
-                ["descripcionTramite"] = "r.Descripcion_Documento",
-                ["idRadicado"] = "r.id_Radicado",
-                ["idPlantilla"] = "r.System_Plantilla_Radicado_id_Plantilla",
-                ["tipo"] = "r.TipoRadicado"
-            };
-
         private readonly IConsultaPreviaRadicadoEstructuraService _estructuraService;
         private readonly IConsultaPreviaRadicadoRepository _repository;
         private readonly ConsultaPreviaRadicadoErrorResponseFactory _errorFactory;
+        private readonly IConsultaPreviaRadicadoFieldResolver _fieldResolver;
 
         public ConsultaPreviaRadicadoQueryService(
             IConsultaPreviaRadicadoEstructuraService estructuraService,
             IConsultaPreviaRadicadoRepository repository,
-            ConsultaPreviaRadicadoErrorResponseFactory errorFactory)
+            ConsultaPreviaRadicadoErrorResponseFactory errorFactory,
+            IConsultaPreviaRadicadoFieldResolver fieldResolver)
         {
             _estructuraService = estructuraService;
             _repository = repository;
             _errorFactory = errorFactory;
+            _fieldResolver = fieldResolver;
         }
 
         public async Task<AppResponses<DynamicUiTableDto>> QueryAsync(
@@ -75,7 +58,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                 return FromFailure(estructura, requestId);
             }
 
-            var campos = BuildAllowedFields(estructura.data.Campos);
+            var campos = _fieldResolver.ResolveAllowedFields(estructura.data.Campos);
             var filtros = NormalizeFiltros(request.Filtros, campos, requestId);
             if (!filtros.success)
             {
@@ -277,43 +260,6 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                 Columna = field.Columna,
                 Direction = normalizedDirection
             });
-        }
-
-        private static IReadOnlyList<ConsultaPreviaRadicadoCampoPermitido> BuildAllowedFields(
-            IReadOnlyList<ConsultaPreviaRadicadoCampoDto> campos)
-        {
-            return campos
-                .Select(MapCampoPermitido)
-                .Where(c => !string.IsNullOrWhiteSpace(c.Columna))
-                .GroupBy(c => c.NombreCanonico, StringComparer.OrdinalIgnoreCase)
-                .Select(g => g.First())
-                .OrderBy(c => c.Orden)
-                .ToArray();
-        }
-
-        private static ConsultaPreviaRadicadoCampoPermitido MapCampoPermitido(ConsultaPreviaRadicadoCampoDto campo)
-        {
-            var column = FixedColumns.TryGetValue(campo.NombreCanonico, out var fixedColumn)
-                ? fixedColumn
-                : SafeColumnRegex.IsMatch(campo.NombreCampo ?? string.Empty)
-                    ? $"r.{campo.NombreCampo.Trim()}"
-                    : string.Empty;
-
-            return new ConsultaPreviaRadicadoCampoPermitido
-            {
-                NombreCampo = campo.NombreCampo,
-                NombreCanonico = campo.NombreCanonico,
-                Columna = column,
-                Etiqueta = campo.Etiqueta,
-                TipoDato = campo.TipoDato,
-                Orden = campo.Orden,
-                Visible = campo.Visible,
-                Consultable = campo.Visible,
-                Sortable = campo.Visible,
-                Filterable = campo.Visible,
-                EsFijo = campo.EsFijo,
-                Origen = campo.Origen
-            };
         }
 
         private static IReadOnlyList<ConsultaPreviaRadicadoCampoPermitido> BuildGeneralSearchPlan(
