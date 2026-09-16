@@ -21,6 +21,12 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
         public const string QueryClaimRequired = "CONSULTA_PREVIA_QUERY_CLAIM_REQUIRED";
         public const string QueryRepositoryError = "CONSULTA_PREVIA_QUERY_REPOSITORY_ERROR";
         public const string QueryUnexpected = "CONSULTA_PREVIA_QUERY_UNEXPECTED";
+        public const string AutocompleteRequestInvalido = "CONSULTA_PREVIA_AUTOCOMPLETE_REQUEST_INVALIDO";
+        public const string AutocompleteClaimRequired = "CONSULTA_PREVIA_AUTOCOMPLETE_CLAIM_REQUIRED";
+        public const string AutocompleteCampoNoPermitido = "CONSULTA_PREVIA_AUTOCOMPLETE_CAMPO_NO_PERMITIDO";
+        public const string AutocompleteNoHabilitado = "CONSULTA_PREVIA_AUTOCOMPLETE_NO_HABILITADO";
+        public const string AutocompleteRepositoryError = "CONSULTA_PREVIA_AUTOCOMPLETE_REPOSITORY_ERROR";
+        public const string AutocompleteUnexpected = "CONSULTA_PREVIA_AUTOCOMPLETE_UNEXPECTED";
         public const string DetalleRadicadoInvalido = "CONSULTA_PREVIA_DETALLE_RADICADO_INVALIDO";
         public const string DetalleIdPlantillaInvalido = "CONSULTA_PREVIA_DETALLE_ID_PLANTILLA_INVALIDO";
         public const string DetalleTipoInvalido = "CONSULTA_PREVIA_DETALLE_TIPO_INVALIDO";
@@ -75,6 +81,12 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
                 [QueryClaimRequired] = Descriptor(QueryClaimRequired, "Validation", "claims", "Claim requerido ausente para query.", "La sesion no contiene la informacion requerida.", 400),
                 [QueryRepositoryError] = Descriptor(QueryRepositoryError, "Technical", "repository", "Error consultando radicados previos.", "No fue posible consultar los radicados.", 500),
                 [QueryUnexpected] = Descriptor(QueryUnexpected, "Technical", "unexpected", "Error inesperado consultando radicados previos.", "No fue posible consultar los radicados.", 500),
+                [AutocompleteRequestInvalido] = Descriptor(AutocompleteRequestInvalido, "Validation", "validation", "Request de autocomplete invalido.", "Verifica los datos enviados para buscar sugerencias.", 400),
+                [AutocompleteClaimRequired] = Descriptor(AutocompleteClaimRequired, "Validation", "claims", "Claim requerido ausente para autocomplete.", "La sesion no contiene la informacion requerida.", 400),
+                [AutocompleteCampoNoPermitido] = Descriptor(AutocompleteCampoNoPermitido, "Validation", "field", "Campo no permitido para autocomplete.", "El campo solicitado no pertenece a la plantilla o no esta autorizado.", 400),
+                [AutocompleteNoHabilitado] = Descriptor(AutocompleteNoHabilitado, "Business", "strategy", "Autocomplete no habilitado para el campo.", "El campo solicitado no tiene autocomplete habilitado.", 400),
+                [AutocompleteRepositoryError] = Descriptor(AutocompleteRepositoryError, "Technical", "repository", "Error consultando sugerencias.", "No fue posible consultar las sugerencias.", 500),
+                [AutocompleteUnexpected] = Descriptor(AutocompleteUnexpected, "Technical", "unexpected", "Error inesperado consultando autocomplete.", "No fue posible consultar las sugerencias.", 500),
                 [DetalleRadicadoInvalido] = Descriptor(DetalleRadicadoInvalido, "Validation", "validation", "Radicado invalido para detalle.", "Selecciona un radicado valido.", 400),
                 [DetalleIdPlantillaInvalido] = Descriptor(DetalleIdPlantillaInvalido, "Validation", "validation", "IdPlantilla invalido para detalle.", "Selecciona una plantilla valida.", 400),
                 [DetalleTipoInvalido] = Descriptor(DetalleTipoInvalido, "Validation", "validation", "Tipo invalido para detalle.", "Selecciona tipo entrante o saliente.", 400),

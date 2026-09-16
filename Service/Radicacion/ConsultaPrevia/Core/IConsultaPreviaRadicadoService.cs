@@ -21,6 +21,15 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Core
             string requestId,
             CancellationToken cancellationToken);
 
+        Task<AppResponses<ConsultaPreviaRadicadoAutocompleteResponseDto>> GetAutocompleteAsync(
+            long idPlantilla,
+            string nombreCanonico,
+            ConsultaPreviaRadicadoAutocompleteRequestDto request,
+            string defaultDbAlias,
+            long usuarioId,
+            string requestId,
+            CancellationToken cancellationToken);
+
         Task<AppResponses<ConsultaPreviaRadicadoDetalleDto>> GetDetalleAsync(
             string radicado,
             long idPlantilla,
