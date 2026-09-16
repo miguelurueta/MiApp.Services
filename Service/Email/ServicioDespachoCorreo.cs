@@ -72,7 +72,7 @@ public sealed class ServicioDespachoCorreo(
                 EntidadNegocio = solicitud.EntidadNegocio.Trim(), IdEntidadNegocio = solicitud.IdEntidadNegocio.Trim(),
                 NumeroRadicado = Clean(solicitud.NumeroRadicado), ReferenciaFuncional = Reference(solicitud),
                 CorrelationId = Clean(solicitud.CorrelationId) ?? Guid.NewGuid().ToString("N"),
-                FromEmail = solicitud.FromEmail.Trim().ToLowerInvariant(), FromName = Clean(solicitud.FromName),
+                FromEmail = _options.FromEmail.Trim().ToLowerInvariant(), FromName = Clean(solicitud.FromName),
                 ToEmails = JsonSerializer.Serialize(to), CcEmails = JsonSerializer.Serialize(cc), BccEmails = JsonSerializer.Serialize(bcc),
                 Subject = solicitud.Subject.Trim(), HtmlBody = solicitud.HtmlBody, TextBody = solicitud.TextBody,
                 ProveedorEnvio = providerCode, TipoEnvio = typeCode,
