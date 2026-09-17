@@ -1,0 +1,153 @@
+using MiApp.DTOs.DTOs.GestorDocumental.Expedientes;
+using MiApp.DTOs.DTOs.GestorDocumental.InstrumentosArchivisticos;
+using MiApp.DTOs.DTOs.Utilidades;
+using MiApp.Repository.Repositorio.GestorDocumental.Expedientes;
+using MiApp.Services.Service.GestorDocumental.InstrumentosArchivisticos;
+using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
+using MiApp.Services.Service.Seguridad.Autorizacion.Permisos;
+
+namespace MiApp.Services.Service.GestorDocumental.Expedientes;
+
+public interface IExpedienteCatalogService
+{
+    Task<AppResponses<IReadOnlyList<TipoExpedienteDto>>> ListExpedienteTypesAsync(string alias, string requestId);
+    Task<AppResponses<IReadOnlyList<TipoUnidadDocumentalDto>>> ListDocumentUnitTypesAsync(string alias, string requestId);
+    Task<AppResponses<IReadOnlyList<UnidadConservacionDto>>> ListConservationUnitTypesAsync(string alias, string requestId);
+    Task<AppResponses<IReadOnlyList<FondoDto>>> ListFondosAsync(string alias, string requestId);
+    Task<AppResponses<IReadOnlyList<CicloArchivoDto>>> ListCyclesAsync(string alias, string requestId);
+    Task<AppResponses<IReadOnlyList<OrganigramaDto>>> ListOrganigramasAsync(string alias, string requestId);
+    Task<AppResponses<IReadOnlyList<AreaOrganicaDto>>> ListAreasAsync(int organigramaId, string alias, string requestId);
+    Task<AppResponses<IReadOnlyList<ResponsableGestionDto>>> SearchResponsablesAsync(string texto, int limit, string alias, string requestId);
+}
+
+public interface IExpedienteCreateModelService
+{
+    Task<AppResponses<ExpedienteCreateModelDto>> GetAsync(string alias, string requestId);
+}
+
+public sealed class ExpedienteCatalogService(
+    IExpedienteTypeCatalogRepository expedienteTypes,
+    IArchivoCatalogRepository archivo,
+    IOrganizationalStructureCatalogRepository structure,
+    IResponsableGestionRepository responsables,
+    IInstrumentoArchivisticoScopePolicy scopePolicy) : IExpedienteCatalogService
+{
+    public Task<AppResponses<IReadOnlyList<TipoExpedienteDto>>> ListExpedienteTypesAsync(string alias, string requestId) =>
+        Execute(async () => (IReadOnlyList<TipoExpedienteDto>)(await expedienteTypes.ListActiveAsync(alias))
+            .Select(x => new TipoExpedienteDto { IdTipoExpediente = x.Id, Nombre = x.Name ?? string.Empty, RequiereUnidadConservacion = x.RequiresConservationUnit == 1, Activo = x.State == 1 }).ToList(),
+            "EXPEDIENTE_TYPE_CATALOG_FAILED", requestId);
+
+    public Task<AppResponses<IReadOnlyList<TipoUnidadDocumentalDto>>> ListDocumentUnitTypesAsync(string alias, string requestId) =>
+        Execute(async () => (IReadOnlyList<TipoUnidadDocumentalDto>)(await archivo.ListDocumentUnitTypesAsync(alias))
+            .Select(x => new TipoUnidadDocumentalDto { IdTipoUnidadDocumental = x.Id, Nombre = x.Name ?? string.Empty }).ToList(),
+            "DOCUMENT_UNIT_TYPE_CATALOG_FAILED", requestId);
+
+    public Task<AppResponses<IReadOnlyList<UnidadConservacionDto>>> ListConservationUnitTypesAsync(string alias, string requestId) =>
+        Execute(async () => (IReadOnlyList<UnidadConservacionDto>)(await archivo.ListConservationUnitTypesAsync(alias))
+            .Select(x => new UnidadConservacionDto { IdTipoUnidadConservacion = x.Id, Nombre = x.Name ?? string.Empty, Descripcion = x.Description, ActivoParaExpediente = x.ActiveForExpediente == 1 }).ToList(),
+            "CONSERVATION_UNIT_TYPE_CATALOG_FAILED", requestId);
+
+    public Task<AppResponses<IReadOnlyList<FondoDto>>> ListFondosAsync(string alias, string requestId) =>
+        Execute(async () => (IReadOnlyList<FondoDto>)(await archivo.ListFondosAsync(alias))
+            .Select(x => new FondoDto { IdFondo = x.Id, Nombre = x.Name ?? string.Empty, Activo = x.State == 1 }).ToList(),
+            "FONDO_CATALOG_FAILED", requestId);
+
+    public Task<AppResponses<IReadOnlyList<CicloArchivoDto>>> ListCyclesAsync(string alias, string requestId) =>
+        Execute(async () => (IReadOnlyList<CicloArchivoDto>)(await archivo.ListCyclesAsync(alias))
+            .Select(x => new CicloArchivoDto { IdCiclo = x.Id, NombreCiclo = x.Name ?? string.Empty }).ToList(),
+            "ARCHIVE_CYCLE_CATALOG_FAILED", requestId);
+
+    public async Task<AppResponses<IReadOnlyList<OrganigramaDto>>> ListOrganigramasAsync(string alias, string requestId)
+    {
+        try
+        {
+            var scope = await scopePolicy.ResolveAsync(alias);
+            var rows = await structure.ListActiveOrganigramasAsync(alias);
+            var visible = scope.EsGlobal ? rows : rows.Where(x => x.Id == scope.IdOrganigrama);
+            return Responses.Ok<IReadOnlyList<OrganigramaDto>>(visible.Select(x => new OrganigramaDto
+                { IdOrganigrama = x.Id, Nombre = x.Name ?? string.Empty, Activo = x.State == 1 }).ToList(), requestId);
+        }
+        catch (UnauthorizedAccessException) { return Responses.Fail<IReadOnlyList<OrganigramaDto>>("EXPEDIENTE_SCOPE_FORBIDDEN", "No fue posible resolver el alcance autorizado.", requestId); }
+        catch { return Responses.Fail<IReadOnlyList<OrganigramaDto>>("ORGANIGRAMA_CATALOG_FAILED", "No fue posible consultar los organigramas.", requestId); }
+    }
+
+    public async Task<AppResponses<IReadOnlyList<AreaOrganicaDto>>> ListAreasAsync(int organigramaId, string alias, string requestId)
+    {
+        if (organigramaId <= 0) return Responses.Fail<IReadOnlyList<AreaOrganicaDto>>("ORGANIGRAMA_ID_INVALID", "El organigrama es requerido.", requestId);
+        try
+        {
+            var scope = await scopePolicy.ResolveAsync(alias);
+            if (!scope.EsGlobal && scope.IdOrganigrama != organigramaId)
+                return Responses.Fail<IReadOnlyList<AreaOrganicaDto>>("EXPEDIENTE_SCOPE_FORBIDDEN", "El organigrama no pertenece al alcance autorizado.", requestId);
+            var rows = await structure.ListActiveAreasAsync(organigramaId, scope.EsGlobal ? null : scope.AuthorizedAreaIds, alias);
+            return Responses.Ok<IReadOnlyList<AreaOrganicaDto>>(rows.Select(x => new AreaOrganicaDto
+                { IdArea = x.Id, IdOrganigrama = x.OrganigramaId, Codigo = x.Code, Nombre = x.Name ?? string.Empty, Activo = x.State == 1 }).ToList(), requestId);
+        }
+        catch (UnauthorizedAccessException) { return Responses.Fail<IReadOnlyList<AreaOrganicaDto>>("EXPEDIENTE_SCOPE_FORBIDDEN", "No fue posible resolver el alcance autorizado.", requestId); }
+        catch { return Responses.Fail<IReadOnlyList<AreaOrganicaDto>>("AREA_CATALOG_FAILED", "No fue posible consultar las áreas.", requestId); }
+    }
+
+    public Task<AppResponses<IReadOnlyList<ResponsableGestionDto>>> SearchResponsablesAsync(string texto, int limit, string alias, string requestId)
+    {
+        var normalized = texto?.Trim() ?? string.Empty;
+        if (normalized.Length < 3) return Task.FromResult(Responses.Fail<IReadOnlyList<ResponsableGestionDto>>("RESPONSABLE_SEARCH_TEXT_INVALID", "Ingrese al menos tres caracteres.", requestId));
+        var safeLimit = Math.Clamp(limit, 1, 20);
+        return Execute(async () => (IReadOnlyList<ResponsableGestionDto>)(await responsables.SearchAsync(normalized, safeLimit, alias))
+            .Select(x => new ResponsableGestionDto { IdResponsable = x.Id, NombreCompleto = x.Name ?? string.Empty, Identificacion = x.Identification, Cargo = x.Position, Area = x.Area }).ToList(),
+            "RESPONSABLE_CATALOG_FAILED", requestId);
+    }
+
+    private static async Task<AppResponses<T>> Execute<T>(Func<Task<T>> action, string code, string requestId)
+    {
+        try { return Responses.Ok(await action(), requestId); }
+        catch { return Responses.Fail<T>(code, "No fue posible consultar el catálogo solicitado.", requestId); }
+    }
+}
+
+public sealed class ExpedienteCreateModelService(
+    IExpedienteCatalogService catalogs,
+    IInstrumentoArchivisticoQueryService instruments,
+    IInstrumentoArchivisticoScopePolicy scopePolicy,
+    ICurrentUserService currentUser) : IExpedienteCreateModelService
+{
+    public async Task<AppResponses<ExpedienteCreateModelDto>> GetAsync(string alias, string requestId)
+    {
+        if (!currentUser.HasPermission(DocuArchiPermissionsGD.GA_REGISTRA_EXPEDIENTES))
+            return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_CREATE_FORBIDDEN", "No tiene permiso para registrar expedientes.", requestId);
+        try
+        {
+            var scope = await scopePolicy.ResolveAsync(alias);
+            var types = await catalogs.ListExpedienteTypesAsync(alias, requestId);
+            var documentTypes = await catalogs.ListDocumentUnitTypesAsync(alias, requestId);
+            var units = await catalogs.ListConservationUnitTypesAsync(alias, requestId);
+            var fondos = await catalogs.ListFondosAsync(alias, requestId);
+            var cycles = await catalogs.ListCyclesAsync(alias, requestId);
+            var orgs = await catalogs.ListOrganigramasAsync(alias, requestId);
+            var areas = scope.IdOrganigrama is > 0
+                ? await catalogs.ListAreasAsync(scope.IdOrganigrama.Value, alias, requestId)
+                : Responses.Ok<IReadOnlyList<AreaOrganicaDto>>([], requestId);
+            var instrumentResult = await instruments.ListAsync(true, alias, requestId);
+            if (!types.success || !documentTypes.success || !units.success || !fondos.success
+                || !cycles.success || !orgs.success || !areas.success || !instrumentResult.success)
+                return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_CREATE_MODEL_FAILED", "No fue posible preparar el formulario de expediente.", requestId);
+            var canGlobal = currentUser.HasPermission(DocuArchiPermissionsGD.GA_MANAGER_GESTION);
+            return Responses.Ok(new ExpedienteCreateModelDto
+            {
+                Capabilities = new ExpedienteCapabilitiesDto { PuedeConsultar = true, PuedeRelacionar = true, PuedeCrear = true, PuedeEditar = currentUser.HasPermission(DocuArchiPermissionsGD.GA_EDITA_EXPEDIENTES), PuedeVerInstrumentosGlobales = canGlobal, ScopeInstrumentos = canGlobal ? "GLOBAL" : scope.ScopeEfectivo },
+                TiposExpediente = types.data, TiposUnidadDocumental = documentTypes.data,
+                UnidadesConservacion = units.data, Fondos = fondos.data, Ciclos = cycles.data,
+                Organigramas = orgs.data, AreasIniciales = areas.data,
+                InstrumentosIniciales = instrumentResult.data ?? Array.Empty<InstrumentoArchivisticoDto>(),
+                Defaults = new ExpedienteCreateDefaultsDto { IdOrganigrama = scope.IdOrganigrama, IdArea = scope.AuthorizedAreaIds?.FirstOrDefault(), IdResponsable = currentUser.ResolveUsuarioIdOrThrow(), FechaExtremaInicial = DateTime.UtcNow.Date }
+            }, requestId);
+        }
+        catch (UnauthorizedAccessException) { return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_SCOPE_FORBIDDEN", "No fue posible resolver el alcance autorizado.", requestId); }
+        catch { return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_CREATE_MODEL_FAILED", "No fue posible preparar el formulario de expediente.", requestId); }
+    }
+}
+
+internal static class Responses
+{
+    public static AppResponses<T> Ok<T>(T data, string id) => new() { success = true, message = "OK", data = data, errors = [], meta = new AppMeta { Status = "success", RequestId = id } };
+    public static AppResponses<T> Fail<T>(string code, string message, string id) => new() { success = false, message = code, errors = [new { Code = code, UserMessage = message, RequestId = id }], meta = new AppMeta { Status = "error", RequestId = id } };
+}
