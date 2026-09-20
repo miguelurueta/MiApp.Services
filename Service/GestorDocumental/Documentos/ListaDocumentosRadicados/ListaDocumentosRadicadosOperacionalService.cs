@@ -118,25 +118,40 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
                 request, usuarioId, defaultDbAlias, usuarioLogin, safeRequestId);
             if (validation is not null) return validation;
 
-            if (!DeleteSourceModuleCatalog.TryNormalize(request.SourceModule, out var sourceModule))
+            if (!DeleteSourceModuleCatalog.TryNormalizePublicSource(request.SourceModule, out var publicSourceModule))
                 return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
                     "SourceModule", "El módulo operacional no es válido.", safeRequestId);
 
             if (string.Equals(request.ResolutionSource, "WORKFLOW", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(sourceModule, DeleteSourceModuleCatalog.Workflow, StringComparison.Ordinal))
+                !string.Equals(publicSourceModule, DeleteSourceModuleCatalog.Workflow, StringComparison.Ordinal))
                 return Error(409, OperationalDocumentListErrorCatalog.ContextConflict,
                     "SourceModule", "El módulo no corresponde al contexto Workflow.", safeRequestId);
-            if (string.Equals(request.ResolutionSource, "RADICACION", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(sourceModule, DeleteSourceModuleCatalog.Workflow, StringComparison.Ordinal))
-                return Error(409, OperationalDocumentListErrorCatalog.ContextConflict,
-                    "SourceModule", "El módulo no corresponde al contexto de Radicación.", safeRequestId);
+            if (string.Equals(request.ResolutionSource, "RADICACION", StringComparison.OrdinalIgnoreCase))
+            {
+                var isRadicacionSource = string.Equals(
+                    publicSourceModule, DeleteSourceModuleCatalog.Radicacion, StringComparison.Ordinal);
+                var isLegacyProduccionSource = string.Equals(
+                    publicSourceModule, DeleteSourceModuleCatalog.Produccion, StringComparison.Ordinal);
+                if (!isRadicacionSource && !isLegacyProduccionSource)
+                    return Error(409, OperationalDocumentListErrorCatalog.ContextConflict,
+                        "SourceModule", "El módulo no corresponde al contexto de Radicación.", safeRequestId);
+
+                // PRODUCCION se admite únicamente como entrada transitoria; el
+                // contrato público queda normalizado a RADICACION.
+                publicSourceModule = DeleteSourceModuleCatalog.Radicacion;
+            }
+
+            if (!DeleteSourceModuleCatalog.TryNormalize(publicSourceModule, out var effectivePolicySourceModule))
+                return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
+                    "SourceModule", "El módulo operacional no tiene política efectiva.", safeRequestId);
 
             var suppliedCabinet = request.NombreGabinete?.Trim();
             var suppliedField = request.CampoRadicado?.Trim();
             var contextResult = await contextService.ResolveAsync(new ContextoDocumentalRequest(
                 request.Radicado, null, request.ResolutionSource, request.Tipo,
                 request.IdRutaWorkflow, request.IdTareaWorkflow, usuarioId, defaultDbAlias.Trim(),
-                defaultWorkflowDbAlias, safeRequestId, usuarioLogin.Trim(), usuarioRadicadorId), cancellationToken).ConfigureAwait(false);
+                defaultWorkflowDbAlias, safeRequestId, usuarioLogin.Trim(), usuarioRadicadorId,
+                request.WorkflowAccessMode), cancellationToken).ConfigureAwait(false);
 
             if (!contextResult.Success || contextResult.Data is null)
                 return MapContextError(contextResult, safeRequestId);
@@ -150,7 +165,7 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
 
             request.NombreGabinete = contextResult.Data.NombreGabinete;
             request.CampoRadicado = ContextoDocumentalPolicyCatalog.DocumentRelationField;
-            request.SourceModule = sourceModule;
+            request.SourceModule = publicSourceModule;
             request.DocumentRelationScope = ContextoDocumentalPolicyCatalog.DocumentsOnlyScope;
 
             var repositoryResult = await repository.SolicitaDocumentosRelacionadosAsync(request, defaultDbAlias.Trim())
@@ -168,7 +183,7 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
                 {
                     IdAlmacen = row.ID,
                     NombreGabinete = request.NombreGabinete,
-                    SourceModule = sourceModule,
+                    SourceModule = effectivePolicySourceModule,
                     UsuarioId = usuarioId,
                     DefaultDbAlias = defaultDbAlias.Trim(),
                     WorkflowDbAlias = defaultWorkflowDbAlias?.Trim() ?? string.Empty,
@@ -180,7 +195,9 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
             }
 
             var rows = ListaDocumentosRadicadoService.MapRows(
-                sourceRows, request.ViewMode, request.NombreGabinete, sourceModule, capabilities);
+                sourceRows, request.ViewMode, request.NombreGabinete, publicSourceModule, capabilities,
+                includeSourceModuleWhenDenied: string.Equals(
+                    publicSourceModule, DeleteSourceModuleCatalog.Radicacion, StringComparison.Ordinal));
             var total = Math.Max(repositoryResult.data?.TotalRecords ?? 0, rows.Count);
             object payload = request.IncludeConfig
                 ? ListaDocumentosRadicadoService.BuildTable(request, rows, total,
@@ -197,8 +214,8 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
                 };
 
             logger.LogInformation(
-                "Operational document list completed requestId={RequestId} usuarioId={UsuarioId} resolutionSource={ResolutionSource} sourceModule={SourceModule} rowCount={RowCount} deletableRows={DeletableRows} durationMs={DurationMs}",
-                safeRequestId, usuarioId, request.ResolutionSource, sourceModule, rows.Count,
+                "Operational document list completed requestId={RequestId} usuarioId={UsuarioId} resolutionSource={ResolutionSource} publicSourceModule={PublicSourceModule} effectivePolicySourceModule={EffectivePolicySourceModule} rowCount={RowCount} deletableRows={DeletableRows} durationMs={DurationMs}",
+                safeRequestId, usuarioId, request.ResolutionSource, publicSourceModule, effectivePolicySourceModule, rows.Count,
                 capabilities.Count(x => x.Value), stopwatch.ElapsedMilliseconds);
 
             return new OperationalDocumentListExecutionResult(200, new AppResponses<object>
@@ -251,6 +268,9 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
         request.ViewMode = request.ViewMode?.Trim() ?? string.Empty;
         request.TableId = request.TableId?.Trim() ?? string.Empty;
         request.Tipo = string.IsNullOrWhiteSpace(request.Tipo) ? null : request.Tipo.Trim();
+        request.WorkflowAccessMode = string.IsNullOrWhiteSpace(request.WorkflowAccessMode)
+            ? null
+            : request.WorkflowAccessMode.Trim().ToUpperInvariant();
 
         if (string.IsNullOrWhiteSpace(request.Radicado) || request.Page <= 0 || request.PageSize <= 0 ||
             request.StructuredFilters is null ||
@@ -260,6 +280,19 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
              !string.Equals(request.ResolutionSource, "WORKFLOW", StringComparison.Ordinal)))
             return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
                 "request", "La solicitud operacional contiene valores inválidos.", requestId);
+
+        if (string.Equals(request.ResolutionSource, "RADICACION", StringComparison.Ordinal) &&
+            request.WorkflowAccessMode is not null)
+            return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
+                "WorkflowAccessMode", "WorkflowAccessMode no aplica para RADICACION.", requestId);
+
+        if (string.Equals(request.ResolutionSource, "WORKFLOW", StringComparison.Ordinal))
+        {
+            request.WorkflowAccessMode ??= WorkflowDocumentAccessModeCatalog.GestionRespuesta;
+            if (!WorkflowDocumentAccessModeCatalog.IsSupported(request.WorkflowAccessMode))
+                return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
+                    "WorkflowAccessMode", "WorkflowAccessMode no es válido.", requestId);
+        }
 
         if (!string.Equals(request.DocumentRelationScope,
                 ContextoDocumentalPolicyCatalog.DocumentsOnlyScope, StringComparison.OrdinalIgnoreCase))

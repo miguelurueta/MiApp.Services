@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using MiApp.Services.Service.Workflow.BandejaCorrespondencia;
 
 namespace MiApp.Services.Service.GestorDocumental.ContextoDocumental;
 
@@ -12,7 +13,17 @@ public sealed record ContextoDocumentalRequest(
     string Radicado, string? SourceModule, string? ResolutionSource, string? Tipo,
     int? IdRutaWorkflow, int? IdTareaWorkflow, int UsuarioId, string DefaultAlias,
     string? DefaultWorkflowAlias, string RequestId, string? UsuarioLogin = null,
-    int? UsuarioRadicadorId = null);
+    int? UsuarioRadicadorId = null, string? WorkflowAccessMode = null);
+
+public static class WorkflowDocumentAccessModeCatalog
+{
+    public const string GestionRespuesta = "GESTION_RESPUESTA";
+    public const string WorkflowInbox = "WORKFLOW_INBOX";
+
+    public static bool IsSupported(string? value) =>
+        string.Equals(value, GestionRespuesta, StringComparison.Ordinal) ||
+        string.Equals(value, WorkflowInbox, StringComparison.Ordinal);
+}
 
 public sealed record ContextoDocumentalServiceResult(
     bool Success, int HttpStatus, string Code, ContextoDocumentalRadicadoDto? Data);
@@ -189,11 +200,59 @@ public sealed class RadicacionContextResolver(IContextoDocumentalRepository repo
     }
 }
 
-public sealed class WorkflowContextResolver(IContextoDocumentalRepository repository) : IContextoDocumentalResolver
+public sealed class WorkflowContextResolver(
+    IContextoDocumentalRepository repository,
+    IWorkflowInboxContextResolverService identityResolver,
+    ILogger<WorkflowContextResolver> logger) : IContextoDocumentalResolver
 {
     public ContextoDocumentalResolutionSource Source => ContextoDocumentalResolutionSource.Workflow;
-    public Task<ContextoDocumentalQueryResult> ResolveAsync(ContextoDocumentalRequest request, CancellationToken cancellationToken) =>
-        repository.ResolveWorkflowAsync(request.Radicado, request.IdRutaWorkflow!.Value,
-            request.IdTareaWorkflow!.Value, request.DefaultWorkflowAlias!, request.DefaultAlias,
-            cancellationToken, request.UsuarioLogin!);
+    public async Task<ContextoDocumentalQueryResult> ResolveAsync(
+        ContextoDocumentalRequest request, CancellationToken cancellationToken)
+    {
+        var identity = await identityResolver.ResolveAsync(request.UsuarioId).ConfigureAwait(false);
+        if (!identity.success || identity.data is null)
+            return Deny(request, "workflow_identity_not_resolved");
+
+        if (identity.data.IdRutaWorkflow != request.IdRutaWorkflow)
+            return Deny(request, "route_not_authorized");
+
+        var taskResult = await repository.ResolveWorkflowTaskAsync(
+            request.Radicado, request.IdRutaWorkflow!.Value, request.IdTareaWorkflow!.Value,
+            request.DefaultWorkflowAlias!, cancellationToken).ConfigureAwait(false);
+        if (taskResult.Status != ContextoDocumentalQueryStatus.Ready)
+            return new(taskResult.Status, []);
+        if (!string.Equals(taskResult.RouteName, identity.data.NombreRuta, StringComparison.OrdinalIgnoreCase))
+            return Deny(request, "route_name_mismatch");
+
+        var task = taskResult.Tasks.Single();
+        var commonOperationalState = task.FechaSeleccion is null && task.FechaFin is null &&
+            task.EstadoTarea == 0 && task.EstadoActividadModuloRadicado == 0 &&
+            task.IdActividad == identity.data.IdActividad;
+        var moduleOperationalState = string.Equals(request.WorkflowAccessMode,
+                WorkflowDocumentAccessModeCatalog.GestionRespuesta, StringComparison.Ordinal)
+            ? task.EstadoModuloRadicado == 1
+            : string.Equals(task.TipoActividad, "ENLASE", StringComparison.OrdinalIgnoreCase) ||
+              task.EstadoModuloRadicado == 0;
+        var activeAndOperational = commonOperationalState && moduleOperationalState;
+        if (!activeAndOperational)
+            return Deny(request, "task_not_active_or_not_in_activity");
+
+        var directAssignment = task.IdUsuarioWorkflow == identity.data.IdUsuarioWorkflow;
+        var allowed = directAssignment;
+        if (!allowed)
+            return Deny(request, directAssignment ? "access_mode_not_supported" :
+                task.IdUsuarioWorkflow is null ? "group_task_not_allowed" : "task_assigned_to_another_user");
+
+        return await repository.ResolveWorkflowCabinetAsync(
+            task, request.DefaultWorkflowAlias!, request.DefaultAlias, cancellationToken).ConfigureAwait(false);
+    }
+
+    private ContextoDocumentalQueryResult Deny(ContextoDocumentalRequest request, string denialReason)
+    {
+        logger.LogWarning(
+            "Workflow document context denied. denialReason={DenialReason} usuarioId={UsuarioId} routeId={RouteId} taskId={TaskId} accessMode={AccessMode}",
+            denialReason, request.UsuarioId, request.IdRutaWorkflow, request.IdTareaWorkflow,
+            request.WorkflowAccessMode);
+        return new(ContextoDocumentalQueryStatus.Forbidden, []);
+    }
 }
