@@ -371,7 +371,8 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             string viewMode,
             string? nombreGabinete,
             string? sourceModule,
-            IReadOnlyDictionary<long, bool>? deleteCapabilities = null)
+            IReadOnlyDictionary<long, bool>? deleteCapabilities = null,
+            bool includeSourceModuleWhenDenied = false)
         {
             var rows = new List<UiRowDto>();
             var gabinete = nombreGabinete?.Trim() ?? string.Empty;
@@ -405,7 +406,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                         ["DocumentId"] = row.ID,
                         ["IdAlmacen"] = row.ID,
                         ["NombreGabinete"] = gabinete,
-                        ["SourceModule"] = canDelete ? source : null
+                        ["SourceModule"] = canDelete || includeSourceModuleWhenDenied ? source : null
                     }
                 });
             }
