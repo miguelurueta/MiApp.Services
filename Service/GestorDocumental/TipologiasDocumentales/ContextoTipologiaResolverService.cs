@@ -21,6 +21,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
         private const string ContextoProduccion = "PRODUCCION";
         private const string ContextoRadicacion = "RADICACION";
         private const string ContextoWorkflow = "WORKFLOW";
+        private const string ContextoGestionRespuesta = "GESTION_RESPUESTA";
         private const string ContextoTrdSerie = "TRD_SERIE";
         private const string ContextoTrdSubSerie = "TRD_SUBSERIE";
         private const string ContextoMigracion = "MIGRACION";
@@ -70,7 +71,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                     durationMs: sw.ElapsedMilliseconds);
             }
 
-            if (CanResolveWorkflow(request))
+            if (CanResolveWorkflow(request, contextoNormalizado))
             {
                 var workflowResolution = await TryResolveWorkflowAsync(request, contextoNormalizado, defaultDbAlias, defaultWorkflowDbAlias, requestId, sw);
                 if (workflowResolution.Resuelto)
@@ -289,7 +290,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             _logger.LogInformation(
                 "tipologias.context.resolve.external.tramite requestId={RequestId} contextoFinal={ContextoFinal} fuenteResolucion={FuenteResolucion} idTipoTramite={IdTipoTramite} durationMs={DurationMs}",
                 requestId,
-                ContextoWorkflow,
+                contextoNormalizado,
                 fuenteResolucion,
                 idTipoTramite,
                 sw.ElapsedMilliseconds);
@@ -297,7 +298,7 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
             return Resolved(
                 request,
                 contextoNormalizado,
-                ContextoWorkflow,
+                contextoNormalizado,
                 fuenteResolucion,
                 idTipoTramite: idTipoTramite,
                 idRutaWf: idRutaWf,
@@ -305,15 +306,20 @@ namespace MiApp.Services.Service.GestorDocumental.TipologiasDocumentales
                 durationMs: sw.ElapsedMilliseconds);
         }
 
-        private static bool CanResolveWorkflow(SolicitaListaTipologiasDocumentalesRequest request)
+        private static bool CanResolveWorkflow(
+            SolicitaListaTipologiasDocumentalesRequest request,
+            string contextoNormalizado)
         {
-            return HasPositiveValue(request.IdTareaWf);
+            return HasPositiveValue(request.IdTareaWf)
+                && (string.Equals(contextoNormalizado, ContextoWorkflow, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(contextoNormalizado, ContextoGestionRespuesta, StringComparison.OrdinalIgnoreCase));
         }
 
         private static bool IsTramiteContext(string contexto)
         {
             return string.Equals(contexto, ContextoRadicacion, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(contexto, ContextoWorkflow, StringComparison.OrdinalIgnoreCase);
+                || string.Equals(contexto, ContextoWorkflow, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(contexto, ContextoGestionRespuesta, StringComparison.OrdinalIgnoreCase);
         }
 
         private static ContextoTipologiaResuelto Resolved(
