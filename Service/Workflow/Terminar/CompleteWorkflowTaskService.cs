@@ -1,5 +1,6 @@
 using MiApp.Models.Models.Workflow.Terminar;
 using MiApp.Repository.Repositorio.Workflow.Terminar;
+using Microsoft.Extensions.Logging;
 
 namespace MiApp.Services.Service.Workflow.Terminar;
 
@@ -28,7 +29,8 @@ public enum CompleteWorkflowTaskServiceStatus
     ConcurrencyConflict = 10,
     IdempotencyConflict = 11,
     UnexpectedFailure = 12,
-    PreparationUnavailable = 13
+    PreparationUnavailable = 13,
+    EventConfigurationInvalid = 14
 }
 
 /// <summary>
@@ -102,6 +104,11 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
     private readonly IWorkflowSuccessorTaskRepository _successorRepository;
     private readonly IWorkflowRadicacionTransitionRepository _radicacionRepository;
     private readonly IWorkflowTerminationAuditRepository _auditRepository;
+    private readonly IWorkflowEventCatalog _eventCatalog;
+    private readonly IWorkflowBeforeTransitionPipeline _beforeTransitionPipeline;
+    private readonly IWorkflowOutboxIntentFactory _outboxIntentFactory;
+    private readonly IWorkflowOutboxRepository _outboxRepository;
+    private readonly ILogger<CompleteWorkflowTaskService>? _logger;
 
     public CompleteWorkflowTaskService(
         IWorkflowTerminationPreparationResolver preparationResolver,
@@ -113,7 +120,12 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         IWorkflowTaskTransitionRepository taskRepository,
         IWorkflowSuccessorTaskRepository successorRepository,
         IWorkflowRadicacionTransitionRepository radicacionRepository,
-        IWorkflowTerminationAuditRepository auditRepository)
+        IWorkflowTerminationAuditRepository auditRepository,
+        IWorkflowEventCatalog eventCatalog,
+        IWorkflowBeforeTransitionPipeline beforeTransitionPipeline,
+        IWorkflowOutboxIntentFactory outboxIntentFactory,
+        IWorkflowOutboxRepository outboxRepository,
+        ILogger<CompleteWorkflowTaskService>? logger = null)
     {
         _preparationResolver = preparationResolver;
         _connectorResolver = connectorResolver;
@@ -125,6 +137,11 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         _successorRepository = successorRepository;
         _radicacionRepository = radicacionRepository;
         _auditRepository = auditRepository;
+        _eventCatalog = eventCatalog;
+        _beforeTransitionPipeline = beforeTransitionPipeline;
+        _outboxIntentFactory = outboxIntentFactory;
+        _outboxRepository = outboxRepository;
+        _logger = logger;
     }
 
     public async Task<CompleteWorkflowTaskServiceResult> CompleteAsync(
@@ -144,6 +161,20 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         var preparationFailure = ToServiceStatus(preparation.Status);
         if (preparationFailure.HasValue)
         {
+            if (preparationFailure.Value == CompleteWorkflowTaskServiceStatus.TaskNotFoundOrInactive
+                && !string.IsNullOrWhiteSpace(preparation.WorkflowAlias))
+            {
+                var replay = await TryReplayCompletedAsync(
+                        command,
+                        preparation.WorkflowAlias,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (replay is not null)
+                {
+                    return replay;
+                }
+            }
+
             return CompleteWorkflowTaskServiceResult.Failure(preparationFailure.Value);
         }
 
@@ -187,6 +218,31 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.AtomicityUnavailable);
         }
 
+        var beforeContext = CreateEventContext(command, preparation, connector, null, null);
+        var beforeEvents = await _eventCatalog
+            .ResolveAsync(
+                beforeContext,
+                WorkflowEventPhase.BeforeTransition,
+                WorkflowEventCapability.Validation,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!beforeEvents.CanExecute)
+        {
+            return CompleteWorkflowTaskServiceResult.RuleFailure(beforeEvents.Violations
+                .Select(ToConnectorViolation)
+                .ToArray());
+        }
+
+        var beforeResult = await _beforeTransitionPipeline
+            .ValidateAsync(beforeContext, beforeEvents.Entries, cancellationToken)
+            .ConfigureAwait(false);
+        if (!beforeResult.Allowed)
+        {
+            return CompleteWorkflowTaskServiceResult.RuleFailure(beforeResult.Violations
+                .Select(ToConnectorViolation)
+                .ToArray());
+        }
+
         try
         {
             return await _unitOfWork.ExecuteAsync(
@@ -209,8 +265,14 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         {
             throw;
         }
-        catch
+        catch (Exception exception)
         {
+            _logger?.LogError(
+                exception,
+                "Workflow termination failed unexpectedly inside service. stage={Stage} taskId={TaskId} workflowUserId={WorkflowUserId}",
+                "Service",
+                command.TaskId,
+                command.WorkflowUserId);
             return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure);
         }
     }
@@ -276,7 +338,8 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.ConcurrencyConflict);
         }
 
-        var successorTaskId = await _successorRepository.CreateAsync(
+        var successorStateId = await _successorRepository.CreateAsync(
+                command.TaskId,
                 preparation.Successor,
                 scope,
                 cancellationToken)
@@ -295,17 +358,57 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     command.WorkflowUserId,
                     command.TaskId,
                     locked.Task.StateId,
-                    successorTaskId,
+                    successorStateId,
                     radicacionUpdated),
                 scope,
                 cancellationToken)
             .ConfigureAwait(false);
         var result = new CompleteWorkflowTaskResult(
             command.TaskId,
-            successorTaskId,
+            successorStateId,
             radicacionUpdated,
             WorkflowTransitionConsistencyMode.AtomicRequired,
             auditLogId);
+
+        var afterContext = CreateEventContext(command, preparation, connector, successorStateId, auditLogId);
+        var afterEvents = await _eventCatalog
+            .ResolveAsync(
+                afterContext,
+                WorkflowEventPhase.AfterTransition,
+                WorkflowEventCapability.Integration,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!afterEvents.CanExecute)
+        {
+            throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid);
+        }
+
+        var compensableEvents = await _eventCatalog
+            .ResolveAsync(
+                afterContext,
+                WorkflowEventPhase.CompensableIntegration,
+                WorkflowEventCapability.Compensation,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!compensableEvents.CanExecute)
+        {
+            throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid);
+        }
+
+        var posteriorEvents = afterEvents.Entries.Concat(compensableEvents.Entries).ToArray();
+        var intents = _outboxIntentFactory.CreatePosteriorIntents(
+            afterContext,
+            posteriorEvents,
+            DateTimeOffset.UtcNow);
+        await _outboxRepository.PersistAsync(intents, scope, cancellationToken).ConfigureAwait(false);
+        _logger?.LogInformation(
+            "Workflow outbox intents persisted. stage={Stage} requestId={RequestId} taskId={TaskId} successorTaskId={SuccessorTaskId} connectorId={ConnectorId} intents={Intents}",
+            "OutboxPersist",
+            afterContext.RequestId,
+            afterContext.TaskId,
+            afterContext.SuccessorTaskId,
+            afterContext.ConnectorId,
+            intents.Count);
 
         await _idempotencyRepository.CompleteAsync(
                 reservation,
@@ -317,6 +420,51 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             .ConfigureAwait(false);
 
         return new CompleteWorkflowTaskServiceResult(CompleteWorkflowTaskServiceStatus.Completed, result, []);
+    }
+
+    private async Task<CompleteWorkflowTaskServiceResult?> TryReplayCompletedAsync(
+        CompleteWorkflowTaskCommand command,
+        string workflowAlias,
+        CancellationToken cancellationToken)
+    {
+        var topologyResult = await _topologyGate.ResolveAsync(
+                new TrustedWorkflowTopologyRequest(workflowAlias, null, false),
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!topologyResult.IsEligible || topologyResult.Topology is null)
+        {
+            return null;
+        }
+
+        return await _unitOfWork.ExecuteAsync<CompleteWorkflowTaskServiceResult?>(
+                topologyResult.Topology,
+                async (scope, transactionCancellationToken) =>
+                {
+                    var replay = await _idempotencyRepository.ReplayAsync(
+                            command.IdempotencyKey,
+                            command.PayloadHash,
+                            scope,
+                            transactionCancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (replay.Resolution == WorkflowIdempotencyResolution.Conflict)
+                    {
+                        return CompleteWorkflowTaskServiceResult.Failure(
+                            CompleteWorkflowTaskServiceStatus.IdempotencyConflict);
+                    }
+
+                    if (replay.Resolution == WorkflowIdempotencyResolution.Replay)
+                    {
+                        return new CompleteWorkflowTaskServiceResult(
+                            CompleteWorkflowTaskServiceStatus.Replayed,
+                            replay.CanonicalResult,
+                            []);
+                    }
+
+                    return null;
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static bool HasValidServerBoundCommand(CompleteWorkflowTaskCommand command) =>
@@ -382,6 +530,32 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         && task.ActivityId == context.SourceActivityId
         && (!context.SourceFlowActivityId.HasValue || task.FlowActivityId == context.SourceFlowActivityId.Value)
         && (!context.WorkflowId.HasValue || task.FlowId == context.WorkflowId.Value);
+
+    private static WorkflowEventContext CreateEventContext(
+        CompleteWorkflowTaskCommand command,
+        TrustedWorkflowTerminationPreparation preparation,
+        ResolvedTransitionConnector connector,
+        long? successorTaskId,
+        long? auditLogId) =>
+        new(
+            auditLogId ?? command.TaskId,
+            command.TaskId,
+            successorTaskId,
+            connector.Id,
+            command.WorkflowUserId,
+            preparation.WorkflowAlias,
+            preparation.RadicacionAlias,
+            command.IdempotencyKey,
+            command.IdempotencyKey.ClientRequestId,
+            1);
+
+    private static ConnectorRuleViolation ToConnectorViolation(WorkflowEventViolation violation) =>
+        new(
+            violation.Code,
+            violation.UserMessage,
+            violation.Rule ?? "workflow-event",
+            "Error",
+            violation.Metadata);
 
     private sealed class WorkflowTerminationExecutionException : Exception
     {

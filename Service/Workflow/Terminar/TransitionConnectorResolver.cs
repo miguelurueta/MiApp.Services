@@ -52,9 +52,14 @@ public sealed class TransitionConnectorResolver(ITransitionConnectorRepository r
             "wf_registro_conectores_actividades_envio_flujo_trabajo"))
         { DestinationWorkflowUserId = row.ID_USUARIO_WORKFLOW_DESTINO };
 
-    private static ConnectorRuleSet BuildRules(int response, int authorization, int signatureAuthorization, int copyStructure, int assignCaseFile,
+    private static ConnectorRuleSet BuildRules(int emailNotification, int authorization, int signatureAuthorization, int copyStructure, int assignCaseFile,
         int signature, int balancing, int? completeCopy, string sourceTable) => new(
-        response != 0, authorization != 0, signatureAuthorization != 0, copyStructure != 0, assignCaseFile != 0, signature != 0,
-        balancing != 0, completeCopy is null ? null : completeCopy != 0, new HashSet<string>(StringComparer.Ordinal),
-        new Dictionary<string, string>(StringComparer.Ordinal) { ["sourceTable"] = sourceTable, ["mappingVersion"] = "ddl-2026-08-31" });
+        false, authorization != 0, signatureAuthorization != 0, copyStructure != 0, assignCaseFile != 0, signature != 0,
+        balancing != 0, completeCopy.GetValueOrDefault() != 0, new HashSet<string>(StringComparer.Ordinal),
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["sourceTable"] = sourceTable,
+            ["mappingVersion"] = "ddl-2026-08-31",
+            ["emailNotification"] = emailNotification != 0 ? "true" : "false"
+        });
 }

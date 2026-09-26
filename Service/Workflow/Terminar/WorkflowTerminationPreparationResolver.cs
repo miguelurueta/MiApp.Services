@@ -28,12 +28,12 @@ public sealed class WorkflowTerminationPreparationResolver(
 
         var tasks = await taskRepository.FindSelectedActiveAsync(command.TaskId, workflowAlias, cancellationToken)
             .ConfigureAwait(false);
-        if (tasks.Count == 0) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive);
+        if (tasks.Count == 0) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
         if (tasks.Count != 1) return Unavailable();
         var task = tasks[0];
         if (task.WorkflowUserId != command.WorkflowUserId)
             return Failure(WorkflowTerminationPreparationStatus.AccessDenied);
-        if (task.StateId != command.TokenVersion) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive);
+        if (task.StateId != command.TokenVersion) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
         if (!command.HasManualSelection || command.ConnectorId is not > 0) return Unavailable();
 
         var context = new TransitionResolutionContext(
@@ -99,6 +99,7 @@ public sealed class WorkflowTerminationPreparationResolver(
             destination.WorkflowUserId ?? 0,
             task.RecoveryState,
             0,
+            task.StatePriority,
             task.DataExtensionId)
         {
             WorkflowGroupId = destination.WorkflowGroupId
@@ -129,9 +130,11 @@ public sealed class WorkflowTerminationPreparationResolver(
     private static TrustedWorkflowTerminationPreparation Unavailable() =>
         Failure(WorkflowTerminationPreparationStatus.PreparationUnavailable);
 
-    private static TrustedWorkflowTerminationPreparation Failure(WorkflowTerminationPreparationStatus status) => new(
+    private static TrustedWorkflowTerminationPreparation Failure(
+        WorkflowTerminationPreparationStatus status,
+        string workflowAlias = "") => new(
         status,
-        string.Empty,
+        workflowAlias,
         null,
         false,
         new TransitionResolutionContext(0, 0, 0, 0, null, null, null, null),
