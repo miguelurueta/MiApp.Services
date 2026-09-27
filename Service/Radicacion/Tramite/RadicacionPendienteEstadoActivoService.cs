@@ -211,11 +211,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     IdGabinete = row.id_gabinete,
                     NombreGabinete = row.nombre_gabinete,
                     IdTipoTramite = row.id_tipo_tramite,
+                    TipoPlantillaTramite = MapTipoPlantillaTramite(row.tipo_plantilla_radicado),
                     NombreTramite = row.nombre_tramite,
                     UtilEstadoPendienteRad = row.util_estado_pendiente_rad == 1,
                     IdRutaWorkflow = effectiveRoute,
                     IdRutaWorkflowConfigurada = row.id_ruta_workflow_configurada
                 }
+            };
+        }
+
+        private static string? MapTipoPlantillaTramite(int? tipoPlantillaRadicado)
+        {
+            return tipoPlantillaRadicado switch
+            {
+                1 => "RADICACION ENTRANTE",
+                2 => "RADICACION SALIENTE",
+                _ => null
             };
         }
 
