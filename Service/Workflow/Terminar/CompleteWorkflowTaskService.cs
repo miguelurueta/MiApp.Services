@@ -320,7 +320,9 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.ConcurrencyConflict);
         }
 
-        if (locked.Task.WorkflowUserId != command.WorkflowUserId)
+        var lockedEffectiveWorkflowUserId = ResolveEffectiveWorkflowUserId(locked.Task);
+        if (lockedEffectiveWorkflowUserId is null
+            || lockedEffectiveWorkflowUserId.Value != command.WorkflowUserId)
         {
             throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.AccessDenied);
         }
@@ -523,13 +525,32 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
     private static bool MatchesLockedTask(
         TransitionResolutionContext context,
-        WorkflowLockedActiveTask task) =>
-        task.TaskId == context.TaskId
-        && task.WorkflowUserId == context.UserId
-        && task.RouteId == context.RouteId
-        && task.ActivityId == context.SourceActivityId
-        && (!context.SourceFlowActivityId.HasValue || task.FlowActivityId == context.SourceFlowActivityId.Value)
-        && (!context.WorkflowId.HasValue || task.FlowId == context.WorkflowId.Value);
+        WorkflowLockedActiveTask task)
+    {
+        var effectiveWorkflowUserId = ResolveEffectiveWorkflowUserId(task);
+        return effectiveWorkflowUserId is not null
+            && task.TaskId == context.TaskId
+            && effectiveWorkflowUserId.Value == context.UserId
+            && task.RouteId == context.RouteId
+            && task.ActivityId == context.SourceActivityId
+            && (!context.SourceFlowActivityId.HasValue || task.FlowActivityId == context.SourceFlowActivityId.Value)
+            && (!context.WorkflowId.HasValue || task.FlowId == context.WorkflowId.Value);
+    }
+
+    private static int? ResolveEffectiveWorkflowUserId(WorkflowLockedActiveTask task)
+    {
+        if (task.FlowId > 0 && task.FlowWorkflowUserId > 0)
+        {
+            if (task.WorkflowUserId > 0 && task.WorkflowUserId != task.FlowWorkflowUserId)
+            {
+                return null;
+            }
+
+            return task.FlowWorkflowUserId;
+        }
+
+        return task.WorkflowUserId > 0 ? task.WorkflowUserId : null;
+    }
 
     private static WorkflowEventContext CreateEventContext(
         CompleteWorkflowTaskCommand command,
