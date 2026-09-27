@@ -31,13 +31,14 @@ public sealed class WorkflowTerminationPreparationResolver(
         if (tasks.Count == 0) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
         if (tasks.Count != 1) return Unavailable();
         var task = tasks[0];
-        if (task.WorkflowUserId != command.WorkflowUserId)
+        var effectiveWorkflowUserId = ResolveEffectiveWorkflowUserId(task);
+        if (effectiveWorkflowUserId is null || effectiveWorkflowUserId.Value != command.WorkflowUserId)
             return Failure(WorkflowTerminationPreparationStatus.AccessDenied);
         if (task.StateId != command.TokenVersion) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
         if (!command.HasManualSelection || command.ConnectorId is not > 0) return Unavailable();
 
         var context = new TransitionResolutionContext(
-            task.TaskId, command.WorkflowUserId, task.RouteId, task.ActivityId,
+            task.TaskId, effectiveWorkflowUserId.Value, task.RouteId, task.ActivityId,
             task.FlowId > 0 ? task.FlowActivityId : null,
             task.FlowId > 0 ? task.FlowId : null,
             null, workflowAlias);
@@ -53,8 +54,6 @@ public sealed class WorkflowTerminationPreparationResolver(
         var usesVirtualDestination = policy.DestinationPolicy != WorkflowNormalDestinationPolicy.Ordinary;
         if (usesVirtualDestination)
         {
-            if (task.FlowId > 0)
-                return Failure(WorkflowTerminationPreparationStatus.ManagedDestinationUnavailable);
             var radicacionAlias = currentUser.GetClaimValue("defaulalias")?.Trim();
             if (string.IsNullOrWhiteSpace(radicacionAlias)) return Unavailable();
             var kind = policy.DestinationPolicy == WorkflowNormalDestinationPolicy.ResponsibleUser
@@ -68,8 +67,11 @@ public sealed class WorkflowTerminationPreparationResolver(
             destination = new WorkflowSuccessorDestinationResult(
                 WorkflowSuccessorDestinationStatus.Ready,
                 resolved.WorkflowUserId,
-                resolved.WorkflowGroupId);
-            connector = connector with { DestinationActivityId = resolved.ActivityId };
+                null);
+            if (task.FlowId <= 0)
+            {
+                connector = connector with { DestinationActivityId = resolved.ActivityId };
+            }
         }
         else
         {
@@ -143,4 +145,19 @@ public sealed class WorkflowTerminationPreparationResolver(
         null,
         null,
         new HashSet<string>(StringComparer.Ordinal));
+
+    private static int? ResolveEffectiveWorkflowUserId(WorkflowTerminationPreparationTask task)
+    {
+        if (task.FlowId > 0 && task.FlowWorkflowUserId > 0)
+        {
+            if (task.WorkflowUserId is > 0 && task.WorkflowUserId.Value != task.FlowWorkflowUserId)
+            {
+                return null;
+            }
+
+            return task.FlowWorkflowUserId;
+        }
+
+        return task.WorkflowUserId is > 0 ? task.WorkflowUserId.Value : null;
+    }
 }
