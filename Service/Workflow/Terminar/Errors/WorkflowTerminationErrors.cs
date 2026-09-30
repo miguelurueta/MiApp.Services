@@ -31,6 +31,8 @@ public static class WorkflowTerminationErrorCatalog
     public const string Unexpected = "WORKFLOW_TRANSACTION_UNEXPECTED_ERROR";
     public const string PreparationUnavailable = "WORKFLOW_TERMINATION_PREPARATION_UNAVAILABLE";
     public const string EventConfigurationInvalid = "WORKFLOW_EVENT_CONFIGURATION_INVALID";
+    public const string FinalActivityMissing = "WORKFLOW_FINAL_ACTIVITY_MISSING";
+    public const string FinalActivityAmbiguous = "WORKFLOW_FINAL_ACTIVITY_AMBIGUOUS";
 
     private static readonly IReadOnlyDictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor> ByStatus =
         new Dictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor>
@@ -48,6 +50,8 @@ public static class WorkflowTerminationErrorCatalog
             [CompleteWorkflowTaskServiceStatus.UnexpectedFailure] = Create(Unexpected, "Technical", "La transici?n no pudo completarse.", "No fue posible terminar la tarea. Intente nuevamente.", 500, "unexpected")
             ,[CompleteWorkflowTaskServiceStatus.PreparationUnavailable] = Create(PreparationUnavailable, "Technical", "La preparaci?n de terminaci?n no est? disponible.", "La terminaci?n no est? disponible temporalmente. Intente m?s tarde.", 503, "preparation_unavailable")
             ,[CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid] = Create(EventConfigurationInvalid, "Validation", "La configuraci?n de eventos de workflow no es v?lida.", "La transici?n no puede continuar por una configuraci?n de eventos pendiente de corregir.", 422, "event_configuration_invalid")
+            ,[CompleteWorkflowTaskServiceStatus.FinalActivityMissing] = Create(FinalActivityMissing, "Configuration", "La ruta no tiene una actividad final configurada.", "La ruta de la tarea no tiene una actividad final válida. Solicite revisar su configuración.", 422, "final_activity_missing")
+            ,[CompleteWorkflowTaskServiceStatus.FinalActivityAmbiguous] = Create(FinalActivityAmbiguous, "Configuration", "La ruta tiene más de una actividad final configurada.", "La ruta de la tarea tiene una configuración final ambigua. Solicite revisarla.", 422, "final_activity_ambiguous")
         };
 
     public static WorkflowTerminationErrorDescriptor Get(CompleteWorkflowTaskServiceStatus status) =>

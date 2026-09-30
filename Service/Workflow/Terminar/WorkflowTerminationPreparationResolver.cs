@@ -12,6 +12,7 @@ public sealed class WorkflowTerminationPreparationResolver(
     ICurrentUserService currentUser,
     IWorkflowTerminationPreparationTaskRepository taskRepository,
     ITransitionConnectorResolver connectorResolver,
+    IWorkflowActivityMetadataRepository activityMetadataRepository,
     IWorkflowActivityDestinationPolicyResolver activityPolicyResolver,
     IWorkflowSuccessorDestinationResolver destinationResolver,
     IWorkflowVirtualDestinationRepository virtualDestinationRepository,
@@ -46,6 +47,60 @@ public sealed class WorkflowTerminationPreparationResolver(
         var matches = connectors.Where(value => value.Id == command.ConnectorId.Value).Take(2).ToArray();
         if (matches.Length != 1 || !matches[0].PermissionEffective) return Unavailable();
         var connector = matches[0];
+
+        var finalActivity = await activityMetadataRepository.ResolveFinalByRouteAsync(
+            task.RouteId, workflowAlias, cancellationToken).ConfigureAwait(false);
+        if (finalActivity.Status == WorkflowFinalActivityResolutionStatus.Missing)
+            return Failure(WorkflowTerminationPreparationStatus.FinalActivityMissing, workflowAlias);
+        if (finalActivity.Status == WorkflowFinalActivityResolutionStatus.Ambiguous)
+            return Failure(WorkflowTerminationPreparationStatus.FinalActivityAmbiguous, workflowAlias);
+
+        var operation = connector.DestinationActivityId == finalActivity.Activity!.ActivityId
+            ? WorkflowTransitionOperation.Final
+            : WorkflowTransitionOperation.Normal;
+
+        if (operation == WorkflowTransitionOperation.Final)
+        {
+            var finalRequirementResult = await requirementEvaluator.EvaluateAsync(
+                connector,
+                new WorkflowDocumentRequirementContext(
+                    task.TaskId, command.WorkflowUserId, connector.Id,
+                    connector.DestinationActivityId, connector.Source),
+                cancellationToken).ConfigureAwait(false);
+            if (!finalRequirementResult.Allowed) return Unavailable();
+            if (task.RadicacionActivityState != 0) return Unavailable();
+
+            var finalState = new TrustedWorkflowStateInstruction(
+                task.RouteId,
+                finalActivity.Activity.ActivityId,
+                WorkflowUserId: null,
+                FlowId: 0,
+                FlowActivityId: 0,
+                FlowWorkflowUserId: 0,
+                RecoveryState: 0,
+                RadicacionActivityState: 0,
+                StatePriority: 0,
+                DataExtensionId: task.DataExtensionId)
+            {
+                Operation = WorkflowTransitionOperation.Final
+            };
+
+            return new TrustedWorkflowTerminationPreparation(
+                WorkflowTerminationPreparationStatus.Ready,
+                workflowAlias,
+                null,
+                false,
+                context,
+                0,
+                false,
+                null,
+                null,
+                finalRequirementResult.SatisfiedRequirements)
+            {
+                Operation = WorkflowTransitionOperation.Final,
+                StateInstruction = finalState
+            };
+        }
 
         var policy = await activityPolicyResolver.ResolveAsync(
             connector.DestinationActivityId, workflowAlias, cancellationToken).ConfigureAwait(false);
