@@ -115,11 +115,6 @@ public sealed class WorkflowEventCatalog : IWorkflowEventCatalog
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (phase is WorkflowEventPhase.BeforeFinalization or WorkflowEventPhase.AfterFinalization)
-        {
-            return Invalid("WORKFLOW_EVENT_CONFIGURATION_INVALID", "Los eventos de finalización no están habilitados.");
-        }
-
         var entries = await _repository
             .GetConfiguredEventsAsync(context, phase, cancellationToken)
             .ConfigureAwait(false);
@@ -284,7 +279,9 @@ public sealed class WorkflowOutboxIntentFactory : IWorkflowOutboxIntentFactory
         ArgumentNullException.ThrowIfNull(entries);
 
         return entries
-            .Where(static entry => entry.Phase is WorkflowEventPhase.AfterTransition or WorkflowEventPhase.CompensableIntegration)
+            .Where(static entry => entry.Phase is WorkflowEventPhase.AfterTransition
+                or WorkflowEventPhase.AfterFinalization
+                or WorkflowEventPhase.CompensableIntegration)
             .Select(entry => new WorkflowOutboxIntent(
                 Guid.NewGuid(),
                 entry.EventName,
@@ -303,7 +300,7 @@ public sealed class WorkflowOutboxIntentFactory : IWorkflowOutboxIntentFactory
         string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
             $$"""
-            {"eventName":"{{entry.EventName}}","version":{{entry.Version}},"phase":"{{entry.Phase}}","transitionId":{{context.TransitionId}},"taskId":{{context.TaskId}},"successorTaskId":{{NullableLong(context.SuccessorTaskId)}},"connectorId":{{NullableLong(context.ConnectorId)}},"workflowUserId":{{context.WorkflowUserId}},"requestId":"{{context.RequestId}}","contractVersion":{{context.ContractVersion}}}
+            {"eventName":"{{entry.EventName}}","version":{{entry.Version}},"phase":"{{entry.Phase}}","transitionId":{{context.TransitionId}},"taskId":{{context.TaskId}},"successorTaskId":{{NullableLong(context.SuccessorTaskId)}},"createdStateId":{{NullableLong(context.CreatedStateId)}},"connectorId":{{NullableLong(context.ConnectorId)}},"workflowUserId":{{context.WorkflowUserId}},"requestId":"{{context.RequestId}}","contractVersion":{{context.ContractVersion}}}
             """);
 
     private static string NullableLong(long? value) =>

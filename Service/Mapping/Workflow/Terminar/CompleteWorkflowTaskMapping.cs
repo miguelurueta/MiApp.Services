@@ -38,7 +38,9 @@ public static class CompleteWorkflowTaskMapping
                 source.SuccessorTaskId,
                 source.RadicacionUpdated,
                 WorkflowTransitionConsistencyDto.AtomicRequired,
-                source.AuditLogId));
+                source.AuditLogId,
+                source.CreatedStateId,
+                source.Operation.ToString()));
     }
 
     private static T GetRequiredItem<T>(ResolutionContext context, string key)
