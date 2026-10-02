@@ -13,6 +13,7 @@ public static class WorkflowTerminationMappingContextKeys
 {
     public const string TaskId = "workflowTermination.taskId";
     public const string WorkflowUserId = "workflowTermination.workflowUserId";
+    public const string CompanyId = "workflowTermination.companyId";
     public const string IdempotencyKey = "workflowTermination.idempotencyKey";
     public const string PayloadHash = "workflowTermination.payloadHash";
 }
@@ -30,7 +31,10 @@ public static class CompleteWorkflowTaskMapping
                 source.PolicyVersion,
                 source.ManagedDestinationPreviewToken,
                 GetRequiredItem<WorkflowIdempotencyKey>(context, WorkflowTerminationMappingContextKeys.IdempotencyKey),
-                GetRequiredItem<WorkflowPayloadHash>(context, WorkflowTerminationMappingContextKeys.PayloadHash)));
+                GetRequiredItem<WorkflowPayloadHash>(context, WorkflowTerminationMappingContextKeys.PayloadHash))
+            {
+                CompanyId = GetRequiredItem<int>(context, WorkflowTerminationMappingContextKeys.CompanyId)
+            });
 
         profile.CreateMap<CompleteWorkflowTaskResult, CompleteWorkflowTaskResponseDto>(MemberList.None)
             .ConstructUsing(source => new CompleteWorkflowTaskResponseDto(
