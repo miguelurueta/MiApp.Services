@@ -55,6 +55,7 @@ public sealed record TrustedWorkflowTerminationPreparation(
     IReadOnlySet<string> SatisfiedRequirements)
 {
     public bool UsesVirtualDestinationPolicy { get; init; }
+    public bool EmailNotificationEnabled { get; init; }
     public WorkflowTransitionOperation Operation { get; init; } = WorkflowTransitionOperation.Normal;
     public TrustedWorkflowStateInstruction? StateInstruction { get; init; } = Successor?.ToStateInstruction();
 }

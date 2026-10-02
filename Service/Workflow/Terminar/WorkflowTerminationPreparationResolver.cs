@@ -98,7 +98,8 @@ public sealed class WorkflowTerminationPreparationResolver(
                 finalRequirementResult.SatisfiedRequirements)
             {
                 Operation = WorkflowTransitionOperation.Final,
-                StateInstruction = finalState
+                StateInstruction = finalState,
+                EmailNotificationEnabled = connector.Rules.EmailNotificationEnabled
             };
         }
 
@@ -174,7 +175,8 @@ public sealed class WorkflowTerminationPreparationResolver(
             null,
             requirementResult.SatisfiedRequirements)
         {
-            UsesVirtualDestinationPolicy = usesVirtualDestination
+            UsesVirtualDestinationPolicy = usesVirtualDestination,
+            EmailNotificationEnabled = connector.Rules.EmailNotificationEnabled
         };
     }
 
