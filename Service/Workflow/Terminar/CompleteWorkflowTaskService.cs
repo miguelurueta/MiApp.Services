@@ -354,11 +354,13 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             || command.CompanyId <= 0
             || createdStateId is not > 0)
         {
+            var unavailable = new WorkflowTaskNotificationResult(
+                WorkflowTaskNotificationStatus.Warning,
+                "EMAIL_NOTIFICATION_NOT_CONFIGURED");
+            LogNotificationOutcome(command, committed.Result, unavailable);
             return WithNotification(
                 committed,
-                new WorkflowTaskNotificationResult(
-                    WorkflowTaskNotificationStatus.Warning,
-                    "EMAIL_NOTIFICATION_NOT_CONFIGURED"));
+                unavailable);
         }
 
         try
@@ -372,16 +374,49 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     command.CompanyId,
                     cancellationToken)
                 .ConfigureAwait(false);
+            LogNotificationOutcome(command, committed.Result, notification);
             return WithNotification(committed, notification);
         }
         catch (Exception)
         {
+            var failure = new WorkflowTaskNotificationResult(
+                WorkflowTaskNotificationStatus.Warning,
+                "EMAIL_NOTIFICATION_ERROR");
+            LogNotificationOutcome(command, committed.Result, failure);
             return WithNotification(
                 committed,
-                new WorkflowTaskNotificationResult(
-                    WorkflowTaskNotificationStatus.Warning,
-                    "EMAIL_NOTIFICATION_ERROR"));
+                failure);
         }
+    }
+
+    private void LogNotificationOutcome(
+        CompleteWorkflowTaskCommand command,
+        CompleteWorkflowTaskResult result,
+        WorkflowTaskNotificationResult notification)
+    {
+        var code = notification.WarningCode
+            ?? (notification.Status == WorkflowTaskNotificationStatus.Accepted
+                ? "EMAIL_ACCEPTED"
+                : "EMAIL_NOT_REQUESTED");
+        if (notification.Status == WorkflowTaskNotificationStatus.Accepted)
+        {
+            _logger?.LogInformation(
+                "Workflow task notification accepted. requestId={RequestId} taskId={TaskId} createdStateId={CreatedStateId} messageId={MessageId} code={Code}",
+                command.IdempotencyKey.ClientRequestId,
+                result.ClosedTaskId,
+                result.CreatedStateId,
+                notification.MessageId,
+                code);
+            return;
+        }
+
+        _logger?.LogWarning(
+            "Workflow task notification warning. requestId={RequestId} taskId={TaskId} createdStateId={CreatedStateId} messageId={MessageId} code={Code}",
+            command.IdempotencyKey.ClientRequestId,
+            result.ClosedTaskId,
+            result.CreatedStateId,
+            notification.MessageId,
+            code);
     }
 
     private static CompleteWorkflowTaskServiceResult WithNotification(
