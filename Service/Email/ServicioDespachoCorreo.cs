@@ -23,9 +23,10 @@ public sealed class ServicioDespachoCorreo(
     private static readonly HashSet<string> Documentary = ["RESPUESTA_CORRESPONDENCIA", "RADICACION_ENTRADA", "RADICACION_SALIDA", "ENVIO_DOCUMENTO_OFICIAL"];
 
     public async Task<AppResponses<RespuestaEnvioCorreoDto>> SolicitarEnvioAsync(
-        SolicitudEnvioCorreoDto solicitud, string defaultDbAlias, CancellationToken ct)
+        SolicitudEnvioCorreoDto solicitud, string defaultDbAlias, int idEmpresa,
+        CancellationToken cancellationToken = default)
     {
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         var requestId = Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
         var started = Stopwatch.GetTimestamp();
         var stage = "validation";
@@ -39,13 +40,14 @@ public sealed class ServicioDespachoCorreo(
         {
             if (!_options.IsValid()) return Fail("EMAIL_OPTIONS_INVALID");
             if (solicitud is null || !Required(defaultDbAlias, 120)) return Fail("EMAIL_REQUEST_INVALID");
+            if (idEmpresa <= 0) return Fail("EMAIL_COMPANY_REQUIRED");
             var validation = Validate(solicitud, out var to, out var cc, out var bcc, out var partial);
             if (validation is not null) return Fail(validation);
             partialSuccess = partial;
 
             stage = "catalogs";
             var processCode = solicitud.CodigoProceso.Trim();
-            var process = await repositorio.ObtenerProcesoAsync(processCode, defaultDbAlias, ct);
+            var process = await repositorio.ObtenerProcesoAsync(processCode, defaultDbAlias, cancellationToken);
             if (!process.success) return Fail("EMAIL_REPOSITORY_ERROR");
             if (process.data is null || process.data.Estado != 1) return Fail("EMAIL_PROCESS_NOT_FOUND");
             if ((process.data.RequiereRadicado != 0 || Documentary.Contains(processCode)) && string.IsNullOrWhiteSpace(solicitud.NumeroRadicado))
@@ -58,10 +60,24 @@ public sealed class ServicioDespachoCorreo(
             var typeCode = Clean(solicitud.TipoEnvio) ?? process.data.TipoEnvioDefecto;
             if (providerCode is not ("AZURE_ACS" or "CERTIMAIL")) return Fail("EMAIL_PROVIDER_INVALID");
             if (typeCode is not ("NORMAL" or "CERTIFICADO")) return Fail("EMAIL_TYPE_INVALID");
-            var provider = await repositorio.ObtenerProveedorAsync(providerCode, defaultDbAlias, ct);
+            var requestedFromEmail = Clean(solicitud.FromEmail)?.ToLowerInvariant();
+            var senders = await repositorio.ObtenerRemitentesEmpresaAsync(
+                idEmpresa,
+                requestedFromEmail,
+                defaultDbAlias,
+                cancellationToken);
+            if (!senders.success) return Fail("EMAIL_REPOSITORY_ERROR");
+            var activeSenders = senders.data ?? [];
+            if (activeSenders.Count == 0) return Fail("EMAIL_SENDER_NOT_FOUND");
+            if (activeSenders.Count != 1) return Fail("EMAIL_SENDER_AMBIGUOUS");
+            var sender = activeSenders[0];
+            if (sender.IdEmpresa != idEmpresa || sender.Estado != 1 || !Address(sender.FromEmail))
+                return Fail("EMAIL_SENDER_INVALID");
+
+            var provider = await repositorio.ObtenerProveedorAsync(providerCode, defaultDbAlias, cancellationToken);
             if (!provider.success) return Fail("EMAIL_REPOSITORY_ERROR");
             if (provider.data is null || provider.data.Estado != 1) return Fail("EMAIL_PROVIDER_INVALID");
-            var type = await repositorio.ObtenerTipoEnvioAsync(typeCode, defaultDbAlias, ct);
+            var type = await repositorio.ObtenerTipoEnvioAsync(typeCode, defaultDbAlias, cancellationToken);
             if (!type.success) return Fail("EMAIL_REPOSITORY_ERROR");
             if (type.data is null || type.data.Estado != 1) return Fail("EMAIL_TYPE_INVALID");
 
@@ -72,7 +88,7 @@ public sealed class ServicioDespachoCorreo(
                 EntidadNegocio = solicitud.EntidadNegocio.Trim(), IdEntidadNegocio = solicitud.IdEntidadNegocio.Trim(),
                 NumeroRadicado = Clean(solicitud.NumeroRadicado), ReferenciaFuncional = Reference(solicitud),
                 CorrelationId = Clean(solicitud.CorrelationId) ?? Guid.NewGuid().ToString("N"),
-                FromEmail = solicitud.FromEmail.Trim().ToLowerInvariant(), FromName = Clean(solicitud.FromName),
+                FromEmail = sender.FromEmail.Trim().ToLowerInvariant(), FromName = Clean(sender.FromName),
                 ToEmails = JsonSerializer.Serialize(to), CcEmails = JsonSerializer.Serialize(cc), BccEmails = JsonSerializer.Serialize(bcc),
                 Subject = solicitud.Subject.Trim(), HtmlBody = solicitud.HtmlBody, TextBody = solicitud.TextBody,
                 ProveedorEnvio = providerCode, TipoEnvio = typeCode,
@@ -83,7 +99,7 @@ public sealed class ServicioDespachoCorreo(
             if (entity.ReferenciaFuncional?.Length > 150) return Fail("EMAIL_REQUEST_INVALID");
             entity.IdempotencyKey = Clean(solicitud.IdempotencyKey) ?? idempotencyFactory.Crear(entity, defaultDbAlias);
             stage = "idempotency";
-            var existing = await repositorio.ObtenerEnvioPorIdempotenciaAsync(entity.IdempotencyKey, defaultDbAlias, ct);
+            var existing = await repositorio.ObtenerEnvioPorIdempotenciaAsync(entity.IdempotencyKey, defaultDbAlias, cancellationToken);
             if (!existing.success) return Fail("EMAIL_REPOSITORY_ERROR");
             if (existing.data is not null)
             {
@@ -92,7 +108,7 @@ public sealed class ServicioDespachoCorreo(
                 return replay;
             }
 
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             entity.MessageId = Guid.NewGuid().ToString("N");
             var reservation = new RaEmailIdempotencia
             {
@@ -108,12 +124,12 @@ public sealed class ServicioDespachoCorreo(
                 ProveedorEnvio = providerCode, TipoEnvio = typeCode, EstadoEnvio = "EN_COLA", Estado = 1, CreatedAt = now
             };
             stage = "persistence";
-            var result = await repositorio.RegistrarDespachoAtomicoAsync(entity, reservation, initialState, defaultDbAlias, ct);
+            var result = await repositorio.RegistrarDespachoAtomicoAsync(entity, reservation, initialState, defaultDbAlias, cancellationToken);
             if (!result.success)
             {
                 if (result.errors?.OfType<AppError>().Any(e => e.Code == "EMAIL_IDEMPOTENCY_DUPLICATE") == true)
                 {
-                    var winner = await repositorio.ObtenerEnvioPorIdempotenciaAsync(entity.IdempotencyKey, defaultDbAlias, ct);
+                    var winner = await repositorio.ObtenerEnvioPorIdempotenciaAsync(entity.IdempotencyKey, defaultDbAlias, cancellationToken);
                     if (winner.success && winner.data is not null)
                     {
                         var replay = Replay(winner.data, entity, partial, requestId);
@@ -129,14 +145,14 @@ public sealed class ServicioDespachoCorreo(
             stage = "publish";
             try
             {
-                ct.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 await cola.PublicarAsync(new EmailQueueMessageV1
                 {
                     IdEmailOutbox = entity.IdEmailOutbox, MessageId = entity.MessageId, CorrelationId = entity.CorrelationId,
                     CodigoProceso = entity.CodigoProceso!, EntidadNegocio = entity.EntidadNegocio!, IdEntidadNegocio = entity.IdEntidadNegocio!,
                     NumeroRadicado = entity.NumeroRadicado ?? "", ReferenciaFuncional = entity.ReferenciaFuncional ?? "",
                     ProveedorEnvio = providerCode, TipoEnvio = typeCode, RequiereCertificado = entity.RequiereCertificado, CreatedAtUtc = now
-                }, ct);
+                }, cancellationToken);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception)
@@ -188,7 +204,8 @@ public sealed class ServicioDespachoCorreo(
         if (string.IsNullOrWhiteSpace(request.CorrelationId) && !_options.GenerateCorrelationIdIfMissing) return "EMAIL_CORRELATION_REQUIRED";
         if (!string.IsNullOrWhiteSpace(request.CorrelationId) && request.CorrelationId.Trim().Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or ':')))
             return "EMAIL_CORRELATION_INVALID";
-        if (!Required(request.Subject, _options.MaxSubjectLength) || !Address(request.FromEmail)
+        if (!Required(request.Subject, _options.MaxSubjectLength)
+            || (!string.IsNullOrWhiteSpace(request.FromEmail) && !Address(request.FromEmail))
             || (string.IsNullOrWhiteSpace(request.HtmlBody) && string.IsNullOrWhiteSpace(request.TextBody))
             || request.HtmlBody?.Length > _options.MaxHtmlBodyLength || request.TextBody?.Length > _options.MaxTextBodyLength) return "EMAIL_CONTENT_INVALID";
         if (request.To is null || request.To.Count == 0 || request.Cc is null || request.Bcc is null
