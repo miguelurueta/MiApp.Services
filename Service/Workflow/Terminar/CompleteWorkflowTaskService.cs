@@ -101,6 +101,7 @@ public interface ICompleteWorkflowTaskService
 /// </summary>
 public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 {
+    internal const string NotificationPendingCode = "EMAIL_NOTIFICATION_PENDING";
     private readonly IWorkflowTerminationPreparationResolver _preparationResolver;
     private readonly ITransitionConnectorResolver _connectorResolver;
     private readonly ITransitionRuleValidator _ruleValidator;
@@ -181,7 +182,13 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     .ConfigureAwait(false);
                 if (replay is not null)
                 {
-                    return replay;
+                    return await ApplyNotificationAfterCommitAsync(
+                            replay,
+                            preparation.WorkflowAlias,
+                            command,
+                            emailNotificationEnabled: false,
+                            CancellationToken.None)
+                        .ConfigureAwait(false);
                 }
             }
 
@@ -288,8 +295,9 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 .ConfigureAwait(false);
             return await ApplyNotificationAfterCommitAsync(
                     committed,
-                    preparation,
+                    preparation.WorkflowAlias,
                     effectiveCommand,
+                    preparation.EmailNotificationEnabled,
                     CancellationToken.None)
                 .ConfigureAwait(false);
         }
@@ -321,16 +329,25 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
     private async Task<CompleteWorkflowTaskServiceResult> ApplyNotificationAfterCommitAsync(
         CompleteWorkflowTaskServiceResult committed,
-        TrustedWorkflowTerminationPreparation preparation,
+        string workflowAlias,
         CompleteWorkflowTaskCommand command,
+        bool emailNotificationEnabled,
         CancellationToken cancellationToken)
     {
-        if (committed.Status != CompleteWorkflowTaskServiceStatus.Completed
-            || committed.Result is null
-            || !preparation.EmailNotificationEnabled)
+        if (committed.Result is null)
         {
             return committed;
         }
+
+        var isNewlyCommitted = committed.Status == CompleteWorkflowTaskServiceStatus.Completed
+            && emailNotificationEnabled;
+        var isPendingReplay = committed.Status == CompleteWorkflowTaskServiceStatus.Replayed
+            && string.Equals(
+                committed.Result.Notification.WarningCode,
+                NotificationPendingCode,
+                StringComparison.Ordinal);
+        if (!isNewlyCommitted && !isPendingReplay)
+            return committed;
 
         var createdStateId = committed.Result.CreatedStateId;
         if (_notificationDispatcher is null
@@ -351,7 +368,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                         committed.Result.ClosedTaskId,
                         createdStateId.Value,
                         emailEnabled: true),
-                    preparation.WorkflowAlias,
+                    workflowAlias,
                     command.CompanyId,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -485,6 +502,15 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 radicacionUpdated,
                 WorkflowTransitionConsistencyMode.AtomicRequired,
                 auditLogId);
+        if (preparation.EmailNotificationEnabled)
+        {
+            result = result with
+            {
+                Notification = new WorkflowTaskNotificationResult(
+                    WorkflowTaskNotificationStatus.Warning,
+                    NotificationPendingCode)
+            };
+        }
 
         var afterContext = CreateEventContext(command, preparation, connector, createdStateId, auditLogId);
         var afterPhase = preparation.Operation == WorkflowTransitionOperation.Final
