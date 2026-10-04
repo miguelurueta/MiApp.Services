@@ -22,6 +22,12 @@ public sealed class ServicioDespachoCorreo(
     private readonly EmailDispatchOptions _options = options.Value;
     private static readonly HashSet<string> Documentary = ["RESPUESTA_CORRESPONDENCIA", "RADICACION_ENTRADA", "RADICACION_SALIDA", "ENVIO_DOCUMENTO_OFICIAL"];
 
+    [Obsolete("Use the overload that receives idEmpresa from the authenticated company claim.")]
+    public Task<AppResponses<RespuestaEnvioCorreoDto>> SolicitarEnvioAsync(
+        SolicitudEnvioCorreoDto solicitud, string defaultDbAlias,
+        CancellationToken cancellationToken) =>
+        SolicitarEnvioAsync(solicitud, defaultDbAlias, idEmpresa: 0, cancellationToken);
+
     public async Task<AppResponses<RespuestaEnvioCorreoDto>> SolicitarEnvioAsync(
         SolicitudEnvioCorreoDto solicitud, string defaultDbAlias, int idEmpresa,
         CancellationToken cancellationToken = default)
