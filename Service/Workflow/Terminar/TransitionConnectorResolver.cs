@@ -61,5 +61,8 @@ public sealed class TransitionConnectorResolver(ITransitionConnectorRepository r
             ["sourceTable"] = sourceTable,
             ["mappingVersion"] = "ddl-2026-08-31",
             ["emailNotification"] = emailNotification != 0 ? "true" : "false"
-        });
+        })
+    {
+        EmailNotificationEnabled = emailNotification != 0
+    };
 }

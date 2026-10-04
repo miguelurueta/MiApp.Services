@@ -55,6 +55,7 @@ public sealed record TrustedWorkflowTerminationPreparation(
     IReadOnlySet<string> SatisfiedRequirements)
 {
     public bool UsesVirtualDestinationPolicy { get; init; }
+    public bool EmailNotificationEnabled { get; init; }
     public WorkflowTransitionOperation Operation { get; init; } = WorkflowTransitionOperation.Normal;
     public TrustedWorkflowStateInstruction? StateInstruction { get; init; } = Successor?.ToStateInstruction();
 }
@@ -100,6 +101,7 @@ public interface ICompleteWorkflowTaskService
 /// </summary>
 public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 {
+    internal const string NotificationPendingCode = "EMAIL_NOTIFICATION_PENDING";
     private readonly IWorkflowTerminationPreparationResolver _preparationResolver;
     private readonly ITransitionConnectorResolver _connectorResolver;
     private readonly ITransitionRuleValidator _ruleValidator;
@@ -115,6 +117,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
     private readonly IWorkflowOutboxIntentFactory _outboxIntentFactory;
     private readonly IWorkflowOutboxRepository _outboxRepository;
     private readonly ILogger<CompleteWorkflowTaskService>? _logger;
+    private readonly IWorkflowTaskNotificationDispatcher? _notificationDispatcher;
 
     public CompleteWorkflowTaskService(
         IWorkflowTerminationPreparationResolver preparationResolver,
@@ -131,7 +134,8 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         IWorkflowBeforeTransitionPipeline beforeTransitionPipeline,
         IWorkflowOutboxIntentFactory outboxIntentFactory,
         IWorkflowOutboxRepository outboxRepository,
-        ILogger<CompleteWorkflowTaskService>? logger = null)
+        ILogger<CompleteWorkflowTaskService>? logger = null,
+        IWorkflowTaskNotificationDispatcher? notificationDispatcher = null)
     {
         _preparationResolver = preparationResolver;
         _connectorResolver = connectorResolver;
@@ -148,6 +152,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         _outboxIntentFactory = outboxIntentFactory;
         _outboxRepository = outboxRepository;
         _logger = logger;
+        _notificationDispatcher = notificationDispatcher;
     }
 
     public async Task<CompleteWorkflowTaskServiceResult> CompleteAsync(
@@ -177,7 +182,13 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     .ConfigureAwait(false);
                 if (replay is not null)
                 {
-                    return replay;
+                    return await ApplyNotificationAfterCommitAsync(
+                            replay,
+                            preparation.WorkflowAlias,
+                            command,
+                            emailNotificationEnabled: false,
+                            CancellationToken.None)
+                        .ConfigureAwait(false);
                 }
             }
 
@@ -271,7 +282,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
         try
         {
-            return await _unitOfWork.ExecuteAsync(
+            var committed = await _unitOfWork.ExecuteAsync(
                     topologyResult.Topology,
                     (scope, transactionCancellationToken) => ExecuteInTransactionAsync(
                         effectiveCommand,
@@ -281,6 +292,13 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                         scope,
                         transactionCancellationToken),
                     cancellationToken)
+                .ConfigureAwait(false);
+            return await ApplyNotificationAfterCommitAsync(
+                    committed,
+                    preparation.WorkflowAlias,
+                    effectiveCommand,
+                    preparation.EmailNotificationEnabled,
+                    CancellationToken.None)
                 .ConfigureAwait(false);
         }
         catch (WorkflowTerminationExecutionException exception)
@@ -308,6 +326,106 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure);
         }
     }
+
+    private async Task<CompleteWorkflowTaskServiceResult> ApplyNotificationAfterCommitAsync(
+        CompleteWorkflowTaskServiceResult committed,
+        string workflowAlias,
+        CompleteWorkflowTaskCommand command,
+        bool emailNotificationEnabled,
+        CancellationToken cancellationToken)
+    {
+        if (committed.Result is null)
+        {
+            return committed;
+        }
+
+        var isNewlyCommitted = committed.Status == CompleteWorkflowTaskServiceStatus.Completed
+            && emailNotificationEnabled;
+        var isPendingReplay = committed.Status == CompleteWorkflowTaskServiceStatus.Replayed
+            && string.Equals(
+                committed.Result.Notification.WarningCode,
+                NotificationPendingCode,
+                StringComparison.Ordinal);
+        if (!isNewlyCommitted && !isPendingReplay)
+            return committed;
+
+        var createdStateId = committed.Result.CreatedStateId;
+        if (_notificationDispatcher is null
+            || command.CompanyId <= 0
+            || createdStateId is not > 0)
+        {
+            var unavailable = new WorkflowTaskNotificationResult(
+                WorkflowTaskNotificationStatus.Warning,
+                "EMAIL_NOTIFICATION_NOT_CONFIGURED");
+            LogNotificationOutcome(command, committed.Result, unavailable);
+            return WithNotification(
+                committed,
+                unavailable);
+        }
+
+        try
+        {
+            var notification = await _notificationDispatcher.DispatchAsync(
+                    new TrustedWorkflowTaskNotificationReference(
+                        committed.Result.ClosedTaskId,
+                        createdStateId.Value,
+                        emailEnabled: true),
+                    workflowAlias,
+                    command.CompanyId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            LogNotificationOutcome(command, committed.Result, notification);
+            return WithNotification(committed, notification);
+        }
+        catch (Exception)
+        {
+            var failure = new WorkflowTaskNotificationResult(
+                WorkflowTaskNotificationStatus.Warning,
+                "EMAIL_NOTIFICATION_ERROR");
+            LogNotificationOutcome(command, committed.Result, failure);
+            return WithNotification(
+                committed,
+                failure);
+        }
+    }
+
+    private void LogNotificationOutcome(
+        CompleteWorkflowTaskCommand command,
+        CompleteWorkflowTaskResult result,
+        WorkflowTaskNotificationResult notification)
+    {
+        var code = notification.WarningCode
+            ?? (notification.Status == WorkflowTaskNotificationStatus.Accepted
+                ? "EMAIL_ACCEPTED"
+                : "EMAIL_NOT_REQUESTED");
+        if (notification.Status == WorkflowTaskNotificationStatus.Accepted)
+        {
+            _logger?.LogInformation(
+                "Workflow task notification accepted. requestId={RequestId} taskId={TaskId} createdStateId={CreatedStateId} messageId={MessageId} code={Code}",
+                command.IdempotencyKey.ClientRequestId,
+                result.ClosedTaskId,
+                result.CreatedStateId,
+                notification.MessageId,
+                code);
+            return;
+        }
+
+        _logger?.LogWarning(
+            "Workflow task notification warning. requestId={RequestId} taskId={TaskId} createdStateId={CreatedStateId} messageId={MessageId} code={Code}",
+            command.IdempotencyKey.ClientRequestId,
+            result.ClosedTaskId,
+            result.CreatedStateId,
+            notification.MessageId,
+            code);
+    }
+
+    private static CompleteWorkflowTaskServiceResult WithNotification(
+        CompleteWorkflowTaskServiceResult committed,
+        WorkflowTaskNotificationResult notification) =>
+        committed with
+        {
+            Result = committed.Result! with { Notification = notification }
+        };
 
     private async Task<CompleteWorkflowTaskServiceResult> ExecuteInTransactionAsync(
         CompleteWorkflowTaskCommand command,
@@ -419,6 +537,15 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 radicacionUpdated,
                 WorkflowTransitionConsistencyMode.AtomicRequired,
                 auditLogId);
+        if (preparation.EmailNotificationEnabled)
+        {
+            result = result with
+            {
+                Notification = new WorkflowTaskNotificationResult(
+                    WorkflowTaskNotificationStatus.Warning,
+                    NotificationPendingCode)
+            };
+        }
 
         var afterContext = CreateEventContext(command, preparation, connector, createdStateId, auditLogId);
         var afterPhase = preparation.Operation == WorkflowTransitionOperation.Final
