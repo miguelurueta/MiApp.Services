@@ -33,6 +33,7 @@ namespace MiApp.Services.Service.Mapping
             StorageCommandMapping.Register(this);
             StorageCabinetIndexMapping.Register(this);
             CompleteWorkflowTaskMapping.Register(this);
+            WorkflowTransitionPreviewMapping.Register(this);
         }
     }
 }
