@@ -7,9 +7,18 @@ namespace MiApp.Services.Service.GestorDocumental.InstrumentosArchivisticos;
 public sealed class InstrumentoArchivisticoCicloService : IInstrumentoArchivisticoCicloService
 {
     private readonly IInstrumentoArchivisticoCicloRepository _repository;
+    private readonly IInstrumentoArchivisticoRepository _instrumentRepository;
+    private readonly IInstrumentoArchivisticoScopePolicy _scopePolicy;
 
-    public InstrumentoArchivisticoCicloService(IInstrumentoArchivisticoCicloRepository repository) =>
+    public InstrumentoArchivisticoCicloService(
+        IInstrumentoArchivisticoCicloRepository repository,
+        IInstrumentoArchivisticoRepository instrumentRepository,
+        IInstrumentoArchivisticoScopePolicy scopePolicy)
+    {
         _repository = repository;
+        _instrumentRepository = instrumentRepository;
+        _scopePolicy = scopePolicy;
+    }
 
     public async Task<AppResponses<List<CicloArchivoDto>>> ListCyclesAsync(
         int idInstrumento,
@@ -23,6 +32,12 @@ public sealed class InstrumentoArchivisticoCicloService : IInstrumentoArchivisti
 
         try
         {
+            var scope = await _scopePolicy.ResolveAsync(alias);
+            var visibleInstrument = await _instrumentRepository.GetByIdAsync(idInstrumento, alias);
+            if (visibleInstrument is null || (!scope.EsGlobal && visibleInstrument.IdOrganigrama != scope.IdOrganigrama))
+                return InstrumentoArchivisticoErrorResponseFactory.Build<List<CicloArchivoDto>>(
+                    InstrumentoArchivisticoErrorCatalog.NotFound,
+                    requestId);
             var instrument = await _repository.GetInstrumentAsync(idInstrumento, alias);
             if (instrument is null)
                 return InstrumentoArchivisticoErrorResponseFactory.Build<List<CicloArchivoDto>>(
@@ -53,6 +68,13 @@ public sealed class InstrumentoArchivisticoCicloService : IInstrumentoArchivisti
                 errors = [],
                 meta = new AppMeta { Status = "success", RequestId = requestId, Total = data.Count }
             };
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return InstrumentoArchivisticoErrorResponseFactory.Build<List<CicloArchivoDto>>(
+                InstrumentoArchivisticoErrorCatalog.ScopeUnresolved,
+                requestId,
+                ex.Message);
         }
         catch (Exception ex)
         {

@@ -12,6 +12,7 @@ public static class InstrumentoArchivisticoErrorCatalog
     public const string ListFailed = "INSTRUMENTO_LIST_FAILED";
     public const string ReadFailed = "INSTRUMENTO_READ_FAILED";
     public const string SeriesListFailed = "INSTRUMENTO_SERIES_LIST_FAILED";
+    public const string SubSeriesListFailed = "INSTRUMENTO_SUBSERIES_LIST_FAILED";
     public const string CyclesListFailed = "INSTRUMENTO_CYCLES_LIST_FAILED";
     public const string ContextUnresolved = "INSTRUMENTO_CONTEXT_UNRESOLVED";
     public const string SeriesIdInvalid = "INSTRUMENTO_SERIE_ID_INVALID";
@@ -32,6 +33,7 @@ public static class InstrumentoArchivisticoErrorCatalog
             D(ListFailed, "Infrastructure", "instrumentos", "No fue posible consultar los instrumentos archivísticos.", 500, "error"),
             D(ReadFailed, "Infrastructure", "instrumento", "No fue posible consultar el instrumento archivístico.", 500, "error"),
             D(SeriesListFailed, "Infrastructure", "series", "No fue posible consultar las series del instrumento archivístico.", 500, "error"),
+            D(SubSeriesListFailed, "Infrastructure", "subseries", "No fue posible consultar las subseries del instrumento archivístico.", 500, "error"),
             D(CyclesListFailed, "Infrastructure", "cycles", "No fue posible consultar los ciclos del instrumento archivístico.", 500, "error"),
             D(ContextUnresolved, "Security", "context", "No fue posible resolver el contexto del usuario.", 403, "forbidden"),
             D(SeriesIdInvalid, "Validation", "idSerie", "El identificador de la serie no es válido.", 400, "invalid_request"),
