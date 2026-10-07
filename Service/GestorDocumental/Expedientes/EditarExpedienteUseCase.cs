@@ -223,6 +223,7 @@ public sealed class ExpedienteEditModelService(
         FechaExtremaInicial = row.FechaExtremaInicial,
         FechaExtremaFinal = row.FechaExtremaFinal,
         NumeroFolios = row.NumeroFolios,
+        IdResponsable = row.IdResponsable,
         NombreResponsable = row.NombreResponsable,
         IdUnidadConservacion = row.IdUnidadConservacion,
         FechaRetencionGestion = row.FechaRetencionGestion,

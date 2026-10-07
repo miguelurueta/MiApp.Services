@@ -50,6 +50,57 @@ public sealed class InstrumentoArchivisticoQueryService : IInstrumentoArchivisti
             return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.SeriesListFailed, requestId, ex.Message);
         }
     }
+    public async Task<AppResponses<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>> ListSubSeriesAsync(
+        int idInstrumento, int idSerie, string alias, string requestId)
+    {
+        if (idInstrumento <= 0)
+            return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.IdInvalid, requestId);
+        if (idSerie <= 0)
+            return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.SeriesIdInvalid, requestId);
+        try
+        {
+            var scope = await _scopePolicy.ResolveAsync(alias);
+            var instrument = await _repository.GetByIdAsync(idInstrumento, alias);
+            if (instrument is null || (!scope.EsGlobal && instrument.IdOrganigrama != scope.IdOrganigrama))
+                return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.NotFound, requestId);
+            var series = await _repository.GetSeriesAsync(idInstrumento, idSerie, scope.EsGlobal ? null : scope.AuthorizedAreaIds, alias);
+            if (series is null)
+                return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.SeriesNotFound, requestId);
+            var rows = await _repository.ListSubSeriesAsync(idInstrumento, idSerie, alias);
+            var data = rows.Select(x => new InstrumentoArchivisticoSubSerieDto
+            {
+                IdSubSerie = x.IdSubSerie,
+                CodigoSubSerie = string.IsNullOrWhiteSpace(x.CodigoArbitrario)
+                    ? x.ConsecutivoSubSerie.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : x.CodigoArbitrario.Trim(),
+                NombreSubSerie = x.NombreSubSerie ?? string.Empty,
+                IdSerie = x.IdSerie,
+                IdInstrumento = x.IdInstrumento,
+                Seleccionable = x.EstadoSubSerie == 1 && x.EstadoPublicoSubSerie == 1
+            }).ToList();
+            return Ok<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(data, requestId);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.ScopeUnresolved, requestId, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.SubSeriesListFailed, requestId, ex.Message);
+        }
+    }
     private static InstrumentoArchivisticoDto Map(InstrumentoArchivisticoRow row, string scope) => new() { IdInstrumento = row.IdInstrumento, NombreInstrumento = row.NombreInstrumento ?? string.Empty, IdTipoInstrumento = row.IdTipoInstrumento, TipoInstrumento = row.IdTipoInstrumento switch { 1 => "TRD", 2 => "TVD", _ => "DESCONOCIDO" }, IdOrganigrama = row.IdOrganigrama, Activo = row.EstadoInstrumento == 1, ScopeEfectivo = scope };
-    private static AppResponses<T> Ok<T>(T data, string id) => new() { success = true, message = "OK", data = data, errors = [], meta = new AppMeta { Status = "success", RequestId = id } };
+    private static AppResponses<T> Ok<T>(T data, string id) => new()
+    {
+        success = true,
+        message = "OK",
+        data = data,
+        errors = [],
+        meta = new AppMeta
+        {
+            Status = "success",
+            RequestId = id,
+            Total = data is System.Collections.ICollection collection ? collection.Count : 0
+        }
+    };
 }

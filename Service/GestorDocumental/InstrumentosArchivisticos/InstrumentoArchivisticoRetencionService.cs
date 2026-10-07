@@ -9,13 +9,19 @@ namespace MiApp.Services.Service.GestorDocumental.InstrumentosArchivisticos;
 public sealed class InstrumentoArchivisticoRetencionService : IInstrumentoArchivisticoRetencionService
 {
     private readonly IInstrumentoArchivisticoRetencionRepository _repository;
+    private readonly IInstrumentoArchivisticoRepository _instrumentRepository;
+    private readonly IInstrumentoArchivisticoScopePolicy _scopePolicy;
     private readonly ILogger<InstrumentoArchivisticoRetencionService> _logger;
 
     public InstrumentoArchivisticoRetencionService(
         IInstrumentoArchivisticoRetencionRepository repository,
+        IInstrumentoArchivisticoRepository instrumentRepository,
+        IInstrumentoArchivisticoScopePolicy scopePolicy,
         ILogger<InstrumentoArchivisticoRetencionService> logger)
     {
         _repository = repository;
+        _instrumentRepository = instrumentRepository;
+        _scopePolicy = scopePolicy;
         _logger = logger;
     }
 
@@ -35,6 +41,10 @@ public sealed class InstrumentoArchivisticoRetencionService : IInstrumentoArchiv
 
         try
         {
+            var scope = await _scopePolicy.ResolveAsync(alias);
+            var visibleInstrument = await _instrumentRepository.GetByIdAsync(idInstrumento, alias);
+            if (visibleInstrument is null || (!scope.EsGlobal && visibleInstrument.IdOrganigrama != scope.IdOrganigrama))
+                return Complete(Failure(InstrumentoArchivisticoErrorCatalog.NotFound, requestId), usuarioId, requestId, timer);
             var instrument = await _repository.GetInstrumentAsync(idInstrumento, alias);
             if (instrument is null)
                 return Complete(Failure(InstrumentoArchivisticoErrorCatalog.NotFound, requestId), usuarioId, requestId, timer);
@@ -79,6 +89,14 @@ public sealed class InstrumentoArchivisticoRetencionService : IInstrumentoArchiv
                 }
             };
             return Complete(response, usuarioId, requestId, timer);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogWarning(
+                "Instrument retention scope failed. RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode}",
+                requestId, usuarioId, "scope", timer.Elapsed.TotalMilliseconds,
+                InstrumentoArchivisticoErrorCatalog.ScopeUnresolved);
+            return Failure(InstrumentoArchivisticoErrorCatalog.ScopeUnresolved, requestId, ex.Message);
         }
         catch (Exception ex)
         {
