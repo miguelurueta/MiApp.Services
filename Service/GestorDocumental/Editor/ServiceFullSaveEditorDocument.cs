@@ -1,236 +1,279 @@
-﻿using MiApp.DTOs.DTOs.Errors;
+using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.GestorDocumental.Editor;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.GestorDocumental.Editor;
 using MiApp.Repository.Repositorio.DataAccess;
 using MiApp.Repository.Repositorio.GestorDocumental.Editor;
-using System;
-using System.Collections.Generic;
 using System.Data;
-using System.Linq;
-using System.Threading.Tasks;
 
-namespace MiApp.Services.Service.GestorDocumental.Editor
+namespace MiApp.Services.Service.GestorDocumental.Editor;
+
+public interface IServiceFullSaveEditorDocument
 {
-    public interface IServiceFullSaveEditorDocument
+    Task<AppResponses<RaEditorDocument?>> FullSaveAsync(
+        FullSaveEditorDocumentRequestDto request,
+        string defaultDbAlias,
+        string actor,
+        string? requestId = null,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed class ServiceFullSaveEditorDocument : IServiceFullSaveEditorDocument
+{
+    private readonly IGuardaEditorDocumentRepository _guardaRepo;
+    private readonly ISolicitaEditorDocumentByIdRepository _documentByIdRepo;
+    private readonly ISolicitaEditorContextDefinitionRepository _catalogRepo;
+    private readonly IGuardaEditorDocumentContextRepository _contextRepo;
+    private readonly ISincronizaEditorDocumentImagesRepository _sincronizaRepo;
+    private readonly IDbConnectionFactory _dbConnectionFactory;
+    private readonly ILogger<ServiceFullSaveEditorDocument>? _logger;
+
+    public ServiceFullSaveEditorDocument(
+        IGuardaEditorDocumentRepository guardaRepo,
+        ISolicitaEditorContextDefinitionRepository catalogRepo,
+        IGuardaEditorDocumentContextRepository contextRepo,
+        ISincronizaEditorDocumentImagesRepository sincronizaRepo,
+        IDbConnectionFactory dbConnectionFactory,
+        ISolicitaEditorDocumentByIdRepository documentByIdRepo,
+        ILogger<ServiceFullSaveEditorDocument>? logger = null)
     {
-        Task<AppResponses<RaEditorDocument?>> FullSaveAsync(FullSaveEditorDocumentRequestDto request, string defaultDbAlias);
+        _guardaRepo = guardaRepo;
+        _catalogRepo = catalogRepo;
+        _contextRepo = contextRepo;
+        _sincronizaRepo = sincronizaRepo;
+        _dbConnectionFactory = dbConnectionFactory;
+        _documentByIdRepo = documentByIdRepo;
+        _logger = logger;
     }
 
-    public sealed class ServiceFullSaveEditorDocument : IServiceFullSaveEditorDocument
+    public async Task<AppResponses<RaEditorDocument?>> FullSaveAsync(
+        FullSaveEditorDocumentRequestDto request,
+        string defaultDbAlias,
+        string actor,
+        string? requestId = null,
+        CancellationToken cancellationToken = default)
     {
-        private readonly IGuardaEditorDocumentRepository _guardaRepo;
-        private readonly ISolicitaEditorContextDefinitionRepository _catalogRepo;
-        private readonly IGuardaEditorDocumentContextRepository _contextRepo;
-        private readonly ISincronizaEditorDocumentImagesRepository _sincronizaRepo;
-        private readonly IDbConnectionFactory _dbConnectionFactory;
+        var effectiveRequestId = EditorDocumentErrorResponseFactory.EnsureRequestId(requestId);
+        if (string.IsNullOrWhiteSpace(defaultDbAlias)) return Failure(EditorDocumentErrorCatalog.AliasInvalid, effectiveRequestId);
+        if (string.IsNullOrWhiteSpace(actor)) return Failure(EditorDocumentErrorCatalog.ActorInvalid, effectiveRequestId);
+        if (request == null) return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "request");
+        if (string.IsNullOrWhiteSpace(request.DocumentHtml)) return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "documentHtml");
+        if (string.IsNullOrWhiteSpace(request.ContextCode)) return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "contextCode");
+        if (request.EntityId <= 0) return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "entityId");
+        if (request.ImageUids == null) return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "imageUids");
+        if (!IsValidTemplatePair(request.TemplateId, request.TemplateVersion))
+            return Failure(EditorDocumentErrorCatalog.TemplatePairInvalid, effectiveRequestId);
 
-        public ServiceFullSaveEditorDocument(
-            IGuardaEditorDocumentRepository guardaRepo,
-            ISolicitaEditorContextDefinitionRepository catalogRepo,
-            IGuardaEditorDocumentContextRepository contextRepo,
-            ISincronizaEditorDocumentImagesRepository sincronizaRepo,
-            IDbConnectionFactory dbConnectionFactory)
+        IDbConnection? conn = null;
+        IDbTransaction? trans = null;
+        var stage = "Validate";
+        var alias = defaultDbAlias.Trim();
+        var normalizedActor = actor.Trim();
+        var contextCode = NormalizeContextCode(request.ContextCode);
+
+        try
         {
-            _guardaRepo = guardaRepo;
-            _catalogRepo = catalogRepo;
-            _contextRepo = contextRepo;
-            _sincronizaRepo = sincronizaRepo;
-            _dbConnectionFactory = dbConnectionFactory;
-        }
+            cancellationToken.ThrowIfCancellationRequested();
+            conn = await _dbConnectionFactory.GetOpenConnectionAsync(alias);
+            trans = conn.BeginTransaction();
 
-        public async Task<AppResponses<RaEditorDocument?>> FullSaveAsync(FullSaveEditorDocumentRequestDto request, string defaultDbAlias)
-        {
-            if (string.IsNullOrWhiteSpace(defaultDbAlias)) return Validation("defaultDbAlias", "Alias de base de datos requerido");
-            if (request == null) return Validation("request", "Request requerido");
-            if (string.IsNullOrWhiteSpace(request.DocumentHtml)) return Validation("documentHtml", "Contenido HTML requerido");
-            if (string.IsNullOrWhiteSpace(request.ContextCode)) return Validation("contextCode", "ContextCode requerido");
-            if (request.EntityId <= 0) return Validation("entityId", "EntityId requerido");
-            if (request.ImageUids == null) return Validation("imageUids", "ImageUids requerido");
+            stage = "ResolveContext";
+            var definitionResult = await _catalogRepo.SolicitaPorContextCodeAsync(contextCode, alias, conn, trans);
+            if (definitionResult?.success != true || definitionResult.data == null)
+                return Rollback(trans, Failure(EditorDocumentErrorCatalog.ContextNotFound, effectiveRequestId));
 
-            IDbConnection? conn = null;
-            IDbTransaction? trans = null;
-            var pasoActual = "Inicio";
+            var definition = definitionResult.data;
+            var templateId = request.TemplateId;
+            var templateVersion = request.TemplateVersion;
+            var createdBy = normalizedActor;
 
-            try
+            if (request.DocumentId.GetValueOrDefault() > 0)
             {
-                var alias = defaultDbAlias.Trim();
-                var contextCode = NormalizeContextCode(request.ContextCode);
-                var imageUids = NormalizeImageUids(request.ImageUids);
+                stage = "LoadExisting";
+                cancellationToken.ThrowIfCancellationRequested();
+                var existingResult = await _documentByIdRepo.SolicitaByIdAsync(request.DocumentId!.Value, alias, conn, trans);
+                if (existingResult?.success != true || existingResult.data == null)
+                    return Rollback(trans, Failure(EditorDocumentErrorCatalog.DocumentNotFound, effectiveRequestId));
 
-                conn = await _dbConnectionFactory.GetOpenConnectionAsync(alias);
-                trans = conn.BeginTransaction();
-
-                pasoActual = "Q01: Guardar Documento";
-                var guardaResult = await _guardaRepo.GuardaEditorDocumentAsync(
-                    new GuardaEditorDocumentRequestDto
-                    {
-                        DocumentId = request.DocumentId,
-                        TemplateId = request.TemplateId,
-                        TemplateVersion = request.TemplateVersion,
-                        DocumentTitle = request.DocumentTitle,
-                        DocumentHtml = request.DocumentHtml,
-                        StatusCode = request.StatusCode,
-                        CreatedBy = request.CreatedBy,
-                        UpdatedBy = request.UpdatedBy
-                    },
-                    alias,
-                    conn,
-                    trans
-                );
-
-                if (guardaResult == null || !guardaResult.success || guardaResult.data == null)
-                {
-                    trans.Rollback();
-                    return guardaResult ?? Error("fullSave", "Sin respuesta al guardar documento");
-                }
-
-                var documentId = guardaResult.data.DocumentId;
-                if (documentId <= 0)
-                {
-                    trans.Rollback();
-                    return Error("documentId", "No se obtuvo DocumentId");
-                }
-
-                pasoActual = "Q02: Resolver Catálogo de Contexto";
-                var defRes = await _catalogRepo.SolicitaPorContextCodeAsync(contextCode, alias, conn, trans);
-                if (defRes == null || !defRes.success || defRes.data == null)
-                {
-                    trans.Rollback();
-                    return new AppResponses<RaEditorDocument?>
-                    {
-                        success = false,
-                        message = defRes?.message ?? "ContextCode no existe o está inactivo",
-                        data = null,
-                        errors = defRes?.errors ?? [new AppError { Type = "Validation", Field = "contextCode", Message = "ContextCode no existe o está inactivo" }]
-                    };
-                }
-
-                var definition = defRes.data;
-
-                pasoActual = "Q03: Guardar Contexto";
-                // Regla mínima: requires_unique_entity (o allow_multiple_documents = false)
-                if (definition.RequiresUniqueEntity || !definition.AllowMultipleDocuments)
-                {
-                    var activeByEntity = await _contextRepo.TryGetActiveByEntityAsync(definition.ContextDefinitionId, request.EntityId, alias, conn, trans);
-                    if (activeByEntity == null || !activeByEntity.success)
-                    {
-                        trans.Rollback();
-                        return Error("context", activeByEntity?.message ?? "Error validando unicidad por entidad");
-                    }
-
-                    if (activeByEntity.data != null && activeByEntity.data.DocumentId != documentId)
-                    {
-                        trans.Rollback();
-                        return Validation("entityId", "Este EntityId ya tiene un documento asociado para este ContextCode");
-                    }
-                }
-
-                if (!definition.AllowMultipleContextsPerDocument)
-                {
-                    var activeByDoc = await _contextRepo.TryGetActiveByDocumentAndDefinitionAsync(documentId, definition.ContextDefinitionId, alias, conn, trans);
-                    if (activeByDoc == null || !activeByDoc.success)
-                    {
-                        trans.Rollback();
-                        return Error("context", activeByDoc?.message ?? "Error validando unicidad por documento");
-                    }
-
-                    if (activeByDoc.data != null && activeByDoc.data.EntityId != request.EntityId)
-                    {
-                        trans.Rollback();
-                        return Validation("documentId", "Este DocumentId ya tiene un contexto activo para este ContextCode");
-                    }
-                }
-
-                var ctxRes = await _contextRepo.GuardaEditorDocumentContextAsync(
-                    documentId,
+                var existing = existingResult.data;
+                var activeContext = await _contextRepo.TryGetActiveByEntityAsync(
                     definition.ContextDefinitionId,
                     request.EntityId,
-                    request.CreatedBy,
                     alias,
                     conn,
                     trans);
 
-                if (ctxRes == null || !ctxRes.success || ctxRes.data == null)
-                {
-                    trans.Rollback();
-                    return new AppResponses<RaEditorDocument?>
-                    {
-                        success = false,
-                        message = ctxRes?.message ?? "Fallo guardando contexto",
-                        data = null,
-                        errors = ctxRes?.errors ?? [new AppError { Type = "Error", Field = "context", Message = "Fallo guardando contexto" }]
-                    };
-                }
+                if (activeContext?.success != true ||
+                    activeContext.data == null ||
+                    activeContext.data.DocumentId != existing.DocumentId)
+                    return Rollback(trans, Failure(EditorDocumentErrorCatalog.DocumentContextMismatch, effectiveRequestId));
 
-                pasoActual = "Q04: Sincronizar Imágenes";
-                var syncResult = await _sincronizaRepo.SincronizaAsync(
-                    documentId,
-                    imageUids,
-                    alias,
-                    conn,
-                    trans
-                );
+                if (!IsValidTemplatePair(existing.TemplateId, existing.TemplateVersion))
+                    return Rollback(trans, Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId));
 
-                if (syncResult == null || !syncResult.success)
-                {
-                    trans.Rollback();
-                    return new AppResponses<RaEditorDocument?>
-                    {
-                        success = false,
-                        message = "Fallo en la sincronización de imágenes: " + (syncResult?.message ?? "Sin detalle"),
-                        data = null,
-                        errors = syncResult?.errors ?? []
-                    };
-                }
+                if (templateId.HasValue &&
+                    (templateId != existing.TemplateId || templateVersion != existing.TemplateVersion))
+                    return Rollback(trans, Failure(EditorDocumentErrorCatalog.TemplateChangeForbidden, effectiveRequestId));
 
-                trans.Commit();
-                return guardaResult;
+                templateId = existing.TemplateId;
+                templateVersion = existing.TemplateVersion;
+                createdBy = string.IsNullOrWhiteSpace(existing.CreatedBy) ? normalizedActor : existing.CreatedBy;
             }
-            catch (Exception ex)
-            {
-                try { trans?.Rollback(); } catch { }
-                return new AppResponses<RaEditorDocument?>
+
+            stage = "SaveDocument";
+            cancellationToken.ThrowIfCancellationRequested();
+            var saveResult = await _guardaRepo.GuardaEditorDocumentAsync(
+                new GuardaEditorDocumentRequestDto
                 {
-                    success = false,
-                    message = "Error atómico en " + pasoActual + ": " + ex.Message,
-                    data = null,
-                    errors = [new AppError { Type = "Exception", Field = "FullSave", Message = ex.Message }]
-                };
-            }
-            finally
-            {
-                trans?.Dispose();
-                conn?.Dispose();
-            }
+                    DocumentId = request.DocumentId,
+                    TemplateId = templateId,
+                    TemplateVersion = templateVersion,
+                    DocumentTitle = request.DocumentTitle,
+                    DocumentHtml = request.DocumentHtml,
+                    StatusCode = request.StatusCode,
+                    CreatedBy = createdBy,
+                    UpdatedBy = normalizedActor
+                },
+                alias,
+                conn,
+                trans);
+
+            if (saveResult?.success != true || saveResult.data == null || saveResult.data.DocumentId <= 0)
+                return Rollback(trans, Failure(EditorDocumentErrorCatalog.SaveFailed, effectiveRequestId));
+
+            var documentId = saveResult.data.DocumentId;
+            stage = "SaveContext";
+            var contextValidation = await ValidateContextAsync(
+                definition.ContextDefinitionId,
+                definition.RequiresUniqueEntity,
+                definition.AllowMultipleDocuments,
+                definition.AllowMultipleContextsPerDocument,
+                documentId,
+                request.EntityId,
+                alias,
+                conn,
+                trans,
+                effectiveRequestId);
+            if (contextValidation != null)
+                return Rollback(trans, contextValidation);
+
+            var contextResult = await _contextRepo.GuardaEditorDocumentContextAsync(
+                documentId,
+                definition.ContextDefinitionId,
+                request.EntityId,
+                normalizedActor,
+                alias,
+                conn,
+                trans);
+            if (contextResult?.success != true || contextResult.data == null)
+                return Rollback(trans, Failure(EditorDocumentErrorCatalog.ContextSaveFailed, effectiveRequestId));
+
+            stage = "SyncImages";
+            cancellationToken.ThrowIfCancellationRequested();
+            var imageResult = await _sincronizaRepo.SincronizaAsync(
+                documentId,
+                NormalizeImageUids(request.ImageUids),
+                alias,
+                conn,
+                trans);
+            if (imageResult?.success != true)
+                return Rollback(trans, Failure(EditorDocumentErrorCatalog.ImageSyncFailed, effectiveRequestId));
+
+            stage = "Commit";
+            trans.Commit();
+            _logger?.LogInformation(
+                "editor.full-save.completed requestId={RequestId} usuarioId={UsuarioId} stage={Stage} documentId={DocumentId} contextCode={ContextCode} entityId={EntityId}",
+                effectiveRequestId,
+                normalizedActor,
+                stage,
+                documentId,
+                contextCode,
+                request.EntityId);
+
+            saveResult.meta = new AppMeta { Status = "ok", RequestId = effectiveRequestId, ResponseVersion = "1.0", Total = 1 };
+            return saveResult;
+        }
+        catch (OperationCanceledException)
+        {
+            try { trans?.Rollback(); } catch { }
+            throw;
+        }
+        catch (Exception ex)
+        {
+            try { trans?.Rollback(); } catch { }
+            _logger?.LogError(
+                "editor.full-save.failed requestId={RequestId} usuarioId={UsuarioId} stage={Stage} errorCode={ErrorCode} exceptionType={ExceptionType} contextCode={ContextCode} entityId={EntityId}",
+                effectiveRequestId,
+                normalizedActor,
+                stage,
+                EditorDocumentErrorCatalog.Unexpected,
+                ex.GetType().Name,
+                contextCode,
+                request.EntityId);
+            return Failure(EditorDocumentErrorCatalog.Unexpected, effectiveRequestId);
+        }
+        finally
+        {
+            trans?.Dispose();
+            conn?.Dispose();
+        }
+    }
+
+    private async Task<AppResponses<RaEditorDocument?>?> ValidateContextAsync(
+        long contextDefinitionId,
+        bool requiresUniqueEntity,
+        bool allowMultipleDocuments,
+        bool allowMultipleContextsPerDocument,
+        long documentId,
+        long entityId,
+        string alias,
+        IDbConnection conn,
+        IDbTransaction trans,
+        string requestId)
+    {
+        if (requiresUniqueEntity || !allowMultipleDocuments)
+        {
+            var activeByEntity = await _contextRepo.TryGetActiveByEntityAsync(contextDefinitionId, entityId, alias, conn, trans);
+            if (activeByEntity?.success != true)
+                return Failure(EditorDocumentErrorCatalog.ContextSaveFailed, requestId);
+            if (activeByEntity.data != null && activeByEntity.data.DocumentId != documentId)
+                return Failure(EditorDocumentErrorCatalog.DocumentContextMismatch, requestId, "entityId");
         }
 
-        private static string NormalizeContextCode(string contextCode)
-            => contextCode.Trim().ToUpperInvariant();
+        if (!allowMultipleContextsPerDocument)
+        {
+            var activeByDocument = await _contextRepo.TryGetActiveByDocumentAndDefinitionAsync(documentId, contextDefinitionId, alias, conn, trans);
+            if (activeByDocument?.success != true)
+                return Failure(EditorDocumentErrorCatalog.ContextSaveFailed, requestId);
+            if (activeByDocument.data != null && activeByDocument.data.EntityId != entityId)
+                return Failure(EditorDocumentErrorCatalog.DocumentContextMismatch, requestId);
+        }
 
-        private static IReadOnlyCollection<string> NormalizeImageUids(IEnumerable<string> imageUids)
-            => imageUids
-                .Where(u => !string.IsNullOrWhiteSpace(u))
-                .Select(u => u.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+        return null;
+    }
 
-        private static AppResponses<RaEditorDocument?> Validation(string field, string message)
-            => new AppResponses<RaEditorDocument?>
-            {
-                success = false,
-                message = message,
-                data = null,
-                errors = [new AppError { Type = "Validation", Field = field, Message = message }]
-            };
+    private static bool IsValidTemplatePair(long? templateId, int? templateVersion) =>
+        (!templateId.HasValue && !templateVersion.HasValue) ||
+        (templateId.GetValueOrDefault() > 0 && templateVersion.GetValueOrDefault() > 0);
 
-        private static AppResponses<RaEditorDocument?> Error(string field, string message)
-            => new AppResponses<RaEditorDocument?>
-            {
-                success = false,
-                message = message,
-                data = null,
-                errors = [new AppError { Type = "Error", Field = field, Message = message }]
-            };
+    private static string NormalizeContextCode(string contextCode) =>
+        contextCode.Trim().ToUpperInvariant();
+
+    private static IReadOnlyCollection<string> NormalizeImageUids(IEnumerable<string> imageUids) =>
+        imageUids
+            .Where(uid => !string.IsNullOrWhiteSpace(uid))
+            .Select(uid => uid.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private static AppResponses<RaEditorDocument?> Failure(string code, string requestId, string? field = null) =>
+        EditorDocumentErrorResponseFactory.Build<RaEditorDocument?>(code, requestId, field);
+
+    private static AppResponses<RaEditorDocument?> Rollback(
+        IDbTransaction transaction,
+        AppResponses<RaEditorDocument?> response)
+    {
+        try { transaction.Rollback(); } catch { }
+        return response;
     }
 }
