@@ -4,6 +4,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Repository.Repositorio.GestorDocumental.Editor;
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace MiApp.Services.Service.GestorDocumental.Editor
@@ -17,7 +18,9 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
             long? templateDefinitionId,
             string? templateCode,
             string? prefer,
-            string defaultDbAlias);
+            string defaultDbAlias,
+            string? requestId = null,
+            CancellationToken cancellationToken = default);
     }
 
     public sealed class ServiceResolveEditorDocument : IServiceResolveEditorDocument
@@ -50,13 +53,17 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
             long? templateDefinitionId,
             string? templateCode,
             string? prefer,
-            string defaultDbAlias)
+            string defaultDbAlias,
+            string? requestId = null,
+            CancellationToken cancellationToken = default)
         {
+            var effectiveRequestId = EditorDocumentErrorResponseFactory.EnsureRequestId(requestId);
             try
             {
-                if (string.IsNullOrWhiteSpace(defaultDbAlias)) return Validation("defaultDbAlias", "DefaultDbAlias requerido");
-                if (string.IsNullOrWhiteSpace(contextCode)) return Validation("contextCode", "ContextCode requerido");
-                if (entityId <= 0) return Validation("entityId", "EntityId requerido");
+                if (string.IsNullOrWhiteSpace(defaultDbAlias)) return Failure(EditorDocumentErrorCatalog.AliasInvalid, effectiveRequestId);
+                if (string.IsNullOrWhiteSpace(contextCode)) return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "contextCode");
+                if (entityId <= 0) return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "entityId");
+                cancellationToken.ThrowIfCancellationRequested();
 
                 var alias = defaultDbAlias.Trim();
                 var normalizedContextCode = contextCode.Trim().ToUpperInvariant();
@@ -64,19 +71,13 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                 var preferValue = string.IsNullOrWhiteSpace(prefer) ? "existing" : prefer.Trim().ToLowerInvariant();
                 if (preferValue != "existing" && preferValue != "initial")
                 {
-                    return Validation("prefer", "Prefer inválido. Valores permitidos: existing|initial");
+                    return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "prefer");
                 }
 
                 var ctxDefRes = await _contextCatalog.SolicitaPorContextCodeAsync(normalizedContextCode, alias);
                 if (ctxDefRes == null || !ctxDefRes.success || ctxDefRes.data == null)
                 {
-                    return new AppResponses<EditorResolveDocumentResponseDto?>
-                    {
-                        success = false,
-                        message = ctxDefRes?.message ?? "ContextCode no existe o está inactivo",
-                        data = null,
-                        errors = ctxDefRes?.errors ?? [new AppError { Type = "Validation", Field = "contextCode", Message = "ContextCode no existe o está inactivo" }]
-                    };
+                    return Failure(EditorDocumentErrorCatalog.ContextNotFound, effectiveRequestId);
                 }
 
                 var ctxDef = ctxDefRes.data;
@@ -84,19 +85,13 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                 var countRes = await _docByContextRepo.CountActiveByContextAsync(ctxDef.ContextDefinitionId, entityId, alias);
                 if (countRes == null || !countRes.success)
                 {
-                    return new AppResponses<EditorResolveDocumentResponseDto?>
-                    {
-                        success = false,
-                        message = countRes?.message ?? "Error contando documentos por contexto",
-                        data = null,
-                        errors = countRes?.errors ?? []
-                    };
+                    return Failure(EditorDocumentErrorCatalog.Unexpected, effectiveRequestId);
                 }
 
                 var count = countRes.data;
                 if (count > 1)
                 {
-                    return Conflict("contextCode", "Existen múltiples documentos para el contexto y no hay criterio determinístico definido");
+                    return Failure(EditorDocumentErrorCatalog.MultipleDocuments, effectiveRequestId);
                 }
 
                 if (count == 1)
@@ -104,19 +99,23 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                     if (preferValue == "existing")
                     {
                         var docRes = await _docByContextService.SolicitaEditorDocumentByContextAsync(normalizedContextCode, entityId, alias);
-                        if (docRes == null) return Error("contextCode", "Sin respuesta al consultar documento por contexto");
-                        if (!docRes.success) return new AppResponses<EditorResolveDocumentResponseDto?> { success = false, message = docRes.message, data = null, errors = docRes.errors };
-                        if (docRes.data == null) return Error("contextCode", "Inconsistencia: conteo=1 pero el documento no se pudo resolver");
+                        if (docRes?.success != true || docRes.data == null)
+                            return Failure(EditorDocumentErrorCatalog.DocumentNotFound, effectiveRequestId);
+                        if (docRes.data.DocumentId <= 0)
+                            return Failure(EditorDocumentErrorCatalog.DocumentNotFound, effectiveRequestId);
 
-                        var templateDefinition = docRes.data.TemplateId.GetValueOrDefault(0);
-                        var templateCodeResolved = string.Empty;
-                        if (templateDefinition > 0)
+                        var templateDefinition = docRes.data.TemplateId;
+                        var existingTemplateVersion = docRes.data.TemplateVersion;
+                        if (!IsValidTemplatePair(templateDefinition, existingTemplateVersion))
+                            return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
+
+                        string? templateCodeResolved = null;
+                        if (templateDefinition.HasValue)
                         {
-                            var defRes = await _templatesRepo.GetDefinitionByIdAsync(templateDefinition, alias);
-                            if (defRes != null && defRes.success && defRes.data != null)
-                            {
-                                templateCodeResolved = defRes.data.TemplateCode;
-                            }
+                            var defRes = await _templatesRepo.GetDefinitionByIdAsync(templateDefinition.Value, alias);
+                            if (defRes?.success != true || defRes.data == null)
+                                return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
+                            templateCodeResolved = defRes.data.TemplateCode;
                         }
 
                         return new AppResponses<EditorResolveDocumentResponseDto?>
@@ -130,11 +129,13 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                                 EntityId = entityId,
                                 DocumentId = docRes.data.DocumentId,
                                 TemplateDefinitionId = templateDefinition,
+                                TemplateVersion = existingTemplateVersion,
                                 TemplateCode = templateCodeResolved,
                                 Html = docRes.data.DocumentHtml,
                                 Images = docRes.data.Images.ToList(),
                                 TokensResueltos = null
                             },
+                            meta = SuccessMeta(effectiveRequestId),
                             errors = Array.Empty<object>()
                         };
                     }
@@ -142,31 +143,37 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                     // prefer=initial
                     if (!ctxDef.AllowMultipleDocuments || ctxDef.RequiresUniqueEntity)
                     {
-                        return Conflict("prefer", "Ya existe un documento y el contexto no permite crear uno nuevo");
+                        return Failure(EditorDocumentErrorCatalog.DocumentContextMismatch, effectiveRequestId, "prefer");
                     }
                 }
 
                 // initial (cuando count==0 o prefer=initial permitido)
                 if (idTareaWf <= 0)
                 {
-                    return Validation("idTareaWf", "IdTareaWf requerido cuando se necesita carga inicial");
+                    return Failure(EditorDocumentErrorCatalog.RequestInvalid, effectiveRequestId, "idTareaWf");
                 }
 
                 var initRes = await _initialContentService.GetInitialContentAsync(idTareaWf, normalizedContextCode, entityId, alias, templateDefinitionId, templateCode);
-                if (initRes == null) return Error("contextCode", "Sin respuesta al consultar contenido inicial");
-                if (!initRes.success) return new AppResponses<EditorResolveDocumentResponseDto?> { success = false, message = initRes.message, data = null, errors = initRes.errors };
-                if (initRes.data == null) return Error("contextCode", "Sin contenido inicial");
+                if (initRes?.success != true || initRes.data == null)
+                    return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
 
-                long templateDefinitionIdResolved = 0;
+                long? templateDefinitionIdResolved = null;
+                int? templateVersionResolved = null;
+                string? templateCodeResolvedInitial = null;
                 var initTemplateCode = initRes.data.TemplateCode?.Trim().ToUpperInvariant();
                 if (!string.IsNullOrWhiteSpace(initTemplateCode))
                 {
                     var defRes = await _templatesRepo.GetDefinitionByCodeAsync(initTemplateCode, alias);
-                    if (defRes != null && defRes.success && defRes.data != null)
-                    {
-                        templateDefinitionIdResolved = defRes.data.TemplateDefinitionId;
-                    }
+                    if (defRes?.success != true || defRes.data == null ||
+                        defRes.data.TemplateDefinitionId <= 0 || initRes.data.TemplateVersion <= 0)
+                        return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
+
+                    templateDefinitionIdResolved = defRes.data.TemplateDefinitionId;
+                    templateVersionResolved = initRes.data.TemplateVersion;
+                    templateCodeResolvedInitial = initRes.data.TemplateCode;
                 }
+                else if (initRes.data.TemplateVersion > 0)
+                    return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
 
                 return new AppResponses<EditorResolveDocumentResponseDto?>
                 {
@@ -179,51 +186,35 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                         EntityId = initRes.data.EntityId,
                         DocumentId = null,
                         TemplateDefinitionId = templateDefinitionIdResolved,
-                        TemplateCode = initRes.data.TemplateCode,
+                        TemplateVersion = templateVersionResolved,
+                        TemplateCode = templateCodeResolvedInitial,
                         Html = initRes.data.HtmlInicial,
                         Images = [],
                         TokensResueltos = initRes.data.TokensResueltos
                     },
+                    meta = SuccessMeta(effectiveRequestId),
                     errors = Array.Empty<object>()
                 };
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
             {
-                return new AppResponses<EditorResolveDocumentResponseDto?>
-                {
-                    success = false,
-                    message = "Error resolviendo documento/editor: " + ex.Message,
-                    data = null,
-                    errors = [new AppError { Type = "Exception", Field = "contextCode", Message = ex.Message }]
-                };
+                throw;
+            }
+            catch (Exception)
+            {
+                return Failure(EditorDocumentErrorCatalog.Unexpected, effectiveRequestId);
             }
         }
 
-        private static AppResponses<EditorResolveDocumentResponseDto?> Validation(string field, string message)
-            => new AppResponses<EditorResolveDocumentResponseDto?>
-            {
-                success = false,
-                message = message,
-                data = null,
-                errors = [new AppError { Type = "Validation", Field = field, Message = message }]
-            };
+        private static bool IsValidTemplatePair(long? templateId, int? templateVersion)
+            => (!templateId.HasValue && !templateVersion.HasValue) ||
+               (templateId.GetValueOrDefault() > 0 && templateVersion.GetValueOrDefault() > 0);
 
-        private static AppResponses<EditorResolveDocumentResponseDto?> Conflict(string field, string message)
-            => new AppResponses<EditorResolveDocumentResponseDto?>
-            {
-                success = false,
-                message = message,
-                data = null,
-                errors = [new AppError { Type = "Conflict", Field = field, Message = message }]
-            };
+        private static AppMeta SuccessMeta(string requestId)
+            => new() { Status = "ok", RequestId = requestId, ResponseVersion = "1.0", Total = 1 };
 
-        private static AppResponses<EditorResolveDocumentResponseDto?> Error(string field, string message)
-            => new AppResponses<EditorResolveDocumentResponseDto?>
-            {
-                success = false,
-                message = message,
-                data = null,
-                errors = [new AppError { Type = "Error", Field = field, Message = message }]
-            };
+        private static AppResponses<EditorResolveDocumentResponseDto?> Failure(string code, string requestId, string? field = null)
+            => EditorDocumentErrorResponseFactory.Build<EditorResolveDocumentResponseDto?>(code, requestId, field);
+
     }
 }
