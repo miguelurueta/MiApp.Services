@@ -15,6 +15,12 @@ public interface IExpedienteService
     Task<AppResponses<PagedResultDto<ExpedienteSearchResultDto>>> SearchAsync(ExpedienteSearchRequestDto request, string alias, string requestId);
     Task<AppResponses<ExpedienteDetalleDto>> GetByIdAsync(int id, string alias, string requestId);
     Task<AppResponses<ValidarSeleccionExpedienteResponseDto>> ValidateAsync(int id, ValidarSeleccionExpedienteRequestDto request, string alias, string requestId);
+    [Obsolete("Use CapabilitiesAsync para propagar CancellationToken.")]
+    AppResponses<ExpedienteCapabilitiesDto> Capabilities(string requestId) =>
+        CapabilitiesAsync(requestId, CancellationToken.None)
+            .ConfigureAwait(false)
+            .GetAwaiter()
+            .GetResult();
     Task<AppResponses<ExpedienteCapabilitiesDto>> CapabilitiesAsync(
         string requestId, CancellationToken cancellationToken = default);
 }
