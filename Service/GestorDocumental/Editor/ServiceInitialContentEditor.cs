@@ -231,6 +231,7 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                     IdTareaWf = idTareaWf,
                     EntityId = entityId,
                     ContextCode = normalizedContextCode,
+                    TemplateDefinitionId = defRes.data.TemplateDefinitionId,
                     TemplateCode = defRes.data.TemplateCode,
                     TemplateVersion = chosen.VersionNumber,
                     HtmlInicial = rendered,
