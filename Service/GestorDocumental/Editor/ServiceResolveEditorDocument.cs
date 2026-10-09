@@ -157,23 +157,13 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                 if (initRes?.success != true || initRes.data == null)
                     return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
 
-                long? templateDefinitionIdResolved = null;
-                int? templateVersionResolved = null;
-                string? templateCodeResolvedInitial = null;
-                var initTemplateCode = initRes.data.TemplateCode?.Trim().ToUpperInvariant();
-                if (!string.IsNullOrWhiteSpace(initTemplateCode))
+                var templateDefinitionIdResolved = initRes.data.TemplateDefinitionId;
+                var templateVersionResolved = initRes.data.TemplateVersion;
+                if (!IsValidTemplatePair(templateDefinitionIdResolved, templateVersionResolved) ||
+                    string.IsNullOrWhiteSpace(initRes.data.TemplateCode))
                 {
-                    var defRes = await _templatesRepo.GetDefinitionByCodeAsync(initTemplateCode, alias);
-                    if (defRes?.success != true || defRes.data == null ||
-                        defRes.data.TemplateDefinitionId <= 0 || initRes.data.TemplateVersion <= 0)
-                        return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
-
-                    templateDefinitionIdResolved = defRes.data.TemplateDefinitionId;
-                    templateVersionResolved = initRes.data.TemplateVersion;
-                    templateCodeResolvedInitial = initRes.data.TemplateCode;
-                }
-                else if (initRes.data.TemplateVersion > 0)
                     return Failure(EditorDocumentErrorCatalog.TemplateResolutionInvalid, effectiveRequestId);
+                }
 
                 return new AppResponses<EditorResolveDocumentResponseDto?>
                 {
@@ -187,7 +177,7 @@ namespace MiApp.Services.Service.GestorDocumental.Editor
                         DocumentId = null,
                         TemplateDefinitionId = templateDefinitionIdResolved,
                         TemplateVersion = templateVersionResolved,
-                        TemplateCode = templateCodeResolvedInitial,
+                        TemplateCode = initRes.data.TemplateCode,
                         Html = initRes.data.HtmlInicial,
                         Images = [],
                         TokensResueltos = initRes.data.TokensResueltos
