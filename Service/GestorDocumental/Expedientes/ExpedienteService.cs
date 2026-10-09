@@ -1,6 +1,12 @@
+using System.Diagnostics;
+using System.Security;
 using MiApp.DTOs.DTOs.GestorDocumental.Expedientes;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Repository.Repositorio.GestorDocumental.Expedientes;
+using MiApp.Services.Service.GestorDocumental.InstrumentosArchivisticos;
+using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
+using MiApp.Services.Service.Seguridad.Autorizacion.Permisos;
+using Microsoft.Extensions.Logging;
 
 namespace MiApp.Services.Service.GestorDocumental.Expedientes;
 
@@ -9,14 +15,29 @@ public interface IExpedienteService
     Task<AppResponses<PagedResultDto<ExpedienteSearchResultDto>>> SearchAsync(ExpedienteSearchRequestDto request, string alias, string requestId);
     Task<AppResponses<ExpedienteDetalleDto>> GetByIdAsync(int id, string alias, string requestId);
     Task<AppResponses<ValidarSeleccionExpedienteResponseDto>> ValidateAsync(int id, ValidarSeleccionExpedienteRequestDto request, string alias, string requestId);
-    AppResponses<ExpedienteCapabilitiesDto> Capabilities(string requestId);
+    Task<AppResponses<ExpedienteCapabilitiesDto>> CapabilitiesAsync(
+        string requestId, CancellationToken cancellationToken = default);
 }
 
 public sealed class ExpedienteService : IExpedienteService
 {
     private static readonly HashSet<string> Modules = new(StringComparer.OrdinalIgnoreCase) { "RADICACION", "PRODUCCION", "WORKFLOW", "ALMACENAMIENTO", "MIGRACION" };
     private readonly IExpedienteRepository _repository;
-    public ExpedienteService(IExpedienteRepository repository) => _repository = repository;
+    private readonly ICurrentUserService _currentUser;
+    private readonly IInstrumentoArchivisticoScopePolicy _scopePolicy;
+    private readonly ILogger<ExpedienteService> _logger;
+
+    public ExpedienteService(
+        IExpedienteRepository repository,
+        ICurrentUserService currentUser,
+        IInstrumentoArchivisticoScopePolicy scopePolicy,
+        ILogger<ExpedienteService> logger)
+    {
+        _repository = repository;
+        _currentUser = currentUser;
+        _scopePolicy = scopePolicy;
+        _logger = logger;
+    }
 
     public async Task<AppResponses<PagedResultDto<ExpedienteSearchResultDto>>> SearchAsync(ExpedienteSearchRequestDto request, string alias, string requestId)
     {
@@ -42,7 +63,89 @@ public sealed class ExpedienteService : IExpedienteService
         return Ok(new ValidarSeleccionExpedienteResponseDto { IdExpediente = id, Seleccionable = selectable, Warnings = selectable ? [] : ["El expediente no esta activo."] }, requestId);
     }
 
-    public AppResponses<ExpedienteCapabilitiesDto> Capabilities(string requestId) => Ok(new ExpedienteCapabilitiesDto { PuedeConsultar = true, PuedeRelacionar = true, PuedeCrear = false, PuedeEditar = false, PuedeVerInstrumentosGlobales = false }, requestId);
+    public async Task<AppResponses<ExpedienteCapabilitiesDto>> CapabilitiesAsync(
+        string requestId, CancellationToken cancellationToken = default)
+    {
+        var timer = Stopwatch.StartNew();
+        var safeRequestId = ExpedienteCapabilitiesErrorResponseFactory.EnsureRequestId(requestId);
+        var stage = "claims";
+        var userId = 0;
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            userId = _currentUser.ResolveUsuarioIdOrThrow();
+            var alias = _currentUser.ResolveAliasOrThrow();
+            var canCreate = _currentUser.HasPermission(DocuArchiPermissionsGD.GA_REGISTRA_EXPEDIENTES);
+            var canManage = _currentUser.HasPermission(DocuArchiPermissionsGD.GA_MANAGER_GESTION);
+            var canEdit = canManage || _currentUser.HasPermission(DocuArchiPermissionsGD.GA_EDITA_EXPEDIENTES);
+
+            stage = "scope";
+            var scope = await _scopePolicy.ResolveAsync(alias).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (scope.ScopeEfectivo is not ("GLOBAL" or "AREAS_AUTORIZADAS"))
+                throw new UnauthorizedAccessException(ExpedienteCapabilitiesErrorCatalog.ScopeUnresolved);
+
+            var response = Ok(new ExpedienteCapabilitiesDto
+            {
+                PuedeConsultar = true,
+                PuedeRelacionar = true,
+                PuedeCrear = canCreate,
+                PuedeEditar = canEdit,
+                PuedeVerInstrumentosGlobales = canManage,
+                ScopeInstrumentos = scope.ScopeEfectivo
+            }, safeRequestId);
+
+            LogCompletion(safeRequestId, userId, "completed", timer, "NONE", "success", 200);
+            return response;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            LogCompletion(safeRequestId, userId, stage, timer, "REQUEST_CANCELLED", "cancelled", 499);
+            throw;
+        }
+        catch (SecurityException ex)
+        {
+            _logger.LogWarning(ex,
+                "Expediente capabilities rejected RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage}",
+                safeRequestId, userId, stage);
+            return Failure(ExpedienteCapabilitiesErrorCatalog.ContextInvalid, safeRequestId,
+                userId, stage, timer, ex);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogWarning(ex,
+                "Expediente capabilities scope rejected RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage}",
+                safeRequestId, userId, stage);
+            return Failure(ExpedienteCapabilitiesErrorCatalog.ScopeUnresolved, safeRequestId,
+                userId, stage, timer, ex);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Expediente capabilities failed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage}",
+                safeRequestId, userId, stage);
+            return Failure(ExpedienteCapabilitiesErrorCatalog.UnexpectedError, safeRequestId,
+                userId, stage, timer, ex);
+        }
+    }
+
+    private AppResponses<ExpedienteCapabilitiesDto> Failure(
+        string code, string requestId, int userId, string stage, Stopwatch timer, Exception exception)
+    {
+        var descriptor = ExpedienteCapabilitiesErrorCatalog.Resolve(code);
+        LogCompletion(requestId, userId, stage, timer, descriptor.Code,
+            descriptor.MetaStatus, descriptor.HttpStatus);
+        return ExpedienteCapabilitiesErrorResponseFactory.Build(code, requestId, exception.Message);
+    }
+
+    private void LogCompletion(
+        string requestId, int userId, string stage, Stopwatch timer,
+        string errorCode, string metaStatus, int httpStatus) =>
+        _logger.LogInformation(
+            "Expediente capabilities completed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus}",
+            requestId, userId, stage, timer.Elapsed.TotalMilliseconds, errorCode, metaStatus, httpStatus);
+
     private static AppResponses<T> Ok<T>(T data, string id) => new() { success = true, message = "OK", data = data, errors = [], meta = new AppMeta { Status = "success", RequestId = id } };
     private static AppResponses<T> Fail<T>(string code, string message, string id) => new() { success = false, message = code, errors = [new { Code = code, UserMessage = message, RequestId = id }], meta = new AppMeta { Status = "error", RequestId = id } };
 }
