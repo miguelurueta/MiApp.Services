@@ -2,6 +2,7 @@ using MiApp.DTOs.DTOs.GestorDocumental.Expedientes;
 using MiApp.DTOs.DTOs.GestorDocumental.InstrumentosArchivisticos;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Repository.Repositorio.GestorDocumental.Expedientes;
+using MiApp.Repository.Repositorio.GestorDocumental.InstrumentosArchivisticos;
 using MiApp.Services.Service.GestorDocumental.InstrumentosArchivisticos;
 using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
 using MiApp.Services.Service.Seguridad.Autorizacion.Permisos;
@@ -23,6 +24,76 @@ public interface IExpedienteCatalogService
 public interface IExpedienteCreateModelService
 {
     Task<AppResponses<ExpedienteCreateModelDto>> GetAsync(string alias, string requestId);
+}
+
+public interface IExpedienteCycleContextService
+{
+    Task<AppResponses<IReadOnlyList<CicloArchivoDto>>> ListForInstrumentsAsync(
+        IReadOnlyList<InstrumentoArchivisticoDto> instruments,
+        string alias,
+        string requestId);
+}
+
+public sealed class ExpedienteCycleContextService(
+    IInstrumentoArchivisticoCicloRepository cycles) : IExpedienteCycleContextService
+{
+    public async Task<AppResponses<IReadOnlyList<CicloArchivoDto>>> ListForInstrumentsAsync(
+        IReadOnlyList<InstrumentoArchivisticoDto> instruments,
+        string alias,
+        string requestId)
+    {
+        try
+        {
+            var visible = instruments
+                .OrderBy(x => x.IdInstrumento)
+                .GroupBy(x => x.IdInstrumento)
+                .Select(x => x.First())
+                .ToList();
+
+            if (visible.Any(x => x.IdInstrumento <= 0 || x.IdTipoInstrumento <= 0
+                || string.IsNullOrWhiteSpace(x.TipoInstrumento)))
+                return Responses.Fail<IReadOnlyList<CicloArchivoDto>>(
+                    "ARCHIVE_CYCLE_CONTEXT_INVALID",
+                    "No fue posible resolver el contexto de los ciclos de archivo.", requestId);
+
+            var cyclesByType = new Dictionary<int, IReadOnlyList<InstrumentoArchivisticoCicloRow>>();
+            foreach (var idTipoInstrumento in visible.Select(x => x.IdTipoInstrumento).Distinct().OrderBy(x => x))
+            {
+                var rows = (await cycles.ListCyclesAsync(idTipoInstrumento, alias))
+                    .OrderBy(x => x.IdCiclo)
+                    .GroupBy(x => x.IdCiclo)
+                    .Select(x => x.First())
+                    .ToList();
+                if (rows.Any(x => x.IdCiclo <= 0 || string.IsNullOrWhiteSpace(x.NombreCiclo)))
+                    return Responses.Fail<IReadOnlyList<CicloArchivoDto>>(
+                        "ARCHIVE_CYCLE_CONTEXT_INVALID",
+                        "No fue posible resolver el contexto de los ciclos de archivo.", requestId);
+                cyclesByType[idTipoInstrumento] = rows;
+            }
+
+            var data = visible.SelectMany(instrument =>
+                    cyclesByType.GetValueOrDefault(instrument.IdTipoInstrumento, [])
+                        .Select(cycle => new CicloArchivoDto
+                        {
+                            IdCiclo = cycle.IdCiclo,
+                            NombreCiclo = cycle.NombreCiclo!.Trim(),
+                            IdInstrumento = instrument.IdInstrumento,
+                            IdTipoInstrumento = instrument.IdTipoInstrumento,
+                            TipoInstrumento = instrument.TipoInstrumento.Trim()
+                        }))
+                .OrderBy(x => x.IdInstrumento)
+                .ThenBy(x => x.IdCiclo)
+                .ToList();
+
+            return Responses.Ok<IReadOnlyList<CicloArchivoDto>>(data, requestId);
+        }
+        catch
+        {
+            return Responses.Fail<IReadOnlyList<CicloArchivoDto>>(
+                "ARCHIVE_CYCLE_CATALOG_FAILED",
+                "No fue posible consultar los ciclos de archivo.", requestId);
+        }
+    }
 }
 
 public sealed class ExpedienteCatalogService(
@@ -107,6 +178,7 @@ public sealed class ExpedienteCatalogService(
 public sealed class ExpedienteCreateModelService(
     IExpedienteCatalogService catalogs,
     IInstrumentoArchivisticoQueryService instruments,
+    IExpedienteCycleContextService cycleContext,
     IInstrumentoArchivisticoScopePolicy scopePolicy,
     ICurrentUserService currentUser) : IExpedienteCreateModelService
 {
@@ -117,16 +189,20 @@ public sealed class ExpedienteCreateModelService(
         try
         {
             var scope = await scopePolicy.ResolveAsync(alias);
+            var instrumentResult = await instruments.ListAsync(true, alias, requestId);
             var types = await catalogs.ListExpedienteTypesAsync(alias, requestId);
             var documentTypes = await catalogs.ListDocumentUnitTypesAsync(alias, requestId);
             var units = await catalogs.ListConservationUnitTypesAsync(alias, requestId);
             var fondos = await catalogs.ListFondosAsync(alias, requestId);
-            var cycles = await catalogs.ListCyclesAsync(alias, requestId);
             var orgs = await catalogs.ListOrganigramasAsync(alias, requestId);
             var areas = scope.IdOrganigrama is > 0
                 ? await catalogs.ListAreasAsync(scope.IdOrganigrama.Value, alias, requestId)
                 : Responses.Ok<IReadOnlyList<AreaOrganicaDto>>([], requestId);
-            var instrumentResult = await instruments.ListAsync(true, alias, requestId);
+            var visibleInstruments = instrumentResult.data ?? Array.Empty<InstrumentoArchivisticoDto>();
+            var cycles = instrumentResult.success
+                ? await cycleContext.ListForInstrumentsAsync(visibleInstruments, alias, requestId)
+                : Responses.Fail<IReadOnlyList<CicloArchivoDto>>(
+                    "ARCHIVE_CYCLE_CATALOG_FAILED", "No fue posible consultar los ciclos de archivo.", requestId);
             if (!types.success || !documentTypes.success || !units.success || !fondos.success
                 || !cycles.success || !orgs.success || !areas.success || !instrumentResult.success)
                 return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_CREATE_MODEL_FAILED", "No fue posible preparar el formulario de expediente.", requestId);
@@ -137,7 +213,7 @@ public sealed class ExpedienteCreateModelService(
                 TiposExpediente = types.data, TiposUnidadDocumental = documentTypes.data,
                 UnidadesConservacion = units.data, Fondos = fondos.data, Ciclos = cycles.data,
                 Organigramas = orgs.data, AreasIniciales = areas.data,
-                InstrumentosIniciales = instrumentResult.data ?? Array.Empty<InstrumentoArchivisticoDto>(),
+                InstrumentosIniciales = visibleInstruments,
                 Defaults = new ExpedienteCreateDefaultsDto { IdOrganigrama = scope.IdOrganigrama, IdArea = scope.AuthorizedAreaIds?.FirstOrDefault(), IdResponsable = currentUser.ResolveUsuarioIdOrThrow(), FechaExtremaInicial = DateTime.UtcNow.Date }
             }, requestId);
         }

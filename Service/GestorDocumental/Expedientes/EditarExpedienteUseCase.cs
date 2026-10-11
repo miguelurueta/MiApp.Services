@@ -130,6 +130,7 @@ public sealed class ExpedienteEditModelService(
     IExpedienteWriteRepository repository,
     IExpedienteCatalogService catalogs,
     IInstrumentoArchivisticoQueryService instruments,
+    IExpedienteCycleContextService cycleContext,
     IExpedientePermissionPolicy permissionPolicy,
     IExpedienteEstadoPolicy estadoPolicy,
     IExpedienteOwnershipPolicy ownershipPolicy,
@@ -158,19 +159,32 @@ public sealed class ExpedienteEditModelService(
             if (!ownershipPolicy.CanEdit(expediente, usuarioId, manager)) reasons.Add("propietario");
             if (reasons.Count > 0) readOnly.AddRange(["clasificacion", "responsable", "fechas", "metadatos"]);
 
+            var instrumentResult = await instruments.ListAsync(true, alias, requestId);
             var types = await catalogs.ListExpedienteTypesAsync(alias, requestId);
             var documentTypes = await catalogs.ListDocumentUnitTypesAsync(alias, requestId);
             var units = await catalogs.ListConservationUnitTypesAsync(alias, requestId);
             var fondos = await catalogs.ListFondosAsync(alias, requestId);
-            var cycles = await catalogs.ListCyclesAsync(alias, requestId);
             var orgs = await catalogs.ListOrganigramasAsync(alias, requestId);
             var areas = expediente.IdOrganigrama is > 0
                 ? await catalogs.ListAreasAsync(expediente.IdOrganigrama.Value, alias, requestId)
                 : Responses.Ok<IReadOnlyList<AreaOrganicaDto>>([], requestId);
-            var instrumentResult = await instruments.ListAsync(true, alias, requestId);
+            var visibleInstruments = instrumentResult.data ?? Array.Empty<InstrumentoArchivisticoDto>();
+            var cycles = instrumentResult.success
+                ? await cycleContext.ListForInstrumentsAsync(visibleInstruments, alias, requestId)
+                : Responses.Fail<IReadOnlyList<CicloArchivoDto>>(
+                    "ARCHIVE_CYCLE_CATALOG_FAILED", "No fue posible consultar los ciclos de archivo.", requestId);
             if (!types.success || !documentTypes.success || !units.success || !fondos.success
                 || !cycles.success || !orgs.success || !areas.success || !instrumentResult.success)
                 return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_FAILED", requestId);
+
+            if (expediente.IdInstrumento is > 0
+                && visibleInstruments.All(x => x.IdInstrumento != expediente.IdInstrumento.Value))
+                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_INSTRUMENT_NOT_FOUND", requestId);
+
+            if (expediente.IdInstrumento is > 0 && expediente.IdCiclo is > 0
+                && cycles.data.All(x => x.IdInstrumento != expediente.IdInstrumento.Value
+                    || x.IdCiclo != expediente.IdCiclo.Value))
+                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_REFERENCE_INVALID", requestId);
 
             return Responses.Ok(new ExpedienteEditModelDto
             {
@@ -190,7 +204,7 @@ public sealed class ExpedienteEditModelService(
                 Ciclos = cycles.data,
                 Organigramas = orgs.data,
                 AreasIniciales = areas.data,
-                InstrumentosIniciales = instrumentResult.data ?? Array.Empty<InstrumentoArchivisticoDto>()
+                InstrumentosIniciales = visibleInstruments
             }, requestId);
         }
         catch (UnauthorizedAccessException)
