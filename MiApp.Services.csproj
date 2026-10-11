@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <Compile Remove="obj\**\*.cs" />
+    <Compile Remove="tests\**\*.cs" />
     <Compile Remove="Service\Seguridad\Autorizacion\Claims\RadicacionClaimsBuilder.cs" />
     <Compile Remove="Service\Seguridad\Autorizacion\Claims\WorkflowClaimsBuilder.cs" />
     <Compile Remove="Service\Seguridad\Autorizacion\Claims\WorkflowDiagramadorClaimsBuilder.cs" />

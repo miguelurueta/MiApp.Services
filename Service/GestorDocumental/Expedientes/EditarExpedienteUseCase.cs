@@ -61,6 +61,10 @@ public sealed class ExpedienteUpdateValidator : IExpedienteUpdateValidator
 {
     public (string Code, string Message)? Validate(EditarExpedienteRequestDto request)
     {
+        if (string.IsNullOrWhiteSpace(request.RowVersion))
+            return ("EXPEDIENTE_EDIT_ROW_VERSION_REQUIRED", "La versión del expediente es obligatoria.");
+        if (!ExpedienteRowVersionCodec.TryDecode(request.RowVersion, out _))
+            return ("EXPEDIENTE_EDIT_ROW_VERSION_INVALID", "La versión del expediente no es válida.");
         if (string.IsNullOrWhiteSpace(request.NombreExpediente) || request.NombreExpediente.Trim().Length > 120)
             return ("EXPEDIENTE_EDIT_NAME_INVALID", "El nombre del expediente es obligatorio y admite máximo 120 caracteres.");
         if (request.AliasExpediente?.Trim().Length > 120)
@@ -87,7 +91,7 @@ public sealed class ExpedientePermissionPolicy(ICurrentUserService currentUser) 
 public sealed class ExpedienteEstadoPolicy : IExpedienteEstadoPolicy
 {
     public bool IsEditable(ExpedienteEditRecord expediente) =>
-        expediente.EstadoExpediente is 0 or 1;
+        expediente.EstadoExpediente == 1;
 }
 
 public sealed class ExpedienteOwnershipPolicy : IExpedienteOwnershipPolicy
@@ -148,6 +152,10 @@ public sealed class ExpedienteEditModelService(
             var expediente = await repository.GetForEditAsync(idExpediente, alias, cancellationToken);
             if (expediente is null)
                 return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_NOT_FOUND", requestId);
+            if (expediente.IdOrganigrama is not > 0)
+                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_ORGANIZATION_INVALID", requestId);
+            if (expediente.FechaRegistro is null)
+                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_FAILED", requestId);
 
             var usuarioId = currentUser.ResolveUsuarioIdOrThrow();
             var manager = permissionPolicy.CanManage();
@@ -249,8 +257,8 @@ public sealed class ExpedienteEditModelService(
         EditarExpedienteErrorResponseFactory.Build<T>(code, requestId);
 
     internal static string BuildRowVersion(ExpedienteEditRecord row) =>
-        row.FechaRegistro?.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)
-        ?? row.IdExpediente.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        ExpedienteRowVersionCodec.Encode(row.FechaRegistro
+            ?? throw new InvalidOperationException("EXPEDIENTE_EDIT_VERSION_MISSING"));
 }
 
 public sealed class EditarExpedienteUseCase(
@@ -287,13 +295,14 @@ public sealed class EditarExpedienteUseCase(
             var contractError = validator.Validate(request);
             if (contractError is not null)
                 return Fail(contractError.Value.Code, requestId, contractError.Value.Message);
+            if (!ExpedienteRowVersionCodec.TryDecode(request.RowVersion, out var expectedVersion))
+                return Fail("EXPEDIENTE_EDIT_ROW_VERSION_INVALID", requestId);
 
             stage = "load";
             var expediente = await repository.GetForEditAsync(idExpediente, alias, cancellationToken);
             if (expediente is null)
                 return Fail("EXPEDIENTE_EDIT_NOT_FOUND", requestId);
-            if (!string.IsNullOrWhiteSpace(request.RowVersion)
-                && !string.Equals(request.RowVersion.Trim(), ExpedienteEditModelService.BuildRowVersion(expediente), StringComparison.Ordinal))
+            if (expediente.FechaRegistro is null || expediente.FechaRegistro.Value.Ticks != expectedVersion.Ticks)
                 return Fail("EXPEDIENTE_EDIT_CONCURRENCY", requestId);
             if (autoRegistroPolicy.IsBlocked(expediente))
                 return Fail("EXPEDIENTE_EDIT_AUTOREG_BLOCKED", requestId);
@@ -331,8 +340,13 @@ public sealed class EditarExpedienteUseCase(
                 request.IdSerie, request.IdSubSerie, request.FechaExtremaInicial.Date,
                 request.FechaExtremaFinal?.Date, request.NumeroFolios ?? 0,
                 request.IdResponsable, request.IdUnidadConservacion,
-                retention.Gestion, retention.Central, lookup);
+                retention.Gestion, retention.Central, expectedVersion,
+                request.IdResponsable is > 0 ? lookup.Responsable : expediente.NombreResponsable,
+                request.IdResponsable is > 0 ? lookup.IdentificacionResponsable : expediente.IdentificacionResponsable,
+                lookup);
             var result = await repository.UpdateAsync(command, alias, cancellationToken);
+            if (!result.Updated)
+                return Fail("EXPEDIENTE_EDIT_CONCURRENCY", requestId);
 
             logger.LogInformation("Edit expediente completed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
                 requestId, userId, "completed", timer.Elapsed.TotalMilliseconds, "NONE", "success");
