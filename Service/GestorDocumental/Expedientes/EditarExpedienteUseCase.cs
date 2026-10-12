@@ -390,8 +390,7 @@ public sealed class EditarExpedienteUseCase(
                 };
 
             stage = "transaction";
-            var command = new ExpedienteEditCommand(idExpediente, expediente.CodigoUnico,
-                userId, companyId, login,
+            var command = new ExpedienteEditCommand(idExpediente, userId, companyId, login,
                 string.IsNullOrWhiteSpace(ipAddress) ? "unknown" : ipAddress,
                 request.NombreExpediente.Trim(), Normalize(request.AliasExpediente),
                 request.IdTipoExpediente, request.IdTipoUnidadDocumental, request.IdInstrumento,
@@ -402,7 +401,7 @@ public sealed class EditarExpedienteUseCase(
                 retention.Gestion, retention.Central, expectedVersion,
                 request.IdResponsable is > 0 ? lookup.Responsable : expediente.NombreResponsable,
                 request.IdResponsable is > 0 ? lookup.IdentificacionResponsable : expediente.IdentificacionResponsable,
-                lookup);
+                lookup, CodigoUnico: expediente.CodigoUnico);
             var result = await repository.UpdateAsync(command, alias, cancellationToken);
             if (!result.Updated)
                 return Reject("EXPEDIENTE_EDIT_CONCURRENCY");
