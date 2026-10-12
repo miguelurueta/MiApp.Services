@@ -74,7 +74,7 @@ public sealed class ExpedienteEditIntegrityTests
         new DateTime(2026, 1, 1), null, 0, "Histórico", "9001", null, null, null, null,
         new DateTime(2026, 10, 11, 12, 0, 0));
 
-    private static ExpedienteEditCommand Command(DateTime version) => new(12, 7, 1, "user", "127.0.0.1",
+    private static ExpedienteEditCommand Command(DateTime version) => new(12, "EXP-12", 7, 1, "user", "127.0.0.1",
         "Expediente", null, 1, 1, 1, 1, null, 5, 46, 2, null,
         new DateTime(2026, 1, 1), null, 0, null, null, null, null, version,
         "Histórico", "9001", new ExpedienteCreateLookup("Tipo", 0, "Unidad", null, "Org", "Área",
