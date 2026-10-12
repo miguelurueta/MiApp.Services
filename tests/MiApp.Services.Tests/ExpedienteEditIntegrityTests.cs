@@ -78,7 +78,8 @@ public sealed class ExpedienteEditIntegrityTests
         "Expediente", null, 1, 1, 1, 1, null, 5, 46, 2, null,
         new DateTime(2026, 1, 1), null, 0, null, null, null, null, version,
         "Histórico", "9001", new ExpedienteCreateLookup("Tipo", 0, "Unidad", null, "Org", "Área",
-            null, "Ciclo", "Serie", null, null, null, 1, "ruta", "Autor", "Entidad"));
+            null, "Ciclo", "Serie", null, null, null, 1, "ruta", "Autor", "Entidad"),
+        CodigoUnico: "EXP-12");
 
     private sealed class ConflictEngine : IDapperCrudTransactionalEngine
     {

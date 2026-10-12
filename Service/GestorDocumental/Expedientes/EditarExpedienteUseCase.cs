@@ -139,34 +139,50 @@ public sealed class ExpedienteEditModelService(
     IExpedienteEstadoPolicy estadoPolicy,
     IExpedienteOwnershipPolicy ownershipPolicy,
     IExpedienteAutoRegistroPolicy autoRegistroPolicy,
-    ICurrentUserService currentUser) : IExpedienteEditModelService
+    ICurrentUserService currentUser,
+    ILogger<ExpedienteEditModelService>? logger = null) : IExpedienteEditModelService
 {
     public async Task<AppResponses<ExpedienteEditModelDto>> GetAsync(int idExpediente, string alias, string requestId,
         CancellationToken cancellationToken = default)
     {
+        var timer = Stopwatch.StartNew();
+        var stage = "validate";
+        int? usuarioId = null;
+        AppResponses<ExpedienteEditModelDto> Reject(string code)
+        {
+            var descriptor = EditarExpedienteErrorCatalog.Resolve(code);
+            logger?.LogWarning(
+                "Edit model outcome RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus}",
+                requestId, usuarioId, stage, timer.Elapsed.TotalMilliseconds, descriptor.Code,
+                descriptor.MetaStatus, descriptor.HttpStatus);
+            return Fail<ExpedienteEditModelDto>(code, requestId);
+        }
+
         if (idExpediente <= 0)
-            return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_REQUEST_INVALID", requestId);
+            return Reject("EXPEDIENTE_EDIT_REQUEST_INVALID");
 
         try
         {
+            stage = "load";
             var expediente = await repository.GetForEditAsync(idExpediente, alias, cancellationToken);
             if (expediente is null)
-                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_NOT_FOUND", requestId);
+                return Reject("EXPEDIENTE_EDIT_NOT_FOUND");
             if (expediente.IdOrganigrama is not > 0)
-                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_ORGANIZATION_INVALID", requestId);
+                return Reject("EXPEDIENTE_EDIT_ORGANIZATION_INVALID");
             if (expediente.FechaRegistro is null)
-                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_FAILED", requestId);
+                return Reject("EXPEDIENTE_EDIT_FAILED");
 
-            var usuarioId = currentUser.ResolveUsuarioIdOrThrow();
+            usuarioId = currentUser.ResolveUsuarioIdOrThrow();
             var manager = permissionPolicy.CanManage();
             var reasons = new List<string>();
             var readOnly = new List<string>();
             if (!permissionPolicy.CanEdit()) reasons.Add("permiso");
             if (autoRegistroPolicy.IsBlocked(expediente)) reasons.Add("autoRegistro");
             if (!estadoPolicy.IsEditable(expediente)) reasons.Add("estadoExpediente");
-            if (!ownershipPolicy.CanEdit(expediente, usuarioId, manager)) reasons.Add("propietario");
+            if (!ownershipPolicy.CanEdit(expediente, usuarioId.Value, manager)) reasons.Add("propietario");
             if (reasons.Count > 0) readOnly.AddRange(["clasificacion", "responsable", "fechas", "metadatos"]);
 
+            stage = "catalogs";
             var instrumentResult = await instruments.ListAsync(true, alias, requestId);
             var types = await catalogs.ListExpedienteTypesAsync(alias, requestId);
             var documentTypes = await catalogs.ListDocumentUnitTypesAsync(alias, requestId);
@@ -183,18 +199,18 @@ public sealed class ExpedienteEditModelService(
                     "ARCHIVE_CYCLE_CATALOG_FAILED", "No fue posible consultar los ciclos de archivo.", requestId);
             if (!types.success || !documentTypes.success || !units.success || !fondos.success
                 || !cycles.success || !orgs.success || !areas.success || !instrumentResult.success)
-                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_FAILED", requestId);
+                return Reject("EXPEDIENTE_EDIT_FAILED");
 
             if (expediente.IdInstrumento is > 0
                 && visibleInstruments.All(x => x.IdInstrumento != expediente.IdInstrumento.Value))
-                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_INSTRUMENT_NOT_FOUND", requestId);
+                return Reject("EXPEDIENTE_EDIT_INSTRUMENT_NOT_FOUND");
 
             if (expediente.IdInstrumento is > 0 && expediente.IdCiclo is > 0
                 && cycles.data.All(x => x.IdInstrumento != expediente.IdInstrumento.Value
                     || x.IdCiclo != expediente.IdCiclo.Value))
-                return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_REFERENCE_INVALID", requestId);
+                return Reject("EXPEDIENTE_EDIT_REFERENCE_INVALID");
 
-            return Responses.Ok(new ExpedienteEditModelDto
+            var response = Responses.Ok(new ExpedienteEditModelDto
             {
                 Expediente = ToDto(expediente),
                 Capabilities = new ExpedienteEditCapabilitiesDto
@@ -214,18 +230,31 @@ public sealed class ExpedienteEditModelService(
                 AreasIniciales = areas.data,
                 InstrumentosIniciales = visibleInstruments
             }, requestId);
+            logger?.LogInformation(
+                "Edit model outcome RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus}",
+                requestId, usuarioId, "completed", timer.Elapsed.TotalMilliseconds, "NONE", "success", 200);
+            return response;
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
+            stage = "authorize";
+            logger?.LogWarning(
+                "Edit model denied RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus} ExceptionType {ExceptionType}",
+                requestId, usuarioId, stage, timer.Elapsed.TotalMilliseconds,
+                "EXPEDIENTE_EDIT_SCOPE_FORBIDDEN", "forbidden", 403, ex.GetType().Name);
             return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_SCOPE_FORBIDDEN", requestId);
         }
-        catch
+        catch (Exception ex)
         {
+            logger?.LogError(
+                "Edit model failed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus} ExceptionType {ExceptionType}",
+                requestId, usuarioId, stage, timer.Elapsed.TotalMilliseconds,
+                "EXPEDIENTE_EDIT_FAILED", "error", 500, ex.GetType().Name);
             return Fail<ExpedienteEditModelDto>("EXPEDIENTE_EDIT_FAILED", requestId);
         }
     }
 
-    private static ExpedienteDetalleDto ToDto(ExpedienteEditRecord row) => new()
+    private static ExpedienteEditDetalleDto ToDto(ExpedienteEditRecord row) => new()
     {
         IdExpediente = row.IdExpediente,
         CodigoUnico = row.CodigoUnico,
@@ -247,6 +276,7 @@ public sealed class ExpedienteEditModelService(
         NumeroFolios = row.NumeroFolios,
         IdResponsable = row.IdResponsable,
         NombreResponsable = row.NombreResponsable,
+        IdentificacionResponsable = row.IdentificacionResponsable,
         IdUnidadConservacion = row.IdUnidadConservacion,
         FechaRetencionGestion = row.FechaRetencionGestion,
         FechaRetencionCentral = row.FechaRetencionCentral,
@@ -279,57 +309,85 @@ public sealed class EditarExpedienteUseCase(
     {
         var timer = Stopwatch.StartNew();
         var stage = "authorize";
+        int? usuarioId = null;
+        AppResponses<EditarExpedienteResponseDto> Reject(string code, string? message = null)
+        {
+            var descriptor = EditarExpedienteErrorCatalog.Resolve(code);
+            logger.LogWarning(
+                "Edit expediente outcome RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus}",
+                requestId, usuarioId, stage, timer.Elapsed.TotalMilliseconds, descriptor.Code,
+                descriptor.MetaStatus, descriptor.HttpStatus);
+            return Fail(code, requestId, message);
+        }
+
         try
         {
             if (idExpediente <= 0)
-                return Fail("EXPEDIENTE_EDIT_REQUEST_INVALID", requestId);
+                return Reject("EXPEDIENTE_EDIT_REQUEST_INVALID");
             if (!permissionPolicy.CanEdit())
-                return Fail("EXPEDIENTE_EDIT_FORBIDDEN", requestId);
+                return Reject("EXPEDIENTE_EDIT_FORBIDDEN");
 
             var userId = currentUser.ResolveUsuarioIdOrThrow();
+            usuarioId = userId;
             var alias = currentUser.ResolveAliasOrThrow();
             var login = currentUser.ResolveLoginOrThrow();
             if (!int.TryParse(currentUser.GetClaimValue(DocuArchiClaimTypes.empresaId), out var companyId) || companyId <= 0)
-                return Fail("EXPEDIENTE_EDIT_CONTEXT_INVALID", requestId);
+                return Reject("EXPEDIENTE_EDIT_CONTEXT_INVALID");
 
             var contractError = validator.Validate(request);
             if (contractError is not null)
-                return Fail(contractError.Value.Code, requestId, contractError.Value.Message);
+                return Reject(contractError.Value.Code, contractError.Value.Message);
             if (!ExpedienteRowVersionCodec.TryDecode(request.RowVersion, out var expectedVersion))
-                return Fail("EXPEDIENTE_EDIT_ROW_VERSION_INVALID", requestId);
+                return Reject("EXPEDIENTE_EDIT_ROW_VERSION_INVALID");
 
             stage = "load";
             var expediente = await repository.GetForEditAsync(idExpediente, alias, cancellationToken);
             if (expediente is null)
-                return Fail("EXPEDIENTE_EDIT_NOT_FOUND", requestId);
+                return Reject("EXPEDIENTE_EDIT_NOT_FOUND");
             if (expediente.FechaRegistro is null || expediente.FechaRegistro.Value.Ticks != expectedVersion.Ticks)
-                return Fail("EXPEDIENTE_EDIT_CONCURRENCY", requestId);
+                return Reject("EXPEDIENTE_EDIT_CONCURRENCY");
             if (autoRegistroPolicy.IsBlocked(expediente))
-                return Fail("EXPEDIENTE_EDIT_AUTOREG_BLOCKED", requestId);
+                return Reject("EXPEDIENTE_EDIT_AUTOREG_BLOCKED");
             if (!estadoPolicy.IsEditable(expediente))
-                return Fail("EXPEDIENTE_EDIT_STATE_BLOCKED", requestId);
+                return Reject("EXPEDIENTE_EDIT_STATE_BLOCKED");
             if (!ownershipPolicy.CanEdit(expediente, userId, permissionPolicy.CanManage()))
-                return Fail("EXPEDIENTE_EDIT_OWNER_BLOCKED", requestId);
+                return Reject("EXPEDIENTE_EDIT_OWNER_BLOCKED");
 
             stage = "scope";
             var scope = await scopePolicy.ResolveAsync(alias);
             if (!scope.EsGlobal && (scope.IdOrganigrama != request.IdOrganigrama
                 || scope.AuthorizedAreaIds?.Contains(request.IdArea) != true))
-                return Fail("EXPEDIENTE_EDIT_SCOPE_FORBIDDEN", requestId);
+                return Reject("EXPEDIENTE_EDIT_SCOPE_FORBIDDEN");
 
             stage = "retention";
             var retention = await retencionService.CalculateAsync(request, alias);
             if (!string.IsNullOrWhiteSpace(retention.ErrorCode))
-                return Fail(retention.ErrorCode, requestId);
+                return Reject(retention.ErrorCode);
+
+            ExpedienteResponsibleLookup? responsible = null;
+            if (request.IdResponsable is > 0)
+            {
+                stage = "responsible";
+                responsible = await repository.ResolveResponsibleAsync(
+                    request.IdResponsable.Value, alias, cancellationToken);
+                if (responsible is null)
+                    return Reject("EXPEDIENTE_EDIT_RESPONSIBLE_INVALID");
+            }
 
             stage = "lookup";
             var lookup = await repository.ResolveLookupAsync(request.IdTipoExpediente,
                 request.IdTipoUnidadDocumental, request.IdInstrumento, request.IdCiclo,
                 request.IdFondo, request.IdOrganigrama, request.IdArea, request.IdSerie,
-                request.IdSubSerie, request.IdResponsable, request.IdUnidadConservacion,
+                request.IdSubSerie, null, request.IdUnidadConservacion,
                 companyId, userId, alias, cancellationToken);
             if (lookup is null)
-                return Fail("EXPEDIENTE_EDIT_REFERENCE_INVALID", requestId);
+                return Reject("EXPEDIENTE_EDIT_REFERENCE_INVALID");
+            if (responsible is not null)
+                lookup = lookup with
+                {
+                    Responsable = responsible.Name,
+                    IdentificacionResponsable = responsible.Identification
+                };
 
             stage = "transaction";
             var command = new ExpedienteEditCommand(idExpediente, userId, companyId, login,
@@ -343,13 +401,13 @@ public sealed class EditarExpedienteUseCase(
                 retention.Gestion, retention.Central, expectedVersion,
                 request.IdResponsable is > 0 ? lookup.Responsable : expediente.NombreResponsable,
                 request.IdResponsable is > 0 ? lookup.IdentificacionResponsable : expediente.IdentificacionResponsable,
-                lookup);
+                lookup, CodigoUnico: expediente.CodigoUnico);
             var result = await repository.UpdateAsync(command, alias, cancellationToken);
             if (!result.Updated)
-                return Fail("EXPEDIENTE_EDIT_CONCURRENCY", requestId);
+                return Reject("EXPEDIENTE_EDIT_CONCURRENCY");
 
-            logger.LogInformation("Edit expediente completed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
-                requestId, userId, "completed", timer.Elapsed.TotalMilliseconds, "NONE", "success");
+            logger.LogInformation("Edit expediente outcome RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus}",
+                requestId, userId, "completed", timer.Elapsed.TotalMilliseconds, "NONE", "success", 200);
             return Responses.Ok(new EditarExpedienteResponseDto
             {
                 IdExpediente = result.IdExpediente,
@@ -359,14 +417,16 @@ public sealed class EditarExpedienteUseCase(
         }
         catch (UnauthorizedAccessException ex)
         {
-            logger.LogWarning(ex, "Edit expediente denied RequestId {RequestId} Stage {Stage} DurationMs {DurationMs}",
-                requestId, stage, timer.Elapsed.TotalMilliseconds);
+            logger.LogWarning("Edit expediente denied RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus} ExceptionType {ExceptionType}",
+                requestId, usuarioId, stage, timer.Elapsed.TotalMilliseconds,
+                "EXPEDIENTE_EDIT_SCOPE_FORBIDDEN", "forbidden", 403, ex.GetType().Name);
             return Fail("EXPEDIENTE_EDIT_SCOPE_FORBIDDEN", requestId);
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Edit expediente failed RequestId {RequestId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
-                requestId, stage, timer.Elapsed.TotalMilliseconds, "EXPEDIENTE_EDIT_FAILED", "error");
+            logger.LogError("Edit expediente failed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} HttpStatus {HttpStatus} ExceptionType {ExceptionType}",
+                requestId, usuarioId, stage, timer.Elapsed.TotalMilliseconds,
+                "EXPEDIENTE_EDIT_FAILED", "error", 500, ex.GetType().Name);
             return Fail("EXPEDIENTE_EDIT_FAILED", requestId);
         }
     }
