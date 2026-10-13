@@ -123,7 +123,7 @@ public sealed class WorkflowTerminationPolicyGateway(
                     ? Complete(request, managed, "managed_destination.ready")
                     : Reject(
                         request,
-                        RadicationCompletionPolicyErrorCatalog.ManagedDestinationUnavailable,
+                        managed.ErrorCode ?? RadicationCompletionPolicyErrorCatalog.ManagedDestinationUnavailable,
                         "managed_destination.unavailable");
             }
 
@@ -132,6 +132,7 @@ public sealed class WorkflowTerminationPolicyGateway(
             {
                 Success = true,
                 TaskId = taskId,
+                TokenVersion = task.StateId,
                 TransitionsPreviewUri = $"/api/workflow/tareas/{taskId}/transiciones"
             }, "connector_preview.ready");
         }
@@ -156,6 +157,7 @@ public sealed class WorkflowTerminationPolicyGateway(
 
     private static bool IsStructurallyValid(WorkflowTerminationPolicyRequest request) =>
         request.IdEstadoRadicado > 0
+        && request.EstadoRadicacion == SelectableRadicacionState
         && request.IdTareaWorkflow > 0
         && request.IdPlantilla > 0
         && request.IdTipoDocEntrante > 0

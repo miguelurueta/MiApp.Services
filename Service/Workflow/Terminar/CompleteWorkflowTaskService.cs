@@ -1,5 +1,6 @@
 using MiApp.Models.Models.Workflow.Terminar;
 using MiApp.Repository.Repositorio.Workflow.Terminar;
+using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
 using Microsoft.Extensions.Logging;
 
 namespace MiApp.Services.Service.Workflow.Terminar;
@@ -13,7 +14,11 @@ public enum WorkflowTerminationPreparationStatus
     ManagedDestinationUnavailable = 4,
     PreparationUnavailable = 5,
     FinalActivityMissing = 6,
-    FinalActivityAmbiguous = 7
+    FinalActivityAmbiguous = 7,
+    PreviewTokenInvalid = 8,
+    ResponseRequired = 9,
+    ResponseIncomplete = 10,
+    ResponseApprovalPending = 11
 }
 
 public enum CompleteWorkflowTaskServiceStatus
@@ -34,7 +39,11 @@ public enum CompleteWorkflowTaskServiceStatus
     PreparationUnavailable = 13,
     EventConfigurationInvalid = 14,
     FinalActivityMissing = 15,
-    FinalActivityAmbiguous = 16
+    FinalActivityAmbiguous = 16,
+    PreviewTokenInvalid = 17,
+    ResponseRequired = 18,
+    ResponseIncomplete = 19,
+    ResponseApprovalPending = 20
 }
 
 /// <summary>
@@ -48,12 +57,14 @@ public sealed record TrustedWorkflowTerminationPreparation(
     string? RadicacionAlias,
     bool RequiresRadicacionUpdate,
     TransitionResolutionContext ConnectorContext,
-    long ManagedConnectorId,
     bool IsManagedDestinationPreviewValid,
     TrustedWorkflowSuccessorInstruction? Successor,
     TrustedRadicacionStateTransition? RadicacionTransition,
     IReadOnlySet<string> SatisfiedRequirements)
 {
+    public WorkflowTerminationPreparationKind Kind { get; init; } =
+        WorkflowTerminationPreparationKind.ManualConnector;
+    public ManagedDestinationSuccessorPlan? ManagedDestinationPlan { get; init; }
     public bool UsesVirtualDestinationPolicy { get; init; }
     public bool EmailNotificationEnabled { get; init; }
     public WorkflowTransitionOperation Operation { get; init; } = WorkflowTransitionOperation.Normal;
@@ -118,6 +129,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
     private readonly IWorkflowOutboxRepository _outboxRepository;
     private readonly ILogger<CompleteWorkflowTaskService>? _logger;
     private readonly IWorkflowTaskNotificationDispatcher? _notificationDispatcher;
+    private readonly ICurrentUserService? _currentUser;
 
     public CompleteWorkflowTaskService(
         IWorkflowTerminationPreparationResolver preparationResolver,
@@ -135,7 +147,8 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         IWorkflowOutboxIntentFactory outboxIntentFactory,
         IWorkflowOutboxRepository outboxRepository,
         ILogger<CompleteWorkflowTaskService>? logger = null,
-        IWorkflowTaskNotificationDispatcher? notificationDispatcher = null)
+        IWorkflowTaskNotificationDispatcher? notificationDispatcher = null,
+        ICurrentUserService? currentUser = null)
     {
         _preparationResolver = preparationResolver;
         _connectorResolver = connectorResolver;
@@ -153,6 +166,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         _outboxRepository = outboxRepository;
         _logger = logger;
         _notificationDispatcher = notificationDispatcher;
+        _currentUser = currentUser;
     }
 
     public async Task<CompleteWorkflowTaskServiceResult> CompleteAsync(
@@ -165,6 +179,26 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         if (!HasValidServerBoundCommand(command))
         {
             return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.InvalidRequest);
+        }
+
+        // A committed result is authoritative even when the task has since
+        // closed or a managed preview token has expired. The alias comes only
+        // from the authenticated server context; no HTTP routing data is used.
+        var workflowAlias = _currentUser?.GetClaimValue("defaulaliaswf")?.Trim();
+        if (!string.IsNullOrWhiteSpace(workflowAlias))
+        {
+            var replay = await TryReplayCompletedAsync(command, workflowAlias, cancellationToken)
+                .ConfigureAwait(false);
+            if (replay is not null)
+            {
+                return await ApplyNotificationAfterCommitAsync(
+                        replay,
+                        workflowAlias,
+                        command,
+                        emailNotificationEnabled: false,
+                        CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
         }
 
         var preparation = await _preparationResolver.ResolveAsync(command, cancellationToken)
@@ -217,27 +251,31 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             effectiveCommand.WorkflowUserId,
             preparation.Operation);
 
-        var connectors = await _connectorResolver.ResolveAsync(preparation.ConnectorContext, cancellationToken)
-            .ConfigureAwait(false);
-        var connector = ResolveSelectedConnector(command, preparation, connectors);
-        if (connector is null || !connector.PermissionEffective)
+        ResolvedTransitionConnector? connector = null;
+        if (preparation.Kind == WorkflowTerminationPreparationKind.ManualConnector)
         {
-            return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.ConnectorUnavailable);
-        }
+            var connectors = await _connectorResolver.ResolveAsync(preparation.ConnectorContext, cancellationToken)
+                .ConfigureAwait(false);
+            connector = ResolveSelectedConnector(command, connectors);
+            if (connector is null || !connector.PermissionEffective)
+            {
+                return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.ConnectorUnavailable);
+            }
 
-        var ruleResult = await _ruleValidator.ValidateAsync(
-                connector,
-                preparation.SatisfiedRequirements,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (!ruleResult.Allowed)
-        {
-            return CompleteWorkflowTaskServiceResult.RuleFailure(ruleResult.Violations);
-        }
+            var ruleResult = await _ruleValidator.ValidateAsync(
+                    connector,
+                    preparation.SatisfiedRequirements,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!ruleResult.Allowed)
+            {
+                return CompleteWorkflowTaskServiceResult.RuleFailure(ruleResult.Violations);
+            }
 
-        if (!MatchesTrustedSuccessorPlan(preparation, connector))
-        {
-            return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.InvalidRequest);
+            if (!MatchesTrustedSuccessorPlan(preparation, connector))
+            {
+                return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.InvalidRequest);
+            }
         }
 
         var topologyResult = await _topologyGate.ResolveAsync(
@@ -252,32 +290,35 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.AtomicityUnavailable);
         }
 
-        var beforeContext = CreateEventContext(effectiveCommand, preparation, connector, null, null);
-        var beforePhase = preparation.Operation == WorkflowTransitionOperation.Final
-            ? WorkflowEventPhase.BeforeFinalization
-            : WorkflowEventPhase.BeforeTransition;
-        var beforeEvents = await _eventCatalog
-            .ResolveAsync(
-                beforeContext,
-                beforePhase,
-                WorkflowEventCapability.Validation,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (!beforeEvents.CanExecute)
+        if (connector is not null)
         {
-            return CompleteWorkflowTaskServiceResult.RuleFailure(beforeEvents.Violations
-                .Select(ToConnectorViolation)
-                .ToArray());
-        }
+            var beforeContext = CreateEventContext(effectiveCommand, preparation, connector, null, null);
+            var beforePhase = preparation.Operation == WorkflowTransitionOperation.Final
+                ? WorkflowEventPhase.BeforeFinalization
+                : WorkflowEventPhase.BeforeTransition;
+            var beforeEvents = await _eventCatalog
+                .ResolveAsync(
+                    beforeContext,
+                    beforePhase,
+                    WorkflowEventCapability.Validation,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!beforeEvents.CanExecute)
+            {
+                return CompleteWorkflowTaskServiceResult.RuleFailure(beforeEvents.Violations
+                    .Select(ToConnectorViolation)
+                    .ToArray());
+            }
 
-        var beforeResult = await _beforeTransitionPipeline
-            .ValidateAsync(beforeContext, beforeEvents.Entries, cancellationToken)
-            .ConfigureAwait(false);
-        if (!beforeResult.Allowed)
-        {
-            return CompleteWorkflowTaskServiceResult.RuleFailure(beforeResult.Violations
-                .Select(ToConnectorViolation)
-                .ToArray());
+            var beforeResult = await _beforeTransitionPipeline
+                .ValidateAsync(beforeContext, beforeEvents.Entries, cancellationToken)
+                .ConfigureAwait(false);
+            if (!beforeResult.Allowed)
+            {
+                return CompleteWorkflowTaskServiceResult.RuleFailure(beforeResult.Violations
+                    .Select(ToConnectorViolation)
+                    .ToArray());
+            }
         }
 
         try
@@ -297,7 +338,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     committed,
                     preparation.WorkflowAlias,
                     effectiveCommand,
-                    preparation.EmailNotificationEnabled,
+                    connector is not null && preparation.EmailNotificationEnabled,
                     CancellationToken.None)
                 .ConfigureAwait(false);
         }
@@ -430,7 +471,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
     private async Task<CompleteWorkflowTaskServiceResult> ExecuteInTransactionAsync(
         CompleteWorkflowTaskCommand command,
         TrustedWorkflowTerminationPreparation preparation,
-        ResolvedTransitionConnector connector,
+        ResolvedTransitionConnector? connector,
         WorkflowAtomicTopology topology,
         WorkflowTransitionScope scope,
         CancellationToken cancellationToken)
@@ -479,7 +520,8 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
         if (!MatchesLockedTask(preparation.ConnectorContext, locked.Task)
             || locked.Task.RouteId != preparation.StateInstruction!.RouteId
-            || preparation.StateInstruction.ActivityId != connector.DestinationActivityId)
+            || (connector is not null
+                && preparation.StateInstruction.ActivityId != connector.DestinationActivityId))
         {
             throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.ConcurrencyConflict);
         }
@@ -520,7 +562,15 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     preparation.Operation == WorkflowTransitionOperation.Normal ? createdStateId : null,
                     radicacionUpdated,
                     createdStateId,
-                    preparation.Operation),
+                    preparation.Operation)
+                {
+                    Source = preparation.Kind == WorkflowTerminationPreparationKind.ManagedDestination
+                        ? WorkflowTerminationSource.ManagedDestination
+                        : WorkflowTerminationSource.ManualConnector,
+                    ConnectorId = preparation.Kind == WorkflowTerminationPreparationKind.ManualConnector
+                        ? command.ConnectorId
+                        : null
+                },
                 scope,
                 cancellationToken)
             .ConfigureAwait(false);
@@ -547,48 +597,51 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             };
         }
 
-        var afterContext = CreateEventContext(command, preparation, connector, createdStateId, auditLogId);
-        var afterPhase = preparation.Operation == WorkflowTransitionOperation.Final
-            ? WorkflowEventPhase.AfterFinalization
-            : WorkflowEventPhase.AfterTransition;
-        var afterEvents = await _eventCatalog
-            .ResolveAsync(
-                afterContext,
-                afterPhase,
-                WorkflowEventCapability.Integration,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (!afterEvents.CanExecute)
+        if (connector is not null)
         {
-            throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid);
-        }
+            var afterContext = CreateEventContext(command, preparation, connector, createdStateId, auditLogId);
+            var afterPhase = preparation.Operation == WorkflowTransitionOperation.Final
+                ? WorkflowEventPhase.AfterFinalization
+                : WorkflowEventPhase.AfterTransition;
+            var afterEvents = await _eventCatalog
+                .ResolveAsync(
+                    afterContext,
+                    afterPhase,
+                    WorkflowEventCapability.Integration,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!afterEvents.CanExecute)
+            {
+                throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid);
+            }
 
-        var compensableEvents = await _eventCatalog
-            .ResolveAsync(
+            var compensableEvents = await _eventCatalog
+                .ResolveAsync(
+                    afterContext,
+                    WorkflowEventPhase.CompensableIntegration,
+                    WorkflowEventCapability.Compensation,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (!compensableEvents.CanExecute)
+            {
+                throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid);
+            }
+
+            var posteriorEvents = afterEvents.Entries.Concat(compensableEvents.Entries).ToArray();
+            var intents = _outboxIntentFactory.CreatePosteriorIntents(
                 afterContext,
-                WorkflowEventPhase.CompensableIntegration,
-                WorkflowEventCapability.Compensation,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (!compensableEvents.CanExecute)
-        {
-            throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid);
+                posteriorEvents,
+                DateTimeOffset.UtcNow);
+            await _outboxRepository.PersistAsync(intents, scope, cancellationToken).ConfigureAwait(false);
+            _logger?.LogInformation(
+                "Workflow outbox intents persisted. stage={Stage} requestId={RequestId} taskId={TaskId} successorTaskId={SuccessorTaskId} connectorId={ConnectorId} intents={Intents}",
+                "OutboxPersist",
+                afterContext.RequestId,
+                afterContext.TaskId,
+                afterContext.SuccessorTaskId,
+                afterContext.ConnectorId,
+                intents.Count);
         }
-
-        var posteriorEvents = afterEvents.Entries.Concat(compensableEvents.Entries).ToArray();
-        var intents = _outboxIntentFactory.CreatePosteriorIntents(
-            afterContext,
-            posteriorEvents,
-            DateTimeOffset.UtcNow);
-        await _outboxRepository.PersistAsync(intents, scope, cancellationToken).ConfigureAwait(false);
-        _logger?.LogInformation(
-            "Workflow outbox intents persisted. stage={Stage} requestId={RequestId} taskId={TaskId} successorTaskId={SuccessorTaskId} connectorId={ConnectorId} intents={Intents}",
-            "OutboxPersist",
-            afterContext.RequestId,
-            afterContext.TaskId,
-            afterContext.SuccessorTaskId,
-            afterContext.ConnectorId,
-            intents.Count);
 
         await _idempotencyRepository.CompleteAsync(
                 reservation,
@@ -681,6 +734,10 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             WorkflowTerminationPreparationStatus.PreparationUnavailable => CompleteWorkflowTaskServiceStatus.PreparationUnavailable,
             WorkflowTerminationPreparationStatus.FinalActivityMissing => CompleteWorkflowTaskServiceStatus.FinalActivityMissing,
             WorkflowTerminationPreparationStatus.FinalActivityAmbiguous => CompleteWorkflowTaskServiceStatus.FinalActivityAmbiguous,
+            WorkflowTerminationPreparationStatus.PreviewTokenInvalid => CompleteWorkflowTaskServiceStatus.PreviewTokenInvalid,
+            WorkflowTerminationPreparationStatus.ResponseRequired => CompleteWorkflowTaskServiceStatus.ResponseRequired,
+            WorkflowTerminationPreparationStatus.ResponseIncomplete => CompleteWorkflowTaskServiceStatus.ResponseIncomplete,
+            WorkflowTerminationPreparationStatus.ResponseApprovalPending => CompleteWorkflowTaskServiceStatus.ResponseApprovalPending,
             _ => CompleteWorkflowTaskServiceStatus.UnexpectedFailure
         };
 
@@ -698,17 +755,37 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 && preparation.StateInstruction.Operation == WorkflowTransitionOperation.Final
             : preparation.Successor is not null)
         && (!preparation.RequiresRadicacionUpdate || preparation.RadicacionTransition is not null)
-        && (!command.HasManagedDestinationSelection
-            || (preparation.IsManagedDestinationPreviewValid && preparation.ManagedConnectorId > 0));
+        && (preparation.Kind switch
+        {
+            WorkflowTerminationPreparationKind.ManualConnector =>
+                command.HasManualSelection
+                && command.ConnectorId is > 0
+                && preparation.ManagedDestinationPlan is null,
+            WorkflowTerminationPreparationKind.ManagedDestination =>
+                command.HasManagedDestinationSelection
+                && preparation.IsManagedDestinationPreviewValid
+                && preparation.ManagedDestinationPlan is not null
+                && preparation.Successor is not null
+                && MatchesManagedDestinationPlan(preparation),
+            _ => false
+        });
+
+    private static bool MatchesManagedDestinationPlan(
+        TrustedWorkflowTerminationPreparation preparation)
+    {
+        var plan = preparation.ManagedDestinationPlan!;
+        var successor = preparation.Successor!;
+        return plan.RouteId == successor.RouteId
+            && plan.ActivityId == successor.ActivityId
+            && plan.WorkflowUserId == successor.WorkflowUserId
+            && plan.WorkflowGroupId == successor.WorkflowGroupId;
+    }
 
     private static ResolvedTransitionConnector? ResolveSelectedConnector(
         CompleteWorkflowTaskCommand command,
-        TrustedWorkflowTerminationPreparation preparation,
         IReadOnlyList<ResolvedTransitionConnector> connectors)
     {
-        var connectorId = command.HasManualSelection
-            ? command.ConnectorId!.Value
-            : preparation.ManagedConnectorId;
+        var connectorId = command.ConnectorId!.Value;
         var matches = connectors.Where(connector => connector.Id == connectorId).Take(2).ToArray();
         return matches.Length == 1 ? matches[0] : null;
     }

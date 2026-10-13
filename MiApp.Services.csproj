@@ -29,6 +29,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\DocuArchiCore.Abstractions\DocuArchiCore.Abstractions.csproj" />
     <ProjectReference Include="..\MiApp.DTOs\MiApp.DTOs.csproj" />
     <ProjectReference Include="..\MiApp.Models\MiApp.Models.csproj" />

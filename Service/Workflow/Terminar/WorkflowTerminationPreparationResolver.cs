@@ -16,7 +16,10 @@ public sealed class WorkflowTerminationPreparationResolver(
     IWorkflowActivityDestinationPolicyResolver activityPolicyResolver,
     IWorkflowSuccessorDestinationResolver destinationResolver,
     IWorkflowVirtualDestinationRepository virtualDestinationRepository,
-    IWorkflowDocumentRequirementEvaluator requirementEvaluator)
+    IWorkflowDocumentRequirementEvaluator requirementEvaluator,
+    IWorkflowManagedDestinationResolver? managedDestinationResolver = null,
+    IManagedDestinationPreviewTokenService? managedDestinationTokenService = null,
+    IWorkflowRadicacionPreparationRepository? radicacionPreparationRepository = null)
     : IWorkflowTerminationPreparationResolver
 {
     public async Task<TrustedWorkflowTerminationPreparation> ResolveAsync(
@@ -36,6 +39,12 @@ public sealed class WorkflowTerminationPreparationResolver(
         if (effectiveWorkflowUserId is null || effectiveWorkflowUserId.Value != command.WorkflowUserId)
             return Failure(WorkflowTerminationPreparationStatus.AccessDenied);
         if (task.StateId != command.TokenVersion) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
+        if (command.HasManagedDestinationSelection)
+        {
+            return await ResolveManagedAsync(
+                command, task, effectiveWorkflowUserId.Value, workflowAlias, cancellationToken)
+                .ConfigureAwait(false);
+        }
         if (!command.HasManualSelection || command.ConnectorId is not > 0) return Unavailable();
 
         var context = new TransitionResolutionContext(
@@ -91,7 +100,6 @@ public sealed class WorkflowTerminationPreparationResolver(
                 null,
                 false,
                 context,
-                0,
                 false,
                 null,
                 null,
@@ -169,7 +177,6 @@ public sealed class WorkflowTerminationPreparationResolver(
             null,
             false,
             context,
-            0,
             false,
             successor,
             null,
@@ -180,11 +187,131 @@ public sealed class WorkflowTerminationPreparationResolver(
         };
     }
 
+    private async Task<TrustedWorkflowTerminationPreparation> ResolveManagedAsync(
+        CompleteWorkflowTaskCommand command,
+        WorkflowTerminationPreparationTask task,
+        int effectiveWorkflowUserId,
+        string workflowAlias,
+        CancellationToken cancellationToken)
+    {
+        if (managedDestinationResolver is null
+            || managedDestinationTokenService is null
+            || radicacionPreparationRepository is null)
+            return Failure(WorkflowTerminationPreparationStatus.ManagedDestinationUnavailable, workflowAlias);
+
+        var managementUserValue = currentUser.GetClaimValue("usuarioid")?.Trim();
+        var radicacionAlias = currentUser.GetClaimValue("defaulalias")?.Trim();
+        if (!int.TryParse(managementUserValue, out var managementUserId)
+            || managementUserId <= 0
+            || string.IsNullOrWhiteSpace(radicacionAlias))
+            return Failure(WorkflowTerminationPreparationStatus.AccessDenied, workflowAlias);
+
+        var token = managedDestinationTokenService.Validate(command.ManagedDestinationPreviewToken!);
+        var payload = token.Payload;
+        if (!token.IsValid || payload is null
+            || payload.TaskId != command.TaskId
+            || payload.TokenVersion != command.TokenVersion
+            || payload.ManagementActorId != managementUserId
+            || payload.WorkflowActorId != effectiveWorkflowUserId
+            || payload.RouteId != task.RouteId
+            || payload.SourceActivityId != task.ActivityId
+            || !string.Equals(payload.PolicyVersion, command.PolicyVersion, StringComparison.Ordinal))
+            return Failure(WorkflowTerminationPreparationStatus.PreviewTokenInvalid, workflowAlias);
+
+        var resolution = await managedDestinationResolver.ResolveAsync(
+            new WorkflowManagedDestinationRequest(
+                payload.RadicacionStateId,
+                task.TaskId,
+                task.StateId,
+                managementUserId,
+                effectiveWorkflowUserId,
+                task.RouteId,
+                task.ActivityId,
+                task.FlowId > 0 ? task.FlowId : null,
+                task.FlowId > 0 ? task.FlowActivityId : null,
+                payload.TemplateId,
+                radicacionAlias,
+                workflowAlias,
+                payload.PolicyVersion),
+            cancellationToken).ConfigureAwait(false);
+        if (!resolution.IsReady)
+            return Failure(MapManagedFailure(resolution.Status), workflowAlias);
+        if (resolution.Fingerprint != payload.Fingerprint
+            || resolution.ResponseId != payload.ResponseId
+            || resolution.DestinationWorkflowUserId != payload.DestinationWorkflowUserId
+            || resolution.DestinationWorkflowGroupId != payload.DestinationWorkflowGroupId
+            || resolution.DestinationActivityId != payload.DestinationActivityId)
+            return Failure(WorkflowTerminationPreparationStatus.PreviewTokenInvalid, workflowAlias);
+
+        var radicacion = await radicacionPreparationRepository.ResolveAsync(
+            required: true,
+            workflowTaskId: task.TaskId,
+            expectedState: 0,
+            targetState: 2,
+            radicacionAlias,
+            cancellationToken).ConfigureAwait(false);
+        if (radicacion.Status != WorkflowRadicacionPreparationStatus.Ready
+            || radicacion.Transition is null
+            || radicacion.Transition.RadicacionStateId != payload.RadicacionStateId)
+            return Failure(WorkflowTerminationPreparationStatus.ManagedDestinationUnavailable, workflowAlias);
+
+        var plan = resolution.SuccessorPlan!;
+        var successor = new TrustedWorkflowSuccessorInstruction(
+            plan.RouteId,
+            plan.ActivityId,
+            plan.WorkflowUserId,
+            plan.FlowId,
+            plan.FlowActivityId,
+            plan.FlowWorkflowUserId,
+            task.RecoveryState,
+            task.RadicacionActivityState,
+            task.StatePriority,
+            task.DataExtensionId)
+        {
+            WorkflowGroupId = plan.WorkflowGroupId
+        };
+        var context = new TransitionResolutionContext(
+            task.TaskId, effectiveWorkflowUserId, task.RouteId, task.ActivityId,
+            task.FlowId > 0 ? task.FlowActivityId : null,
+            task.FlowId > 0 ? task.FlowId : null,
+            null, workflowAlias);
+
+        return new TrustedWorkflowTerminationPreparation(
+            WorkflowTerminationPreparationStatus.Ready,
+            workflowAlias,
+            radicacionAlias,
+            true,
+            context,
+            true,
+            successor,
+            radicacion.Transition,
+            new HashSet<string>(StringComparer.Ordinal))
+        {
+            Kind = WorkflowTerminationPreparationKind.ManagedDestination,
+            ManagedDestinationPlan = plan,
+            EmailNotificationEnabled = false
+        };
+    }
+
     private static TrustedWorkflowTerminationPreparation DestinationFailure(
         WorkflowSuccessorDestinationStatus status) =>
         status == WorkflowSuccessorDestinationStatus.BalancingDeferred
             ? Failure(WorkflowTerminationPreparationStatus.DeferredOperation)
             : Failure(WorkflowTerminationPreparationStatus.ManagedDestinationUnavailable);
+
+    private static WorkflowTerminationPreparationStatus MapManagedFailure(
+        WorkflowManagedDestinationStatus status) => status switch
+        {
+            WorkflowManagedDestinationStatus.ResponseRequired or
+            WorkflowManagedDestinationStatus.ResponseAmbiguous or
+            WorkflowManagedDestinationStatus.ResponseOwnershipMismatch =>
+                WorkflowTerminationPreparationStatus.ResponseRequired,
+            WorkflowManagedDestinationStatus.ResponseIncomplete =>
+                WorkflowTerminationPreparationStatus.ResponseIncomplete,
+            WorkflowManagedDestinationStatus.ApprovalPending =>
+                WorkflowTerminationPreparationStatus.ResponseApprovalPending,
+            _ => WorkflowTerminationPreparationStatus.ManagedDestinationUnavailable
+        };
 
     private static TrustedWorkflowTerminationPreparation Unavailable() =>
         Failure(WorkflowTerminationPreparationStatus.PreparationUnavailable);
@@ -197,7 +324,6 @@ public sealed class WorkflowTerminationPreparationResolver(
         null,
         false,
         new TransitionResolutionContext(0, 0, 0, 0, null, null, null, null),
-        0,
         false,
         null,
         null,
