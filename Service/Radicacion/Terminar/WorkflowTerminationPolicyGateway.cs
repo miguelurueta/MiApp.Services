@@ -57,6 +57,7 @@ public sealed class WorkflowTerminationPolicyGateway(
         if (!IsStructurallyValid(request))
             return Reject(request, RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive, "request.invalid");
 
+        var stage = "authorization.resolve";
         try
         {
             var authorization = await authorizationService.ResolveAsync(cancellationToken).ConfigureAwait(false);
@@ -76,6 +77,7 @@ public sealed class WorkflowTerminationPolicyGateway(
                 return Reject(request, RadicationCompletionPolicyErrorCatalog.AccessDenied, "authorization.mismatch");
             }
 
+            stage = "task.resolve";
             var tasks = await taskRepository.FindSelectedActiveAsync(
                 request.IdTareaWorkflow,
                 identity.WorkflowAlias,
@@ -93,6 +95,7 @@ public sealed class WorkflowTerminationPolicyGateway(
                 return Reject(request, RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive, "task.invalid");
             }
 
+            stage = "radicacion.resolve";
             var radicacion = await radicacionRepository.ResolveAsync(
                 required: true,
                 workflowTaskId: request.IdTareaWorkflow,
@@ -110,6 +113,7 @@ public sealed class WorkflowTerminationPolicyGateway(
 
             if (request.Mode == RadicationCompletionMode.WorkflowManagedDestination)
             {
+                stage = "managed_destination.resolve";
                 var managed = await managedDestinationResolver.ResolveAsync(
                     request,
                     identity,
@@ -141,7 +145,7 @@ public sealed class WorkflowTerminationPolicyGateway(
                 "Workflow policy gateway failed. requestId={RequestId} usuarioId={UsuarioId} stage={Stage} errorCode={ErrorCode} exceptionType={ExceptionType}",
                 request.RequestId,
                 request.IdUsuarioGestion,
-                "gateway.unexpected",
+                stage,
                 RadicationCompletionPolicyErrorCatalog.Unexpected,
                 exception.GetType().Name);
             return Failure(request.Mode == RadicationCompletionMode.WorkflowManagedDestination
