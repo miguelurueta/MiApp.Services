@@ -106,6 +106,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
                     record,
                     modeResult.Mode,
                     idUsuarioGestion,
+                    defaultDbAlias,
                     defaultWorkflowAlias,
                     requestId,
                     cancellationToken),
@@ -113,6 +114,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
                     record,
                     modeResult.Mode,
                     idUsuarioGestion,
+                    defaultDbAlias,
                     defaultWorkflowAlias,
                     requestId,
                     cancellationToken),
@@ -133,6 +135,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
         RadicationCompletionPolicyRecord record,
         RadicationCompletionMode mode,
         int idUsuarioGestion,
+        string? defaultRadicacionAlias,
         string? defaultWorkflowAlias,
         string requestId,
         CancellationToken cancellationToken)
@@ -145,8 +148,12 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
         var resolution = await _workflowGateway.ResolveAsync(
             new WorkflowTerminationPolicyRequest
             {
+                IdEstadoRadicado = record.IdEstadoRadicado,
                 IdTareaWorkflow = record.IdTareaWorkflow,
+                IdPlantilla = record.IdPlantilla,
+                IdTipoDocEntrante = record.IdTipoDocEntrante,
                 IdUsuarioGestion = idUsuarioGestion,
+                DefaultRadicacionAlias = defaultRadicacionAlias,
                 DefaultWorkflowAlias = defaultWorkflowAlias,
                 RequestId = requestId,
                 Mode = mode
