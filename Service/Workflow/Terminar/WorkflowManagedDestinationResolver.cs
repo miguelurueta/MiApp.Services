@@ -72,8 +72,7 @@ public sealed class WorkflowManagedDestinationResolver(
         if (pendingApproval) return Failure(WorkflowManagedDestinationStatus.ApprovalPending);
 
         var destination = await repository.ResolveDestinationAsync(
-            radicacionRow.TemplateName,
-            radicacionRow.Radicado,
+            responseRow.InternalResponsibleId,
             request.RouteId,
             request.RadicacionAlias,
             request.WorkflowAlias,

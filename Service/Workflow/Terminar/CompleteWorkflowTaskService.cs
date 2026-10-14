@@ -355,6 +355,18 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         {
             throw;
         }
+        catch (WorkflowTerminationPersistenceException exception)
+        {
+            _logger?.LogError(
+                "Workflow termination failed unexpectedly inside service. stage={Stage} requestId={RequestId} taskId={TaskId} workflowUserId={WorkflowUserId} errorCode={ErrorCode} exceptionType={ExceptionType}",
+                exception.Stage,
+                command.IdempotencyKey.ClientRequestId,
+                command.TaskId,
+                command.WorkflowUserId,
+                "WORKFLOW_TRANSACTION_UNEXPECTED_ERROR",
+                exception.InnerException?.GetType().Name ?? exception.GetType().Name);
+            return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure);
+        }
         catch (Exception)
         {
             _logger?.LogError(
@@ -476,6 +488,9 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         WorkflowTransitionScope scope,
         CancellationToken cancellationToken)
     {
+        var persistenceStage = "IdempotencyReserve";
+        try
+        {
         var reservation = await _idempotencyRepository.ReserveAsync(
                 command.IdempotencyKey,
                 command.PayloadHash,
@@ -495,6 +510,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 []);
         }
 
+        persistenceStage = "TaskLock";
         var locked = await _taskRepository.LockActiveAsync(
                 command.TaskId,
                 command.TokenVersion,
@@ -526,12 +542,14 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.ConcurrencyConflict);
         }
 
+        persistenceStage = "TaskClose";
         var closeResult = await _taskRepository.CloseAsync(locked, scope, cancellationToken).ConfigureAwait(false);
         if (closeResult != WorkflowTaskCloseResolution.Closed)
         {
             throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.ConcurrencyConflict);
         }
 
+        persistenceStage = "SuccessorCreate";
         var createdStateId = preparation.Operation == WorkflowTransitionOperation.Final
             ? await _successorRepository.CreateStateAsync(
                     command.TaskId,
@@ -546,6 +564,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     cancellationToken)
                 .ConfigureAwait(false);
 
+        persistenceStage = "RadicacionUpdate";
         var radicacionResult = await _radicacionRepository.UpdateIfRequiredAsync(
                 topology,
                 preparation.RadicacionTransition!,
@@ -554,6 +573,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             .ConfigureAwait(false);
         var radicacionUpdated = radicacionResult == WorkflowRadicacionUpdateResolution.Updated;
 
+        persistenceStage = "AuditCreate";
         var auditLogId = await _auditRepository.CreateAsync(
                 new TrustedWorkflowTerminationAudit(
                     command.WorkflowUserId,
@@ -599,6 +619,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
         if (connector is not null)
         {
+            persistenceStage = "OutboxResolve";
             var afterContext = CreateEventContext(command, preparation, connector, createdStateId, auditLogId);
             var afterPhase = preparation.Operation == WorkflowTransitionOperation.Final
                 ? WorkflowEventPhase.AfterFinalization
@@ -632,6 +653,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 afterContext,
                 posteriorEvents,
                 DateTimeOffset.UtcNow);
+            persistenceStage = "OutboxPersist";
             await _outboxRepository.PersistAsync(intents, scope, cancellationToken).ConfigureAwait(false);
             _logger?.LogInformation(
                 "Workflow outbox intents persisted. stage={Stage} requestId={RequestId} taskId={TaskId} successorTaskId={SuccessorTaskId} connectorId={ConnectorId} intents={Intents}",
@@ -643,6 +665,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 intents.Count);
         }
 
+        persistenceStage = "IdempotencyComplete";
         await _idempotencyRepository.CompleteAsync(
                 reservation,
                 command.PayloadHash,
@@ -653,6 +676,23 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             .ConfigureAwait(false);
 
         return new CompleteWorkflowTaskServiceResult(CompleteWorkflowTaskServiceStatus.Completed, result, []);
+        }
+        catch (WorkflowTerminationExecutionException)
+        {
+            throw;
+        }
+        catch (WorkflowTransitionConcurrencyException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            throw new WorkflowTerminationPersistenceException(persistenceStage, exception);
+        }
     }
 
     private async Task<CompleteWorkflowTaskServiceResult?> TryReplayCompletedAsync(
@@ -778,7 +818,9 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         return plan.RouteId == successor.RouteId
             && plan.ActivityId == successor.ActivityId
             && plan.WorkflowUserId == successor.WorkflowUserId
-            && plan.WorkflowGroupId == successor.WorkflowGroupId;
+            && plan.WorkflowGroupId > 0
+            && successor.WorkflowGroupId is null
+            && successor.HasExactlyOneDestination;
     }
 
     private static ResolvedTransitionConnector? ResolveSelectedConnector(
@@ -876,5 +918,13 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         }
 
         public CompleteWorkflowTaskServiceStatus Status { get; }
+    }
+
+    private sealed class WorkflowTerminationPersistenceException(
+        string stage,
+        Exception innerException)
+        : InvalidOperationException("Workflow termination persistence failed.", innerException)
+    {
+        public string Stage { get; } = stage;
     }
 }

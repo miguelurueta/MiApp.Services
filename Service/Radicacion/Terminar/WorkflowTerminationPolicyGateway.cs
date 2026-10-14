@@ -142,11 +142,14 @@ public sealed class WorkflowTerminationPolicyGateway(
         }
         catch (Exception exception)
         {
+            var failureStage = exception is WorkflowManagedDestinationRepositoryException repositoryException
+                ? $"{stage}.{repositoryException.Stage}"
+                : stage;
             logger.LogError(
                 "Workflow policy gateway failed. requestId={RequestId} usuarioId={UsuarioId} stage={Stage} errorCode={ErrorCode} exceptionType={ExceptionType}",
                 request.RequestId,
                 request.IdUsuarioGestion,
-                stage,
+                failureStage,
                 RadicationCompletionPolicyErrorCatalog.Unexpected,
                 exception.GetType().Name);
             return Failure(request.Mode == RadicationCompletionMode.WorkflowManagedDestination

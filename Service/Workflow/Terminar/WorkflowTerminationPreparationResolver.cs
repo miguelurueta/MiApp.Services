@@ -264,12 +264,9 @@ public sealed class WorkflowTerminationPreparationResolver(
             plan.FlowActivityId,
             plan.FlowWorkflowUserId,
             task.RecoveryState,
-            task.RadicacionActivityState,
+            plan.RadicacionActivityState,
             task.StatePriority,
-            task.DataExtensionId)
-        {
-            WorkflowGroupId = plan.WorkflowGroupId
-        };
+            task.DataExtensionId);
         var context = new TransitionResolutionContext(
             task.TaskId, effectiveWorkflowUserId, task.RouteId, task.ActivityId,
             task.FlowId > 0 ? task.FlowActivityId : null,
