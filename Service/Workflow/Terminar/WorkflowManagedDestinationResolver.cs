@@ -56,19 +56,22 @@ public sealed class WorkflowManagedDestinationResolver(
             || !string.Equals(responseRow.Radicado, radicacionRow.Radicado, StringComparison.Ordinal))
             return Failure(WorkflowManagedDestinationStatus.ResponseOwnershipMismatch);
 
+        var actorOwnsResponse = responseRow.InternalResponsibleId == request.ManagementUserId;
         var responseStatus = responseEvaluator.Evaluate(
             responseRow,
             new WorkflowManagedResponseRequirements(
+                RequiresConfirmation: actorOwnsResponse,
                 RequiresResponseRadicado: true,
                 RequiresDocument: responseRow.ResponseDocumentTypeId > 0,
                 RequiresPhysicalShipping: IsPhysical(responseRow.DeliveryMethod)));
         if (responseStatus != WorkflowManagedDestinationStatus.Ready)
             return Failure(responseStatus);
 
-        var pendingApproval = await repository.HasPendingApprovalAsync(
-            responseRow.ResponseId,
-            request.RadicacionAlias,
-            cancellationToken).ConfigureAwait(false);
+        var pendingApproval = actorOwnsResponse
+            && await repository.HasPendingApprovalAsync(
+                responseRow.ResponseId,
+                request.RadicacionAlias,
+                cancellationToken).ConfigureAwait(false);
         if (pendingApproval) return Failure(WorkflowManagedDestinationStatus.ApprovalPending);
 
         var destination = await repository.ResolveDestinationAsync(
@@ -82,14 +85,15 @@ public sealed class WorkflowManagedDestinationResolver(
                 ? WorkflowManagedDestinationStatus.InvalidConfiguration
                 : WorkflowManagedDestinationStatus.DestinationUnavailable);
         var destinationRow = destination.Value!;
+        var flowId = request.FlowId.GetValueOrDefault();
         var plan = new ManagedDestinationSuccessorPlan(
             request.RouteId,
             destinationRow.ActivityId,
             destinationRow.WorkflowUserId,
             destinationRow.WorkflowGroupId,
-            request.FlowId.GetValueOrDefault(),
-            request.FlowActivityId.GetValueOrDefault(),
-            destinationRow.WorkflowUserId);
+            flowId,
+            flowId > 0 ? request.FlowActivityId.GetValueOrDefault() : 0,
+            flowId > 0 ? destinationRow.WorkflowUserId : 0);
         var resolution = new WorkflowManagedDestinationResolution
         {
             Status = WorkflowManagedDestinationStatus.Ready,
@@ -116,7 +120,7 @@ public sealed class WorkflowManagedDestinationResolver(
         {
             Fingerprint = fingerprint.Compute(new(
                 resolution,
-                responseRow.ResponseDate!.Value,
+                responseRow.ResponseDate,
                 responseRow.ResponseState,
                 responseRow.ApprovalState,
                 responseRow.ApprovalDate,

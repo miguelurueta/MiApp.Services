@@ -516,7 +516,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 {
                     var actualizacionEstadoModulo = await ActualizaEstadoModuloRadicacionAsync(
                         registroResult.data,
-                        localRegistroTareaWorkflowResultDto);
+                        localRegistroTareaWorkflowResultDto,
+                        workflowValidation.data!);
                     if (!actualizacionEstadoModulo.success)
                     {
                         return new AppResponses<RegistrarRadicacionEntranteResponseDto>
@@ -1261,7 +1262,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
         private async Task<AppResponses<bool>> ActualizaEstadoModuloRadicacionAsync(
             RegistrarRadicacionEntranteResponseDto registroResult,
-            RegistroTareaWorkflowResultDto registroTareaWorkflowResult)
+            RegistroTareaWorkflowResultDto registroTareaWorkflowResult,
+            ValidaPreRegistroWorkflowResultDto workflowValidation)
         {
             try
             {
@@ -1328,6 +1330,32 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                var idRutaWorkflow = workflowValidation?.RutaWorkflow?.id_Ruta ?? 0;
+                if (idRutaWorkflow <= 0)
+                {
+                    return new AppResponses<bool>
+                    {
+                        success = false,
+                        message = "IdRutaWorkflow requerido para vincular Radicacion y Workflow",
+                        errors = [new AppError { Field = "IdRutaWorkflow", Message = "IdRutaWorkflow requerido", Type = "Validation" }],
+                        data = false
+                    };
+                }
+
+                var radicado = registroResult.ReturnRegistraRadicacion?.ConsecutivoRadicado;
+                if (string.IsNullOrWhiteSpace(radicado))
+                    radicado = registroResult.ConsecutivoRadicado;
+                if (string.IsNullOrWhiteSpace(radicado))
+                {
+                    return new AppResponses<bool>
+                    {
+                        success = false,
+                        message = "ConsecutivoRadicado requerido para vincular Radicacion y Workflow",
+                        errors = [new AppError { Field = "ConsecutivoRadicado", Message = "ConsecutivoRadicado requerido", Type = "Validation" }],
+                        data = false
+                    };
+                }
+
                 var defaultDbAlias = _currentUserService.GetClaimValue("defaulalias");
                 if (string.IsNullOrWhiteSpace(defaultDbAlias))
                 {
@@ -1348,10 +1376,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                return await _raRadEstadosModuloRadicacionRepository.ActualizaEstadoModuloRadicacio(
+                return await _raRadEstadosModuloRadicacionRepository.ActualizaVinculosWorkflowRadicacion(
                     defaultDbAlias,
                     idEstadoRadicado,
+                    radicado,
                     0,
+                    idRutaWorkflow,
                     registroTareaWorkflowResult.idTareaWorkflow);
             }
             catch (Exception ex)

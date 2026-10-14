@@ -7,7 +7,7 @@ namespace MiApp.Services.Service.Workflow.Terminar;
 
 public sealed record WorkflowManagedDestinationFingerprintInput(
     WorkflowManagedDestinationResolution Resolution,
-    DateTime ResponseDateUtc,
+    DateTime? ResponseDateUtc,
     int? ResponseState,
     int? ApprovalState,
     DateTime? ApprovalDateUtc,
@@ -44,7 +44,7 @@ public sealed class WorkflowManagedDestinationFingerprint : IWorkflowManagedDest
             Number(value.DestinationWorkflowUserId),
             Number(value.DestinationWorkflowGroupId),
             Number(value.DestinationActivityId),
-            input.ResponseDateUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+            input.ResponseDateUtc?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) ?? "-",
             Number(input.ResponseState),
             Number(input.ApprovalState),
             input.ApprovalDateUtc?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) ?? "-",

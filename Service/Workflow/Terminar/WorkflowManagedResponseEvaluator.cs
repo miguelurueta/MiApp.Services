@@ -4,6 +4,7 @@ using MiApp.Repository.Repositorio.Workflow.Terminar;
 namespace MiApp.Services.Service.Workflow.Terminar;
 
 public sealed record WorkflowManagedResponseRequirements(
+    bool RequiresConfirmation,
     bool RequiresResponseRadicado,
     bool RequiresDocument,
     bool RequiresPhysicalShipping);
@@ -25,8 +26,12 @@ public sealed class WorkflowManagedResponseEvaluator : IWorkflowManagedResponseE
         ArgumentNullException.ThrowIfNull(requirements);
 
         if (response.ResponseId <= 0 || response.WorkflowTaskId <= 0
+            || response.InternalResponsibleId <= 0
             || string.IsNullOrWhiteSpace(response.Radicado))
             return WorkflowManagedDestinationStatus.ResponseOwnershipMismatch;
+
+        if (!requirements.RequiresConfirmation)
+            return WorkflowManagedDestinationStatus.Ready;
 
         if (!response.ResponseDate.HasValue)
             return WorkflowManagedDestinationStatus.ResponseIncomplete;
