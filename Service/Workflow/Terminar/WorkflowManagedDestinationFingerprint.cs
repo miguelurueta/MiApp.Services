@@ -39,6 +39,7 @@ public sealed class WorkflowManagedDestinationFingerprint : IWorkflowManagedDest
             Number(value.FlowId),
             Number(value.FlowActivityId),
             Number(value.ResponseId),
+            value.ResponseRequiresBinding ? "1" : "0",
             Number(value.TemplateId),
             Number(value.InternalResponsibleId),
             Number(value.DestinationWorkflowUserId),

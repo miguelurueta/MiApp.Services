@@ -52,7 +52,8 @@ public sealed class WorkflowManagedDestinationResolver(
                 ? WorkflowManagedDestinationStatus.ResponseAmbiguous
                 : WorkflowManagedDestinationStatus.ResponseRequired);
         var responseRow = response.Value!;
-        if (responseRow.WorkflowTaskId != request.TaskId
+        if ((responseRow.WorkflowTaskId > 0 && responseRow.WorkflowTaskId != request.TaskId)
+            || (responseRow.WorkflowRouteId > 0 && responseRow.WorkflowRouteId != request.RouteId)
             || !string.Equals(responseRow.Radicado, radicacionRow.Radicado, StringComparison.Ordinal))
             return Failure(WorkflowManagedDestinationStatus.ResponseOwnershipMismatch);
 
@@ -107,6 +108,7 @@ public sealed class WorkflowManagedDestinationResolver(
             FlowId = request.FlowId,
             FlowActivityId = request.FlowActivityId,
             ResponseId = responseRow.ResponseId,
+            ResponseRequiresBinding = responseRow.WorkflowTaskId <= 0 || responseRow.WorkflowRouteId <= 0,
             TemplateId = request.TemplateId,
             InternalResponsibleId = destinationRow.InternalResponsibleId,
             DestinationWorkflowUserId = destinationRow.WorkflowUserId,

@@ -78,10 +78,15 @@ public sealed class WorkflowTerminationPolicyGateway(
             }
 
             stage = "task.resolve";
-            var tasks = await taskRepository.FindSelectedActiveAsync(
-                request.IdTareaWorkflow,
-                identity.WorkflowAlias,
-                cancellationToken).ConfigureAwait(false);
+            var tasks = request.Mode == RadicationCompletionMode.WorkflowManagedDestination
+                ? await taskRepository.FindActiveAsync(
+                    request.IdTareaWorkflow,
+                    identity.WorkflowAlias,
+                    cancellationToken).ConfigureAwait(false)
+                : await taskRepository.FindSelectedActiveAsync(
+                    request.IdTareaWorkflow,
+                    identity.WorkflowAlias,
+                    cancellationToken).ConfigureAwait(false);
             if (tasks.Count != 1)
                 return Reject(request, RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive, "task.unavailable");
 

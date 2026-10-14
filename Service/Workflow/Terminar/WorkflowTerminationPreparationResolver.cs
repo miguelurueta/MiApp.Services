@@ -30,8 +30,11 @@ public sealed class WorkflowTerminationPreparationResolver(
         var workflowAlias = currentUser.GetClaimValue("defaulaliaswf")?.Trim();
         if (string.IsNullOrWhiteSpace(workflowAlias)) return Unavailable();
 
-        var tasks = await taskRepository.FindSelectedActiveAsync(command.TaskId, workflowAlias, cancellationToken)
-            .ConfigureAwait(false);
+        var tasks = command.HasManagedDestinationSelection
+            ? await taskRepository.FindActiveAsync(command.TaskId, workflowAlias, cancellationToken)
+                .ConfigureAwait(false)
+            : await taskRepository.FindSelectedActiveAsync(command.TaskId, workflowAlias, cancellationToken)
+                .ConfigureAwait(false);
         if (tasks.Count == 0) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
         if (tasks.Count != 1) return Unavailable();
         var task = tasks[0];
@@ -273,6 +276,13 @@ public sealed class WorkflowTerminationPreparationResolver(
             task.FlowId > 0 ? task.FlowId : null,
             null, workflowAlias);
 
+        var transition = radicacion.Transition with
+        {
+            ResponseId = resolution.ResponseId,
+            WorkflowRouteId = resolution.RouteId,
+            BindLegacyResponse = resolution.ResponseRequiresBinding
+        };
+
         return new TrustedWorkflowTerminationPreparation(
             WorkflowTerminationPreparationStatus.Ready,
             workflowAlias,
@@ -281,7 +291,7 @@ public sealed class WorkflowTerminationPreparationResolver(
             context,
             true,
             successor,
-            radicacion.Transition,
+            transition,
             new HashSet<string>(StringComparer.Ordinal))
         {
             Kind = WorkflowTerminationPreparationKind.ManagedDestination,

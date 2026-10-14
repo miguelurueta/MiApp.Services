@@ -25,8 +25,7 @@ public sealed class WorkflowManagedResponseEvaluator : IWorkflowManagedResponseE
         ArgumentNullException.ThrowIfNull(response);
         ArgumentNullException.ThrowIfNull(requirements);
 
-        if (response.ResponseId <= 0 || response.WorkflowTaskId <= 0
-            || response.InternalResponsibleId <= 0
+        if (response.ResponseId <= 0 || response.InternalResponsibleId <= 0
             || string.IsNullOrWhiteSpace(response.Radicado))
             return WorkflowManagedDestinationStatus.ResponseOwnershipMismatch;
 
