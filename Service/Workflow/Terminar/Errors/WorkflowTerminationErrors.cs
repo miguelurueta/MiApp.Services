@@ -33,6 +33,10 @@ public static class WorkflowTerminationErrorCatalog
     public const string EventConfigurationInvalid = "WORKFLOW_EVENT_CONFIGURATION_INVALID";
     public const string FinalActivityMissing = "WORKFLOW_FINAL_ACTIVITY_MISSING";
     public const string FinalActivityAmbiguous = "WORKFLOW_FINAL_ACTIVITY_AMBIGUOUS";
+    public const string PreviewTokenInvalid = "WORKFLOW_COMPLETION_PREVIEW_TOKEN_INVALID";
+    public const string ResponseRequired = "WORKFLOW_RESPONSE_REQUIRED";
+    public const string ResponseIncomplete = "WORKFLOW_RESPONSE_INCOMPLETE";
+    public const string ResponseApprovalPending = "WORKFLOW_RESPONSE_APPROVAL_PENDING";
 
     private static readonly IReadOnlyDictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor> ByStatus =
         new Dictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor>
@@ -52,6 +56,10 @@ public static class WorkflowTerminationErrorCatalog
             ,[CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid] = Create(EventConfigurationInvalid, "Validation", "La configuraci?n de eventos de workflow no es v?lida.", "La transici?n no puede continuar por una configuraci?n de eventos pendiente de corregir.", 422, "event_configuration_invalid")
             ,[CompleteWorkflowTaskServiceStatus.FinalActivityMissing] = Create(FinalActivityMissing, "Configuration", "La ruta no tiene una actividad final configurada.", "La ruta de la tarea no tiene una actividad final válida. Solicite revisar su configuración.", 422, "final_activity_missing")
             ,[CompleteWorkflowTaskServiceStatus.FinalActivityAmbiguous] = Create(FinalActivityAmbiguous, "Configuration", "La ruta tiene más de una actividad final configurada.", "La ruta de la tarea tiene una configuración final ambigua. Solicite revisarla.", 422, "final_activity_ambiguous")
+            ,[CompleteWorkflowTaskServiceStatus.PreviewTokenInvalid] = Create(PreviewTokenInvalid, "Validation", "El token de preview no es válido.", "La información de la terminación venció o cambió. Intente nuevamente.", 409, "preview_token_invalid")
+            ,[CompleteWorkflowTaskServiceStatus.ResponseRequired] = Create(ResponseRequired, "Business", "No existe una única respuesta aplicable.", "Debe registrar una respuesta válida antes de continuar.", 409, "response_required")
+            ,[CompleteWorkflowTaskServiceStatus.ResponseIncomplete] = Create(ResponseIncomplete, "Business", "La respuesta no está completa o confirmada.", "Complete y confirme la respuesta antes de continuar.", 409, "response_incomplete")
+            ,[CompleteWorkflowTaskServiceStatus.ResponseApprovalPending] = Create(ResponseApprovalPending, "Business", "La respuesta tiene aprobaciones pendientes.", "Complete las aprobaciones pendientes antes de continuar.", 409, "response_approval_pending")
         };
 
     public static WorkflowTerminationErrorDescriptor Get(CompleteWorkflowTaskServiceStatus status) =>

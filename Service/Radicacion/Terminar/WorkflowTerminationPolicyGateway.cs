@@ -78,10 +78,15 @@ public sealed class WorkflowTerminationPolicyGateway(
             }
 
             stage = "task.resolve";
-            var tasks = await taskRepository.FindSelectedActiveAsync(
-                request.IdTareaWorkflow,
-                identity.WorkflowAlias,
-                cancellationToken).ConfigureAwait(false);
+            var tasks = request.Mode == RadicationCompletionMode.WorkflowManagedDestination
+                ? await taskRepository.FindActiveAsync(
+                    request.IdTareaWorkflow,
+                    identity.WorkflowAlias,
+                    cancellationToken).ConfigureAwait(false)
+                : await taskRepository.FindSelectedActiveAsync(
+                    request.IdTareaWorkflow,
+                    identity.WorkflowAlias,
+                    cancellationToken).ConfigureAwait(false);
             if (tasks.Count != 1)
                 return Reject(request, RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive, "task.unavailable");
 
@@ -123,7 +128,7 @@ public sealed class WorkflowTerminationPolicyGateway(
                     ? Complete(request, managed, "managed_destination.ready")
                     : Reject(
                         request,
-                        RadicationCompletionPolicyErrorCatalog.ManagedDestinationUnavailable,
+                        managed.ErrorCode ?? RadicationCompletionPolicyErrorCatalog.ManagedDestinationUnavailable,
                         "managed_destination.unavailable");
             }
 
@@ -132,6 +137,7 @@ public sealed class WorkflowTerminationPolicyGateway(
             {
                 Success = true,
                 TaskId = taskId,
+                TokenVersion = task.StateId,
                 TransitionsPreviewUri = $"/api/workflow/tareas/{taskId}/transiciones"
             }, "connector_preview.ready");
         }
@@ -141,11 +147,14 @@ public sealed class WorkflowTerminationPolicyGateway(
         }
         catch (Exception exception)
         {
+            var failureStage = exception is WorkflowManagedDestinationRepositoryException repositoryException
+                ? $"{stage}.{repositoryException.Stage}"
+                : stage;
             logger.LogError(
                 "Workflow policy gateway failed. requestId={RequestId} usuarioId={UsuarioId} stage={Stage} errorCode={ErrorCode} exceptionType={ExceptionType}",
                 request.RequestId,
                 request.IdUsuarioGestion,
-                stage,
+                failureStage,
                 RadicationCompletionPolicyErrorCatalog.Unexpected,
                 exception.GetType().Name);
             return Failure(request.Mode == RadicationCompletionMode.WorkflowManagedDestination
@@ -156,6 +165,7 @@ public sealed class WorkflowTerminationPolicyGateway(
 
     private static bool IsStructurallyValid(WorkflowTerminationPolicyRequest request) =>
         request.IdEstadoRadicado > 0
+        && request.EstadoRadicacion == SelectableRadicacionState
         && request.IdTareaWorkflow > 0
         && request.IdPlantilla > 0
         && request.IdTipoDocEntrante > 0

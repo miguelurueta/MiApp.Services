@@ -1,5 +1,6 @@
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
+using System.Text.RegularExpressions;
 
 namespace MiApp.Services.Service.Radicacion.Terminar.Errors;
 
@@ -62,15 +63,19 @@ public static class RadicationCompletionPolicyErrorCatalog
     }
 }
 
-public static class RadicationCompletionPolicyErrorResponseFactory
+public static partial class RadicationCompletionPolicyErrorResponseFactory
 {
+    [GeneratedRegex("^[A-Za-z0-9_-]{8,96}$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeRequestId();
+
     public static AppResponses<T> Create<T>(string code, string requestId, string? field = null)
     {
         var descriptor = RadicationCompletionPolicyErrorCatalog.Get(code);
+        var safeRequestId = NormalizeRequestId(requestId);
         return new AppResponses<T>
         {
             success = false,
-            message = $"{descriptor.TechnicalMessage} Code={descriptor.Code}; requestId={requestId}",
+            message = $"{descriptor.TechnicalMessage} Code={descriptor.Code}; requestId={safeRequestId}",
             data = default!,
             errors =
             [
@@ -86,9 +91,17 @@ public static class RadicationCompletionPolicyErrorResponseFactory
             meta = new AppMeta
             {
                 Status = descriptor.MetaStatus,
-                RequestId = requestId,
+                RequestId = safeRequestId,
                 ResponseVersion = "1.0"
             }
         };
+    }
+
+    private static string NormalizeRequestId(string? requestId)
+    {
+        var candidate = requestId?.Trim();
+        return candidate is not null && SafeRequestId().IsMatch(candidate)
+            ? candidate
+            : Guid.NewGuid().ToString("N");
     }
 }

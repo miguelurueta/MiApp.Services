@@ -18,8 +18,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 map[campo.NombreCampo.Trim()] = campo.Valor?.Trim();
             }
 
-            SetIfHasValue(map, "Destinatario_Externo_id_Dest_Ext", request.Remitente?.id_Dest_Ext);
-            SetIfHasValue(map, "Remit_Dest_Interno_id_Remit_Dest_Int", request.Destinatario?.id_Remit_Dest_Int);
+            // Preserve the physical legacy contract used by production templates.
+            SetIfHasValue(map, "Destinatario_Externo_id_Dest_Ext", request.Destinatario?.id_Remit_Dest_Int);
+            SetIfHasValue(map, "Remit_Dest_Interno_id_Remit_Dest_Int", request.Remitente?.id_Dest_Ext);
             SetIfHasValue(map, "System_Plantilla_Radicado_id_Plantilla", request.IdPlantilla);
             SetIfHasValue(map, "Numero_Folios", request.numeroFolios);
             SetIfHasText(map, "Destinatario_Cor", request.Destinatario?.Destinatario);

@@ -149,6 +149,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
             new WorkflowTerminationPolicyRequest
             {
                 IdEstadoRadicado = record.IdEstadoRadicado,
+                EstadoRadicacion = record.Estado,
                 IdTareaWorkflow = record.IdTareaWorkflow,
                 IdPlantilla = record.IdPlantilla,
                 IdTipoDocEntrante = record.IdTipoDocEntrante,
@@ -169,10 +170,13 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
         {
             RadicationCompletionMode.WorkflowConnectorSelection when
                 !string.IsNullOrWhiteSpace(resolution.TaskId) &&
+                resolution.TokenVersion > 0 &&
                 !string.IsNullOrWhiteSpace(resolution.TransitionsPreviewUri) =>
                 Success(BuildConnectorSelectionPolicy(resolution), requestId),
             RadicationCompletionMode.WorkflowManagedDestination when
                 !string.IsNullOrWhiteSpace(resolution.TaskId) &&
+                resolution.TokenVersion > 0 &&
+                !string.IsNullOrWhiteSpace(resolution.PolicyVersion) &&
                 !string.IsNullOrWhiteSpace(resolution.DestinationLabel) &&
                 !string.IsNullOrWhiteSpace(resolution.PreviewToken) &&
                 !string.IsNullOrWhiteSpace(resolution.CommandUri) =>
@@ -238,6 +242,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
             Workflow = new RadicationCompletionWorkflowDto
             {
                 TaskId = resolution.TaskId!,
+                TokenVersion = resolution.TokenVersion,
                 TransitionsPreviewUri = resolution.TransitionsPreviewUri
             }
         };
@@ -248,6 +253,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
     {
         return new RadicationCompletionPolicyDto
         {
+            PolicyVersion = resolution.PolicyVersion!,
             Mode = nameof(RadicationCompletionMode.WorkflowManagedDestination),
             Action = new RadicationCompletionActionDto
             {
@@ -259,6 +265,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
             Workflow = new RadicationCompletionWorkflowDto
             {
                 TaskId = resolution.TaskId!,
+                TokenVersion = resolution.TokenVersion,
                 ManagedDestinationPreview = new RadicationManagedDestinationPreviewDto
                 {
                     DestinationLabel = resolution.DestinationLabel,
