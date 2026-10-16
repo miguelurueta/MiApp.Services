@@ -18,7 +18,6 @@ public interface IExpedienteCatalogService
     Task<AppResponses<IReadOnlyList<CicloArchivoDto>>> ListCyclesAsync(string alias, string requestId);
     Task<AppResponses<IReadOnlyList<OrganigramaDto>>> ListOrganigramasAsync(string alias, string requestId);
     Task<AppResponses<IReadOnlyList<AreaOrganicaDto>>> ListAreasAsync(int organigramaId, string alias, string requestId);
-    Task<AppResponses<IReadOnlyList<ResponsableGestionDto>>> SearchResponsablesAsync(string texto, int limit, string alias, string requestId);
 }
 
 public interface IExpedienteCreateModelService
@@ -100,7 +99,6 @@ public sealed class ExpedienteCatalogService(
     IExpedienteTypeCatalogRepository expedienteTypes,
     IArchivoCatalogRepository archivo,
     IOrganizationalStructureCatalogRepository structure,
-    IResponsableGestionRepository responsables,
     IInstrumentoArchivisticoScopePolicy scopePolicy) : IExpedienteCatalogService
 {
     public Task<AppResponses<IReadOnlyList<TipoExpedienteDto>>> ListExpedienteTypesAsync(string alias, string requestId) =>
@@ -158,16 +156,6 @@ public sealed class ExpedienteCatalogService(
         catch { return Responses.Fail<IReadOnlyList<AreaOrganicaDto>>("AREA_CATALOG_FAILED", "No fue posible consultar las áreas.", requestId); }
     }
 
-    public Task<AppResponses<IReadOnlyList<ResponsableGestionDto>>> SearchResponsablesAsync(string texto, int limit, string alias, string requestId)
-    {
-        var normalized = texto?.Trim() ?? string.Empty;
-        if (normalized.Length < 3) return Task.FromResult(Responses.Fail<IReadOnlyList<ResponsableGestionDto>>("RESPONSABLE_SEARCH_TEXT_INVALID", "Ingrese al menos tres caracteres.", requestId));
-        var safeLimit = Math.Clamp(limit, 1, 20);
-        return Execute(async () => (IReadOnlyList<ResponsableGestionDto>)(await responsables.SearchAsync(normalized, safeLimit, alias))
-            .Select(x => new ResponsableGestionDto { IdResponsable = x.Id, NombreCompleto = x.Name ?? string.Empty, Identificacion = x.Identification, Cargo = x.Position, Area = x.Area }).ToList(),
-            "RESPONSABLE_CATALOG_FAILED", requestId);
-    }
-
     private static async Task<AppResponses<T>> Execute<T>(Func<Task<T>> action, string code, string requestId)
     {
         try { return Responses.Ok(await action(), requestId); }
@@ -180,6 +168,7 @@ public sealed class ExpedienteCreateModelService(
     IInstrumentoArchivisticoQueryService instruments,
     IExpedienteCycleContextService cycleContext,
     IInstrumentoArchivisticoScopePolicy scopePolicy,
+    IInitialExpedienteContextResolver initialContextResolver,
     ICurrentUserService currentUser) : IExpedienteCreateModelService
 {
     public async Task<AppResponses<ExpedienteCreateModelDto>> GetAsync(string alias, string requestId)
@@ -189,14 +178,18 @@ public sealed class ExpedienteCreateModelService(
         try
         {
             var scope = await scopePolicy.ResolveAsync(alias);
-            var instrumentResult = await instruments.ListAsync(true, alias, requestId);
+            var initialContext = await initialContextResolver.ResolveAsync(alias);
+            var instrumentResult = initialContext is { IdOrganigrama: > 0, IdArea: > 0 }
+                ? await instruments.ListForCreationAsync(initialContext.IdOrganigrama.Value,
+                    initialContext.IdArea.Value, alias, requestId)
+                : Responses.Ok<IReadOnlyList<InstrumentoArchivisticoDto>>([], requestId);
             var types = await catalogs.ListExpedienteTypesAsync(alias, requestId);
             var documentTypes = await catalogs.ListDocumentUnitTypesAsync(alias, requestId);
             var units = await catalogs.ListConservationUnitTypesAsync(alias, requestId);
             var fondos = await catalogs.ListFondosAsync(alias, requestId);
             var orgs = await catalogs.ListOrganigramasAsync(alias, requestId);
-            var areas = scope.IdOrganigrama is > 0
-                ? await catalogs.ListAreasAsync(scope.IdOrganigrama.Value, alias, requestId)
+            var areas = initialContext.IdOrganigrama is > 0
+                ? await catalogs.ListAreasAsync(initialContext.IdOrganigrama.Value, alias, requestId)
                 : Responses.Ok<IReadOnlyList<AreaOrganicaDto>>([], requestId);
             var visibleInstruments = instrumentResult.data ?? Array.Empty<InstrumentoArchivisticoDto>();
             var cycles = instrumentResult.success
@@ -207,6 +200,22 @@ public sealed class ExpedienteCreateModelService(
                 || !cycles.success || !orgs.success || !areas.success || !instrumentResult.success)
                 return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_CREATE_MODEL_FAILED", "No fue posible preparar el formulario de expediente.", requestId);
             var canGlobal = currentUser.HasPermission(DocuArchiPermissionsGD.GA_MANAGER_GESTION);
+            var activeTypes = types.data.Where(x => x.Activo).OrderBy(x => x.IdTipoExpediente).ToList();
+            var defaultType = Unique(activeTypes, x => x.IdTipoExpediente);
+            var defaultDocumentType = documentTypes.data.OrderBy(x => x.IdTipoUnidadDocumental)
+                .Select(x => (int?)x.IdTipoUnidadDocumental).FirstOrDefault();
+            var defaultFondo = Unique(fondos.data.Where(x => x.Activo), x => x.IdFondo);
+            var defaultInstrument = Unique(visibleInstruments.Where(x => x.Activo), x => x.IdInstrumento);
+            var defaultCycle = defaultInstrument is > 0
+                ? cycles.data.Where(x => x.IdInstrumento == defaultInstrument.Value)
+                    .OrderBy(x => x.IdCiclo).Select(x => (int?)x.IdCiclo).FirstOrDefault()
+                : null;
+            var selectedType = defaultType is > 0
+                ? activeTypes.First(x => x.IdTipoExpediente == defaultType.Value)
+                : null;
+            var defaultUnit = selectedType?.RequiereUnidadConservacion == true
+                ? Unique(units.data.Where(x => x.ActivoParaExpediente), x => x.IdTipoUnidadConservacion)
+                : null;
             return Responses.Ok(new ExpedienteCreateModelDto
             {
                 Capabilities = new ExpedienteCapabilitiesDto { PuedeConsultar = true, PuedeRelacionar = true, PuedeCrear = true, PuedeEditar = currentUser.HasPermission(DocuArchiPermissionsGD.GA_EDITA_EXPEDIENTES), PuedeVerInstrumentosGlobales = canGlobal, ScopeInstrumentos = canGlobal ? "GLOBAL" : scope.ScopeEfectivo },
@@ -214,11 +223,28 @@ public sealed class ExpedienteCreateModelService(
                 UnidadesConservacion = units.data, Fondos = fondos.data, Ciclos = cycles.data,
                 Organigramas = orgs.data, AreasIniciales = areas.data,
                 InstrumentosIniciales = visibleInstruments,
-                Defaults = new ExpedienteCreateDefaultsDto { IdOrganigrama = scope.IdOrganigrama, IdArea = scope.AuthorizedAreaIds?.FirstOrDefault(), IdResponsable = currentUser.ResolveUsuarioIdOrThrow(), FechaExtremaInicial = DateTime.UtcNow.Date }
+                Defaults = new ExpedienteCreateDefaultsDto
+                {
+                    IdOrganigrama = initialContext.IdOrganigrama,
+                    IdArea = initialContext.IdArea,
+                    IdInstrumento = defaultInstrument,
+                    IdCiclo = defaultCycle,
+                    IdTipoExpediente = defaultType,
+                    IdTipoUnidadDocumental = defaultDocumentType,
+                    IdFondo = defaultFondo,
+                    IdUnidadConservacion = defaultUnit,
+                    FechaExtremaInicial = DateTime.UtcNow.Date
+                }
             }, requestId);
         }
         catch (UnauthorizedAccessException) { return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_SCOPE_FORBIDDEN", "No fue posible resolver el alcance autorizado.", requestId); }
         catch { return Responses.Fail<ExpedienteCreateModelDto>("EXPEDIENTE_CREATE_MODEL_FAILED", "No fue posible preparar el formulario de expediente.", requestId); }
+    }
+
+    private static int? Unique<T>(IEnumerable<T> source, Func<T, int> idSelector)
+    {
+        var ids = source.Select(idSelector).Where(x => x > 0).Distinct().Take(2).ToList();
+        return ids.Count == 1 ? ids[0] : null;
     }
 }
 

@@ -15,6 +15,8 @@ public interface IExpedienteService
     Task<AppResponses<PagedResultDto<ExpedienteSearchResultDto>>> SearchAsync(ExpedienteSearchRequestDto request, string alias, string requestId);
     Task<AppResponses<ExpedienteDetalleDto>> GetByIdAsync(int id, string alias, string requestId);
     Task<AppResponses<ValidarSeleccionExpedienteResponseDto>> ValidateAsync(int id, ValidarSeleccionExpedienteRequestDto request, string alias, string requestId);
+    Task<AppResponses<ExpedienteAutocompleteResponseDto>> AutocompleteAsync(
+        ExpedienteAutocompleteRequestDto request, string alias, string requestId);
     [Obsolete("Use CapabilitiesAsync para propagar CancellationToken.")]
     AppResponses<ExpedienteCapabilitiesDto> Capabilities(string requestId) =>
         CapabilitiesAsync(requestId, CancellationToken.None)
@@ -67,6 +69,44 @@ public sealed class ExpedienteService : IExpedienteService
         if (!detail.success) return Fail<ValidarSeleccionExpedienteResponseDto>("EXPEDIENTE_NOT_FOUND", "El expediente no existe.", requestId);
         var selectable = detail.data.EstadoExpediente == 1;
         return Ok(new ValidarSeleccionExpedienteResponseDto { IdExpediente = id, Seleccionable = selectable, Warnings = selectable ? [] : ["El expediente no esta activo."] }, requestId);
+    }
+
+    public async Task<AppResponses<ExpedienteAutocompleteResponseDto>> AutocompleteAsync(
+        ExpedienteAutocompleteRequestDto request, string alias, string requestId)
+    {
+        var text = request.Texto?.Trim() ?? string.Empty;
+        if (text.Length < 2)
+            return Fail<ExpedienteAutocompleteResponseDto>("EXPEDIENTE_AUTOCOMPLETE_TEXT_INVALID", "Ingrese al menos dos caracteres.", requestId);
+        if (!_currentUser.HasPermission(DocuArchiPermissionsGD.GA_REGISTRA_EXPEDIENTES))
+            return Fail<ExpedienteAutocompleteResponseDto>("EXPEDIENTE_CREATE_FORBIDDEN", "No tiene permiso para registrar expedientes.", requestId);
+
+        try
+        {
+            var scope = await _scopePolicy.ResolveAsync(alias);
+            var limit = Math.Clamp(request.Limite, 1, 20);
+            var result = await _repository.AutocompleteAsync(request.Campo, text, limit,
+                scope.EsGlobal ? null : scope.AuthorizedAreaIds, alias);
+            _logger.LogInformation(
+                "Expediente autocomplete completed RequestId {RequestId} Campo {Campo} Limit {Limit} ResultCount {ResultCount}",
+                requestId, request.Campo, limit, result.Items.Count);
+            return Ok(new ExpedienteAutocompleteResponseDto
+            {
+                Campo = request.Campo,
+                Items = result.Items,
+                HasMore = result.HasMore
+            }, requestId);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Fail<ExpedienteAutocompleteResponseDto>("EXPEDIENTE_SCOPE_FORBIDDEN", "No fue posible resolver el alcance autorizado.", requestId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Expediente autocomplete failed RequestId {RequestId} Campo {Campo}",
+                requestId, request.Campo);
+            return Fail<ExpedienteAutocompleteResponseDto>("EXPEDIENTE_AUTOCOMPLETE_FAILED", "No fue posible consultar sugerencias.", requestId);
+        }
     }
 
     public async Task<AppResponses<ExpedienteCapabilitiesDto>> CapabilitiesAsync(

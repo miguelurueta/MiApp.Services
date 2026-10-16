@@ -38,6 +38,12 @@ public sealed class InstrumentoArchivisticoCicloService : IInstrumentoArchivisti
                 return InstrumentoArchivisticoErrorResponseFactory.Build<List<CicloArchivoDto>>(
                     InstrumentoArchivisticoErrorCatalog.NotFound,
                     requestId);
+            var visibleSeries = await _instrumentRepository.ListSeriesAsync(idInstrumento,
+                scope.EsGlobal ? null : scope.AuthorizedAreaIds, alias);
+            if (visibleSeries.Count == 0)
+                return InstrumentoArchivisticoErrorResponseFactory.Build<List<CicloArchivoDto>>(
+                    InstrumentoArchivisticoErrorCatalog.NotFound,
+                    requestId);
             var instrument = await _repository.GetInstrumentAsync(idInstrumento, alias);
             if (instrument is null)
                 return InstrumentoArchivisticoErrorResponseFactory.Build<List<CicloArchivoDto>>(

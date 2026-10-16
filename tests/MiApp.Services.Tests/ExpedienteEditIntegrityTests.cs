@@ -69,16 +69,22 @@ public sealed class ExpedienteEditIntegrityTests
         FechaExtremaInicial = new DateTime(2026, 1, 1), RowVersion = token
     };
 
-    private static ExpedienteEditRecord Record(int state) => new(12, "EXP-12", "Expediente", null,
-        state, 0, 7, null, 1, 1, 1, 1, null, 5, 46, 2, null,
-        new DateTime(2026, 1, 1), null, 0, "Histórico", "9001", null, null, null, null,
-        new DateTime(2026, 10, 11, 12, 0, 0));
+    private static ExpedienteEditRecord Record(int state) => new(
+        IdExpediente: 12, CodigoUnico: "EXP-12", NombreExpediente: "Expediente",
+        AliasExpediente: null, EstadoExpediente: state, EstadoPublico: 0, IdUsuarioGestion: 7,
+        IdAutoRegistro: null, IdTipoExpediente: 1, IdTipoUnidadDocumental: 1,
+        IdInstrumento: 1, IdCiclo: 1, IdFondo: null, IdOrganigrama: 5, IdArea: 46,
+        IdSerie: 2, IdSubSerie: null, FechaExtremaInicial: new DateTime(2026, 1, 1),
+        FechaExtremaFinal: null, NumeroFolios: 0, NombreResponsable: "Histórico",
+        IdentificacionResponsable: "9001", IdUnidadConservacion: null,
+        FechaRetencionGestion: null, FechaRetencionCentral: null,
+        FechaRegistro: new DateTime(2026, 10, 11, 12, 0, 0));
 
     private static ExpedienteEditCommand Command(DateTime version) => new(12, 7, 1, "user", "127.0.0.1",
         "Expediente", null, 1, 1, 1, 1, null, 5, 46, 2, null,
-        new DateTime(2026, 1, 1), null, 0, null, null, null, null, version,
+        new DateTime(2026, 1, 1), null, 0, null, null, null, version,
         "Histórico", "9001", new ExpedienteCreateLookup("Tipo", 0, "Unidad", null, "Org", "Área",
-            null, "Ciclo", "Serie", null, null, null, 1, "ruta", "Autor", "Entidad"),
+            null, "Ciclo", "Serie", null, 1, "ruta", "Autor", "Entidad"),
         CodigoUnico: "EXP-12");
 
     private sealed class ConflictEngine : IDapperCrudTransactionalEngine

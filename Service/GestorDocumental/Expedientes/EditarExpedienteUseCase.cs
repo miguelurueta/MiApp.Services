@@ -72,8 +72,11 @@ public sealed class ExpedienteUpdateValidator : IExpedienteUpdateValidator
         if (request.IdTipoExpediente <= 0 || request.IdTipoUnidadDocumental <= 0
             || request.IdInstrumento <= 0 || request.IdCiclo <= 0 || request.IdOrganigrama <= 0
             || request.IdArea <= 0 || request.IdSerie <= 0 || request.IdSubSerie is <= 0
-            || request.IdFondo is <= 0 || request.IdResponsable is <= 0 || request.IdUnidadConservacion is <= 0)
+            || request.IdFondo is <= 0 || request.IdUnidadConservacion is <= 0)
             return ("EXPEDIENTE_EDIT_REQUEST_INVALID", "Los identificadores informados deben ser positivos.");
+        if (request.NombreResponsable?.Trim().Length > 255
+            || request.IdentificacionResponsable?.Trim().Length > 120)
+            return ("EXPEDIENTE_EDIT_RESPONSIBLE_INVALID", "Los datos textuales del responsable exceden la longitud permitida.");
         if (request.FechaExtremaInicial == default || request.FechaExtremaFinal < request.FechaExtremaInicial)
             return ("EXPEDIENTE_EDIT_DATES_INVALID", "Las fechas extremas no son válidas.");
         if (request.NumeroFolios is < 0)
@@ -274,7 +277,6 @@ public sealed class ExpedienteEditModelService(
         FechaExtremaInicial = row.FechaExtremaInicial,
         FechaExtremaFinal = row.FechaExtremaFinal,
         NumeroFolios = row.NumeroFolios,
-        IdResponsable = row.IdResponsable,
         NombreResponsable = row.NombreResponsable,
         IdentificacionResponsable = row.IdentificacionResponsable,
         IdUnidadConservacion = row.IdUnidadConservacion,
@@ -364,30 +366,14 @@ public sealed class EditarExpedienteUseCase(
             if (!string.IsNullOrWhiteSpace(retention.ErrorCode))
                 return Reject(retention.ErrorCode);
 
-            ExpedienteResponsibleLookup? responsible = null;
-            if (request.IdResponsable is > 0)
-            {
-                stage = "responsible";
-                responsible = await repository.ResolveResponsibleAsync(
-                    request.IdResponsable.Value, alias, cancellationToken);
-                if (responsible is null)
-                    return Reject("EXPEDIENTE_EDIT_RESPONSIBLE_INVALID");
-            }
-
             stage = "lookup";
             var lookup = await repository.ResolveLookupAsync(request.IdTipoExpediente,
                 request.IdTipoUnidadDocumental, request.IdInstrumento, request.IdCiclo,
                 request.IdFondo, request.IdOrganigrama, request.IdArea, request.IdSerie,
-                request.IdSubSerie, null, request.IdUnidadConservacion,
+                request.IdSubSerie, request.IdUnidadConservacion,
                 companyId, userId, alias, cancellationToken);
             if (lookup is null)
                 return Reject("EXPEDIENTE_EDIT_REFERENCE_INVALID");
-            if (responsible is not null)
-                lookup = lookup with
-                {
-                    Responsable = responsible.Name,
-                    IdentificacionResponsable = responsible.Identification
-                };
 
             stage = "transaction";
             var command = new ExpedienteEditCommand(idExpediente, userId, companyId, login,
@@ -397,10 +383,10 @@ public sealed class EditarExpedienteUseCase(
                 request.IdCiclo, request.IdFondo, request.IdOrganigrama, request.IdArea,
                 request.IdSerie, request.IdSubSerie, request.FechaExtremaInicial.Date,
                 request.FechaExtremaFinal?.Date, request.NumeroFolios ?? 0,
-                request.IdResponsable, request.IdUnidadConservacion,
+                request.IdUnidadConservacion,
                 retention.Gestion, retention.Central, expectedVersion,
-                request.IdResponsable is > 0 ? lookup.Responsable : expediente.NombreResponsable,
-                request.IdResponsable is > 0 ? lookup.IdentificacionResponsable : expediente.IdentificacionResponsable,
+                Normalize(request.NombreResponsable),
+                Normalize(request.IdentificacionResponsable),
                 lookup, CodigoUnico: expediente.CodigoUnico);
             var result = await repository.UpdateAsync(command, alias, cancellationToken);
             if (!result.Updated)
