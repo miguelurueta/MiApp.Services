@@ -64,6 +64,28 @@ public sealed class ExpedienteEditGapClosureTests
         Assert.Null(captured.ResponsibleIdentification);
     }
 
+    [Theory]
+    [InlineData("Solo nombre", null, "Solo nombre", null)]
+    [InlineData(null, "9002", null, "9002")]
+    [InlineData(null, null, null, null)]
+    public async Task Edit_TreatsEachResponsibleTextAsIndependentlyOptional(
+        string? name, string? identification, string? expectedName, string? expectedIdentification)
+    {
+        var repository = BaseRepository();
+        ExpedienteEditCommand? captured = null;
+        repository.Setup(x => x.UpdateAsync(It.IsAny<ExpedienteEditCommand>(), "DA",
+                It.IsAny<CancellationToken>()))
+            .Callback<ExpedienteEditCommand, string, CancellationToken>((command, _, _) => captured = command)
+            .ReturnsAsync(new ExpedienteEditResult(12, "EXP-12", true));
+
+        var result = await BuildEditUseCase(repository.Object).ExecuteAsync(
+            12, EditRequest(name, identification), "127.0.0.1", "req-optional");
+
+        Assert.True(result.success);
+        Assert.Equal(expectedName, captured!.ResponsibleName);
+        Assert.Equal(expectedIdentification, captured.ResponsibleIdentification);
+    }
+
     [Fact]
     public async Task Creation_PassesTextWithoutRelationalLookup()
     {
