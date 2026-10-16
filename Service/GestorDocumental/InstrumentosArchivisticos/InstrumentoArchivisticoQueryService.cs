@@ -47,6 +47,11 @@ public sealed class InstrumentoArchivisticoQueryService : IInstrumentoArchivisti
                 return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.NotFound, requestId);
             if (!scope.EsGlobal && scope.AuthorizedAreaIds?.Contains(idArea) != true)
                 return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.ScopeUnresolved, requestId);
+            if (instrument.IdOrganigrama is not > 0)
+                return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.NotFound, requestId);
+            var selectable = await _repository.ListForCreationAsync(instrument.IdOrganigrama.Value, idArea, alias);
+            if (!selectable.Any(x => x.IdInstrumento == idInstrumento))
+                return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSerieDto>>(InstrumentoArchivisticoErrorCatalog.NotFound, requestId);
             var rows = await _repository.ListSeriesAsync(idInstrumento, idArea, scope.EsGlobal ? null : scope.AuthorizedAreaIds, alias);
             var data = rows.Select(x => new InstrumentoArchivisticoSerieDto
             {
@@ -83,6 +88,11 @@ public sealed class InstrumentoArchivisticoQueryService : IInstrumentoArchivisti
                 return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.NotFound, requestId);
             var series = await _repository.GetSeriesAsync(idInstrumento, idSerie, scope.EsGlobal ? null : scope.AuthorizedAreaIds, alias);
             if (series is null)
+                return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.SeriesNotFound, requestId);
+            if (instrument.IdOrganigrama is not > 0 || series.IdArea is not > 0)
+                return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.SeriesNotFound, requestId);
+            var selectable = await _repository.ListForCreationAsync(instrument.IdOrganigrama.Value, series.IdArea.Value, alias);
+            if (!selectable.Any(x => x.IdInstrumento == idInstrumento))
                 return InstrumentoArchivisticoErrorResponseFactory.Build<IReadOnlyList<InstrumentoArchivisticoSubSerieDto>>(InstrumentoArchivisticoErrorCatalog.SeriesNotFound, requestId);
             var rows = await _repository.ListSubSeriesAsync(idInstrumento, idSerie, alias);
             var data = rows.Select(x => new InstrumentoArchivisticoSubSerieDto
