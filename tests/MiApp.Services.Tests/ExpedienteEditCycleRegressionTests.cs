@@ -112,10 +112,15 @@ public sealed class ExpedienteEditCycleRegressionTests
     }
 
     private static ExpedienteEditRecord EditRecord() => new(
-        330, "EXP-330", "Expediente", null, 1, 1, 77, null, 1, 1, 7, 4,
-        null, 4, 9, 20, null, new DateTime(2026, 1, 1), null, 0,
-        "Responsable histórico", "9001", null, null, null, null,
-        new DateTime(2026, 1, 1));
+        IdExpediente: 330, CodigoUnico: "EXP-330", NombreExpediente: "Expediente",
+        AliasExpediente: null, EstadoExpediente: 1, EstadoPublico: 1, IdUsuarioGestion: 77,
+        IdAutoRegistro: null, IdTipoExpediente: 1, IdTipoUnidadDocumental: 1,
+        IdInstrumento: 7, IdCiclo: 4, IdFondo: null, IdOrganigrama: 4, IdArea: 9,
+        IdSerie: 20, IdSubSerie: null, FechaExtremaInicial: new DateTime(2026, 1, 1),
+        FechaExtremaFinal: null, NumeroFolios: 0, NombreResponsable: "Responsable histórico",
+        IdentificacionResponsable: "9001", IdUnidadConservacion: null,
+        FechaRetencionGestion: null, FechaRetencionCentral: null,
+        FechaRegistro: new DateTime(2026, 1, 1));
 
     private static InstrumentoArchivisticoDto Instrument(int id, int typeId, string type) => new()
     {

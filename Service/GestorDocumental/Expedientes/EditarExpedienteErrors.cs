@@ -31,7 +31,7 @@ public static class EditarExpedienteErrorCatalog
         D("EXPEDIENTE_EDIT_CLASSIFICATION_INVALID", "Business", "idSerie", "La serie o subserie no pertenece a la clasificación solicitada.", 422, "unprocessable"),
         D("EXPEDIENTE_EDIT_RETENTION_NOT_CONFIGURED", "Business", "retention", "La serie o subserie no registra el tiempo de retención obligatorio.", 422, "unprocessable"),
         D("EXPEDIENTE_EDIT_REFERENCE_INVALID", "Business", "reference", "Una referencia no existe, está inactiva o es incompatible.", 422, "unprocessable"),
-        D("EXPEDIENTE_EDIT_RESPONSIBLE_INVALID", "Business", "idResponsable", "El responsable no existe, está inactivo o no puede resolverse de forma única.", 422, "unprocessable"),
+        D("EXPEDIENTE_EDIT_RESPONSIBLE_INVALID", "Business", "nombreResponsable", "Los datos textuales del responsable no son válidos.", 422, "unprocessable"),
         D("EXPEDIENTE_EDIT_FAILED", "Infrastructure", "edit", "No fue posible editar el expediente.", 500, "error")
     }.ToDictionary(x => x.Code, StringComparer.Ordinal);
 

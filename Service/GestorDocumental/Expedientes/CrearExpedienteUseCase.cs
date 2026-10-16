@@ -150,7 +150,7 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
             var lookup = await _repository.ResolveLookupAsync(request.IdTipoExpediente,
                 request.IdTipoUnidadDocumental, request.IdInstrumento, request.IdCiclo,
                 request.IdFondo, request.IdOrganigrama, request.IdArea, request.IdSerie,
-                request.IdSubSerie, request.IdResponsable, request.IdUnidadConservacion,
+                request.IdSubSerie, request.IdUnidadConservacion,
                 companyId, userId, alias, cancellationToken);
             if (lookup is null)
                 return Fail("EXPEDIENTE_REFERENCE_INVALID", "Una referencia no existe, está inactiva o es incompatible.", requestId);
@@ -163,7 +163,8 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
                 request.IdCiclo, request.IdFondo, request.IdOrganigrama, request.IdArea,
                 request.IdSerie, request.IdSubSerie, request.FechaExtremaInicial.Date,
                 request.FechaExtremaFinal?.Date, request.NumeroFolios ?? 0,
-                request.IdResponsable, request.IdUnidadConservacion,
+                Normalize(request.NombreResponsable), Normalize(request.IdentificacionResponsable),
+                request.IdUnidadConservacion,
                 calculated.FechaRetencionGestion, calculated.FechaRetencionCentral, lookup);
             var written = await _repository.CreateAsync(command, alias,
                 (result, ct) => _xml.InitializeAsync(result, lookup, ct),
@@ -203,8 +204,11 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
         if (request.IdTipoExpediente <= 0 || request.IdTipoUnidadDocumental <= 0
             || request.IdInstrumento <= 0 || request.IdCiclo <= 0 || request.IdOrganigrama <= 0
             || request.IdArea <= 0 || request.IdSerie <= 0 || request.IdSubSerie is <= 0
-            || request.IdFondo is <= 0 || request.IdResponsable is <= 0 || request.IdUnidadConservacion is <= 0)
+            || request.IdFondo is <= 0 || request.IdUnidadConservacion is <= 0)
             return ("EXPEDIENTE_REQUEST_INVALID", "Los identificadores informados deben ser positivos.");
+        if (request.NombreResponsable?.Trim().Length > 255
+            || request.IdentificacionResponsable?.Trim().Length > 120)
+            return ("EXPEDIENTE_RESPONSIBLE_INVALID", "Los datos textuales del responsable exceden la longitud permitida.");
         if (request.FechaExtremaInicial == default || request.FechaExtremaFinal < request.FechaExtremaInicial)
             return ("EXPEDIENTE_DATES_INVALID", "Las fechas extremas no son válidas.");
         if (request.NumeroFolios is < 0)
