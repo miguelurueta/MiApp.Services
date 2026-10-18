@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
 using AutoMapper;
 using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.Workflow.Terminar;
@@ -75,7 +73,7 @@ public sealed class ConsultarTransicionesDisponiblesService(
             var owner = EffectiveOwner(task);
             if (owner is null || owner.Value != identity.WorkflowUserId)
                 return Result(WorkflowPreviewServiceStatus.AccessDenied, idTarea, timer, identity.ManagementUserId);
-            if (task.RouteId <= 0 || task.ActivityId <= 0 || string.IsNullOrWhiteSpace(task.RouteName)
+            if (task.StateId <= 0 || task.RouteId <= 0 || task.ActivityId <= 0 || string.IsNullOrWhiteSpace(task.RouteName)
                 || string.IsNullOrWhiteSpace(task.ActivityName))
                 return Result(WorkflowPreviewServiceStatus.ConfigurationIncomplete, idTarea, timer, identity.ManagementUserId);
 
@@ -115,7 +113,7 @@ public sealed class ConsultarTransicionesDisponiblesService(
             {
                 IdTarea = task.TaskId,
                 EstadoTarea = "Activa",
-                TokenVersion = CreateOpaqueToken(task),
+                TokenVersion = task.StateId,
                 RutaEfectiva = new WorkflowEffectiveRouteDto
                 {
                     IdRuta = task.RouteId,
@@ -226,11 +224,5 @@ public sealed class ConsultarTransicionesDisponiblesService(
     private static void Add(List<WorkflowPreviewRequirement> values, int enabled, string code, string description)
     {
         if (enabled == 1) values.Add(new(code, description));
-    }
-
-    private static string CreateOpaqueToken(WorkflowPreviewTaskRow task)
-    {
-        var value = Encoding.UTF8.GetBytes($"v1:{task.StateId}:{task.TaskId}:{task.RouteId}:{task.ActivityId}");
-        return Convert.ToHexStringLower(SHA256.HashData(value));
     }
 }
