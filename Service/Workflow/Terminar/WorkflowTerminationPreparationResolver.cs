@@ -17,6 +17,7 @@ public sealed class WorkflowTerminationPreparationResolver(
     IWorkflowSuccessorDestinationResolver destinationResolver,
     IWorkflowVirtualDestinationRepository virtualDestinationRepository,
     IWorkflowDocumentRequirementEvaluator requirementEvaluator,
+    IWorkflowPreviewAuthorizationService authorizationService,
     IWorkflowManagedDestinationResolver? managedDestinationResolver = null,
     IManagedDestinationPreviewTokenService? managedDestinationTokenService = null,
     IWorkflowRadicacionPreparationRepository? radicacionPreparationRepository = null)
@@ -30,18 +31,37 @@ public sealed class WorkflowTerminationPreparationResolver(
         var workflowAlias = currentUser.GetClaimValue("defaulaliaswf")?.Trim();
         if (string.IsNullOrWhiteSpace(workflowAlias)) return Unavailable();
 
+        WorkflowPreviewIdentity? identity = null;
+        if (!command.HasManagedDestinationSelection)
+        {
+            var authorization = await authorizationService.ResolveAsync(cancellationToken).ConfigureAwait(false);
+            if (authorization.Status != WorkflowPreviewAuthorizationStatus.Authorized || authorization.Identity is null)
+                return Failure(authorization.Status switch
+                {
+                    WorkflowPreviewAuthorizationStatus.Denied => WorkflowTerminationPreparationStatus.AccessDenied,
+                    WorkflowPreviewAuthorizationStatus.UnexpectedFailure => WorkflowTerminationPreparationStatus.UnexpectedFailure,
+                    _ => WorkflowTerminationPreparationStatus.ConfigurationIncomplete
+                });
+            identity = authorization.Identity;
+            if (identity.WorkflowUserId != command.WorkflowUserId)
+                return Failure(WorkflowTerminationPreparationStatus.AccessDenied);
+            workflowAlias = identity.WorkflowAlias;
+        }
         var tasks = command.HasManagedDestinationSelection
             ? await taskRepository.FindActiveAsync(command.TaskId, workflowAlias, cancellationToken)
                 .ConfigureAwait(false)
             : await taskRepository.FindSelectedActiveAsync(command.TaskId, workflowAlias, cancellationToken)
                 .ConfigureAwait(false);
         if (tasks.Count == 0) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
-        if (tasks.Count != 1) return Unavailable();
+        if (tasks.Count != 1) return command.HasManagedDestinationSelection
+            ? Unavailable() : Failure(WorkflowTerminationPreparationStatus.ConfigurationIncomplete);
         var task = tasks[0];
         var effectiveWorkflowUserId = ResolveEffectiveWorkflowUserId(task);
         if (effectiveWorkflowUserId is null || effectiveWorkflowUserId.Value != command.WorkflowUserId)
             return Failure(WorkflowTerminationPreparationStatus.AccessDenied);
-        if (task.StateId != command.TokenVersion) return Failure(WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive, workflowAlias);
+        if (task.StateId != command.TokenVersion) return Failure(command.HasManagedDestinationSelection
+            ? WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive
+            : WorkflowTerminationPreparationStatus.ConcurrencyConflict, workflowAlias);
         if (command.HasManagedDestinationSelection)
         {
             return await ResolveManagedAsync(
@@ -54,10 +74,21 @@ public sealed class WorkflowTerminationPreparationResolver(
             task.TaskId, effectiveWorkflowUserId.Value, task.RouteId, task.ActivityId,
             task.FlowId > 0 ? task.FlowActivityId : null,
             task.FlowId > 0 ? task.FlowId : null,
-            null, workflowAlias);
-        var connectors = await connectorResolver.ResolveAsync(context, cancellationToken).ConfigureAwait(false);
+            identity!.WorkflowGroupId, workflowAlias) { StateId = task.StateId, RouteName = task.RouteName };
+        var selection = await connectorResolver.ResolveSelectionAsync(context, cancellationToken).ConfigureAwait(false);
+        if (selection.Status != TransitionConnectorSelectionStatus.Success)
+            return Failure(selection.Status switch
+            {
+                TransitionConnectorSelectionStatus.AccessDenied => WorkflowTerminationPreparationStatus.AccessDenied,
+                TransitionConnectorSelectionStatus.TaskNotFoundOrInactive => WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive,
+                TransitionConnectorSelectionStatus.ConcurrencyConflict => WorkflowTerminationPreparationStatus.ConcurrencyConflict,
+                TransitionConnectorSelectionStatus.ConfigurationIncomplete => WorkflowTerminationPreparationStatus.ConfigurationIncomplete,
+                _ => WorkflowTerminationPreparationStatus.UnexpectedFailure
+            }, workflowAlias);
+        var connectors = selection.Connectors;
         var matches = connectors.Where(value => value.Id == command.ConnectorId.Value).Take(2).ToArray();
-        if (matches.Length != 1 || !matches[0].PermissionEffective) return Unavailable();
+        if (matches.Length != 1 || !matches[0].PermissionEffective)
+            return Failure(WorkflowTerminationPreparationStatus.ConnectorUnavailable, workflowAlias);
         var connector = matches[0];
 
         var finalActivity = await activityMetadataRepository.ResolveFinalByRouteAsync(

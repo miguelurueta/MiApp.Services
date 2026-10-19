@@ -23,6 +23,7 @@ public static class WorkflowPreviewErrorCatalog
     private static readonly IReadOnlyDictionary<WorkflowPreviewServiceStatus, WorkflowPreviewErrorDescriptor> Values =
         new Dictionary<WorkflowPreviewServiceStatus, WorkflowPreviewErrorDescriptor>
         {
+            [WorkflowPreviewServiceStatus.ConcurrencyConflict] = New("WORKFLOW_TASK_CONCURRENCY_CONFLICT", "Concurrency", "La tarea cambio durante la consulta.", "Actualice la tarea e intente nuevamente.", 409, "concurrency_conflict"),
             [WorkflowPreviewServiceStatus.InvalidTaskId] = New(TaskIdInvalid, "Validation", "El identificador de tarea no es valido.", "Seleccione una tarea valida.", 400, "invalid_task_id"),
             [WorkflowPreviewServiceStatus.AccessDenied] = New(AccessDenied, "Security", "El acceso a la tarea fue denegado.", "No tiene permisos para consultar esta tarea.", 403, "access_denied"),
             [WorkflowPreviewServiceStatus.TaskNotFoundOrInactive] = New(TaskNotFoundOrInactive, "Business", "La tarea no existe o no esta activa.", "La tarea ya no esta disponible.", 404, "task_not_available"),

@@ -14,7 +14,8 @@ public enum WorkflowPreviewServiceStatus
     AccessDenied = 3,
     TaskNotFoundOrInactive = 4,
     ConfigurationIncomplete = 5,
-    UnexpectedFailure = 6
+    UnexpectedFailure = 6,
+    ConcurrencyConflict = 7
 }
 
 public sealed record WorkflowPreviewServiceResult(
@@ -32,7 +33,7 @@ public interface IConsultarTransicionesDisponiblesService
 public sealed class ConsultarTransicionesDisponiblesService(
     IWorkflowPreviewAuthorizationService authorizationService,
     IWorkflowTaskPreviewRepository taskRepository,
-    IWorkflowConnectorPreviewRepository connectorRepository,
+    ITransitionConnectorResolver connectorResolver,
     IMapper mapper,
     ILogger<ConsultarTransicionesDisponiblesService> logger)
     : IConsultarTransicionesDisponiblesService
@@ -77,38 +78,21 @@ public sealed class ConsultarTransicionesDisponiblesService(
                 || string.IsNullOrWhiteSpace(task.ActivityName))
                 return Result(WorkflowPreviewServiceStatus.ConfigurationIncomplete, idTarea, timer, identity.ManagementUserId);
 
-            var sources = await taskRepository
-                .ResolveConnectorSourceAsync(idTarea, task.RouteName, identity.WorkflowAlias, cancellationToken)
-                .ConfigureAwait(false);
-            if (sources.Count != 1 || sources[0].FlowId < 0)
-                return Result(WorkflowPreviewServiceStatus.ConfigurationIncomplete, idTarea, timer, identity.ManagementUserId);
-
-            IReadOnlyList<WorkflowPreviewConnector> connectors;
-            if (sources[0].FlowId > 0)
-            {
-                if (task.FlowActivityId <= 0)
-                    return Result(WorkflowPreviewServiceStatus.ConfigurationIncomplete, idTarea, timer, identity.ManagementUserId);
-                var rows = await connectorRepository.FindFlowAsync(
-                    sources[0].FlowId,
-                    task.FlowActivityId,
-                    identity.WorkflowUserId,
-                    identity.WorkflowAlias,
-                    cancellationToken).ConfigureAwait(false);
-                if (!TryMap(rows, ConnectorSource.Flujo, out connectors))
-                    return Result(WorkflowPreviewServiceStatus.ConfigurationIncomplete, idTarea, timer, identity.ManagementUserId);
-            }
-            else
-            {
-                var rows = await connectorRepository.FindRouteAsync(
-                    task.RouteId,
-                    task.ActivityId,
-                    identity.WorkflowGroupId,
-                    identity.WorkflowAlias,
-                    cancellationToken).ConfigureAwait(false);
-                if (!TryMap(rows, ConnectorSource.Ruta, out connectors))
-                    return Result(WorkflowPreviewServiceStatus.ConfigurationIncomplete, idTarea, timer, identity.ManagementUserId);
-            }
-
+            var selection = await connectorResolver.ResolveSelectionAsync(new TransitionResolutionContext(
+                task.TaskId, identity.WorkflowUserId, task.RouteId, task.ActivityId,
+                task.FlowId > 0 ? task.FlowActivityId : null, task.FlowId,
+                identity.WorkflowGroupId, identity.WorkflowAlias)
+                { StateId = task.StateId, RouteName = task.RouteName }, cancellationToken).ConfigureAwait(false);
+            if (selection.Status != TransitionConnectorSelectionStatus.Success)
+                return Result(selection.Status switch
+                {
+                    TransitionConnectorSelectionStatus.AccessDenied => WorkflowPreviewServiceStatus.AccessDenied,
+                    TransitionConnectorSelectionStatus.TaskNotFoundOrInactive => WorkflowPreviewServiceStatus.TaskNotFoundOrInactive,
+                    TransitionConnectorSelectionStatus.UnexpectedFailure => WorkflowPreviewServiceStatus.UnexpectedFailure,
+                    TransitionConnectorSelectionStatus.ConcurrencyConflict => WorkflowPreviewServiceStatus.ConcurrencyConflict,
+                    _ => WorkflowPreviewServiceStatus.ConfigurationIncomplete
+                }, idTarea, timer, identity.ManagementUserId);
+            var connectors = selection.Connectors.Select(Project).ToArray();
             var response = new WorkflowTransitionPreviewDto
             {
                 IdTarea = task.TaskId,
@@ -169,60 +153,25 @@ public sealed class ConsultarTransicionesDisponiblesService(
         return task.WorkflowUserId is > 0 ? task.WorkflowUserId.Value : null;
     }
 
-    private static bool TryMap<T>(
-        IReadOnlyList<T> rows,
-        ConnectorSource source,
-        out IReadOnlyList<WorkflowPreviewConnector> connectors)
-        where T : WorkflowPreviewConnectorRow
+    private static WorkflowPreviewConnector Project(ResolvedTransitionConnector connector)
     {
-        connectors = [];
-        if (rows.GroupBy(static row => row.ConnectorId).Any(static group => group.Count() != 1))
-            return false;
-
-        var mapped = new List<WorkflowPreviewConnector>(rows.Count);
-        foreach (var row in rows)
-        {
-            if (row.ConnectorId <= 0 || row.DestinationActivityId <= 0
-                || string.IsNullOrWhiteSpace(row.DestinationActivityName) || !HasBinaryFlags(row))
-                return false;
-
-            var requirements = new List<WorkflowPreviewRequirement>();
-            Add(requirements, row.RequiresAuthorization, "AUTHORIZATION_REQUIRED", "Requiere autorizacion configurada.");
-            Add(requirements, row.RequiresDigitalSignatureAuthorization, "DIGITAL_SIGNATURE_AUTHORIZATION_REQUIRED", "Requiere autorizacion con firma digital.");
-            Add(requirements, row.CopiesStructure, "COPY_STRUCTURE_CONFIGURED", "Copia de estructura configurada.");
-            Add(requirements, row.AssignsCaseFile, "CASE_FILE_ASSIGNMENT_CONFIGURED", "Asignacion de expediente configurada.");
-            Add(requirements, row.RequiresDigitalSignature, "DIGITAL_SIGNATURE_REQUIRED", "Requiere firma digital.");
-            Add(requirements, row.ValidatesBalancing, "BALANCING_VALIDATION_REQUIRED", "Requiere validacion de balanceo.");
-            Add(requirements, row.SendsEmail, "EMAIL_NOTIFICATION_CONFIGURED", "Notificacion por correo configurada.");
-            if (row is WorkflowPreviewFlowConnectorRow flow)
-                Add(requirements, flow.CopiesCompleteStructure, "COMPLETE_STRUCTURE_COPY_CONFIGURED", "Copia total de estructura configurada.");
-
-            mapped.Add(new WorkflowPreviewConnector(
-                row.ConnectorId,
-                source,
-                row.DestinationActivityId,
-                row.DestinationActivityName.Trim(),
-                requirements));
-        }
-
-        connectors = mapped.OrderBy(static value => value.DestinationActivityName, StringComparer.Ordinal)
-            .ThenBy(static value => value.ConnectorId).ToArray();
-        return true;
+        var rules = connector.Rules;
+        var requirements = new List<WorkflowPreviewRequirement>();
+        Add(requirements, rules.RequiresAuthorization, "AUTHORIZATION_REQUIRED", "Requiere autorizacion configurada.");
+        Add(requirements, rules.RequiresDigitalSignatureAuthorization, "DIGITAL_SIGNATURE_AUTHORIZATION_REQUIRED", "Requiere autorizacion con firma digital.");
+        Add(requirements, rules.CopiesStructure, "COPY_STRUCTURE_CONFIGURED", "Copia de estructura configurada.");
+        Add(requirements, rules.AssignsCaseFile, "CASE_FILE_ASSIGNMENT_CONFIGURED", "Asignacion de expediente configurada.");
+        Add(requirements, rules.RequiresDigitalSignature, "DIGITAL_SIGNATURE_REQUIRED", "Requiere firma digital.");
+        Add(requirements, rules.ValidatesBalancing, "BALANCING_VALIDATION_REQUIRED", "Requiere validacion de balanceo.");
+        Add(requirements, rules.EmailNotificationEnabled, "EMAIL_NOTIFICATION_CONFIGURED", "Notificacion por correo configurada.");
+        if (connector.Source == ConnectorSource.Flujo)
+            Add(requirements, rules.CopiesCompleteStructure, "COMPLETE_STRUCTURE_COPY_CONFIGURED", "Copia total de estructura configurada.");
+        return new(connector.Id, connector.Source, connector.DestinationActivityId,
+            connector.DestinationActivityName!, requirements);
     }
 
-    private static bool HasBinaryFlags(WorkflowPreviewConnectorRow row)
+    private static void Add(List<WorkflowPreviewRequirement> values, bool? enabled, string code, string description)
     {
-        var flags = new[]
-        {
-            row.SendsEmail, row.RequiresAuthorization, row.RequiresDigitalSignatureAuthorization,
-            row.CopiesStructure, row.AssignsCaseFile, row.RequiresDigitalSignature, row.ValidatesBalancing
-        };
-        if (flags.Any(static value => value is not (0 or 1))) return false;
-        return row is not WorkflowPreviewFlowConnectorRow flow || flow.CopiesCompleteStructure is 0 or 1;
-    }
-
-    private static void Add(List<WorkflowPreviewRequirement> values, int enabled, string code, string description)
-    {
-        if (enabled == 1) values.Add(new(code, description));
+        if (enabled == true) values.Add(new(code, description));
     }
 }

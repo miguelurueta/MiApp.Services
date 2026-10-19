@@ -18,7 +18,8 @@ public enum WorkflowTerminationPreparationStatus
     PreviewTokenInvalid = 8,
     ResponseRequired = 9,
     ResponseIncomplete = 10,
-    ResponseApprovalPending = 11
+    ResponseApprovalPending = 11,
+    ConcurrencyConflict = 12, ConfigurationIncomplete = 13, ConnectorUnavailable = 14, UnexpectedFailure = 15
 }
 
 public enum CompleteWorkflowTaskServiceStatus
@@ -43,7 +44,8 @@ public enum CompleteWorkflowTaskServiceStatus
     PreviewTokenInvalid = 17,
     ResponseRequired = 18,
     ResponseIncomplete = 19,
-    ResponseApprovalPending = 20
+    ResponseApprovalPending = 20,
+    ConfigurationIncomplete = 21
 }
 
 /// <summary>
@@ -767,6 +769,10 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         status switch
         {
             WorkflowTerminationPreparationStatus.Ready => null,
+            WorkflowTerminationPreparationStatus.ConcurrencyConflict => CompleteWorkflowTaskServiceStatus.ConcurrencyConflict,
+            WorkflowTerminationPreparationStatus.ConfigurationIncomplete => CompleteWorkflowTaskServiceStatus.ConfigurationIncomplete,
+            WorkflowTerminationPreparationStatus.ConnectorUnavailable => CompleteWorkflowTaskServiceStatus.ConnectorUnavailable,
+            WorkflowTerminationPreparationStatus.UnexpectedFailure => CompleteWorkflowTaskServiceStatus.UnexpectedFailure,
             WorkflowTerminationPreparationStatus.AccessDenied => CompleteWorkflowTaskServiceStatus.AccessDenied,
             WorkflowTerminationPreparationStatus.TaskNotFoundOrInactive => CompleteWorkflowTaskServiceStatus.TaskNotFoundOrInactive,
             WorkflowTerminationPreparationStatus.DeferredOperation => CompleteWorkflowTaskServiceStatus.DeferredOperation,
