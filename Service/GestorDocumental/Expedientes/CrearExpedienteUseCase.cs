@@ -140,9 +140,17 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
                 : await _retention.GetSeriesRetentionAsync(request.IdInstrumento, request.IdSerie, alias);
             if (configuration is null)
                 return Fail("EXPEDIENTE_CLASSIFICATION_INVALID", "La serie o subserie no pertenece a la clasificación solicitada.", requestId);
-            var calculated = InstrumentoArchivisticoRetencionRules.Calculate(request.IdInstrumento,
-                instrument.IdTipoInstrumento, request.IdSerie, request.IdSubSerie,
-                request.FechaExtremaInicial.Date, configuration);
+            MiApp.DTOs.DTOs.GestorDocumental.InstrumentosArchivisticos.InstrumentoArchivisticoRetencionDto calculated;
+            try
+            {
+                calculated = InstrumentoArchivisticoRetencionRules.Calculate(request.IdInstrumento,
+                    instrument.IdTipoInstrumento, request.IdSerie, request.IdSubSerie,
+                    request.FechaExtremaInicial.Date, configuration);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return Fail("EXPEDIENTE_DATES_INVALID", "La fecha excede el rango permitido al calcular la retención.", requestId);
+            }
             if (calculated.Warnings.Count > 0)
                 return Fail("EXPEDIENTE_RETENTION_NOT_CONFIGURED", "La serie o subserie no registra el tiempo de retención obligatorio.", requestId);
 
@@ -158,14 +166,16 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
             stage = "transaction";
             var command = new ExpedienteWriteCommand(userId, companyId, login,
                 string.IsNullOrWhiteSpace(ipAddress) ? "unknown" : ipAddress,
-                request.NombreExpediente.Trim(), Normalize(request.AliasExpediente),
+                (request.NombreExpediente ?? string.Empty).Trim(), Normalize(request.AliasExpediente),
                 request.IdTipoExpediente, request.IdTipoUnidadDocumental, request.IdInstrumento,
                 request.IdCiclo, request.IdFondo, request.IdOrganigrama, request.IdArea,
                 request.IdSerie, request.IdSubSerie, request.FechaExtremaInicial.Date,
                 request.FechaExtremaFinal?.Date, request.NumeroFolios ?? 0,
                 Normalize(request.NombreResponsable), Normalize(request.IdentificacionResponsable),
                 request.IdUnidadConservacion,
-                calculated.FechaRetencionGestion, calculated.FechaRetencionCentral, lookup);
+                calculated.FechaRetencionGestion, calculated.FechaRetencionCentral, lookup,
+                request.TemaExpediente, request.AsuntoExpediente,
+                request.ObservacionExpediente, Normalize(request.NombreSolicitante), Normalize(request.IdentificacionSolicitante));
             var written = await _repository.CreateAsync(command, alias,
                 (result, ct) => _xml.InitializeAsync(result, lookup, ct),
                 _xml.CompensateAsync, cancellationToken);
@@ -197,8 +207,8 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
 
     private static (string Code, string Message)? ValidateRequest(CrearExpedienteRequestDto request)
     {
-        if (string.IsNullOrWhiteSpace(request.NombreExpediente) || request.NombreExpediente.Trim().Length > 120)
-            return ("EXPEDIENTE_NAME_INVALID", "El nombre del expediente es obligatorio y admite máximo 120 caracteres.");
+        if ((request.NombreExpediente?.Length ?? 0) > 70)
+            return ("EXPEDIENTE_NAME_INVALID", "El nombre del expediente admite máximo 70 caracteres; si se omite, se genera automáticamente.");
         if (request.AliasExpediente?.Trim().Length > 120)
             return ("EXPEDIENTE_ALIAS_INVALID", "El alias admite máximo 120 caracteres.");
         if (request.IdTipoExpediente <= 0 || request.IdTipoUnidadDocumental <= 0
@@ -209,7 +219,10 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
         if (request.NombreResponsable?.Trim().Length > 255
             || request.IdentificacionResponsable?.Trim().Length > 120)
             return ("EXPEDIENTE_RESPONSIBLE_INVALID", "Los datos textuales del responsable exceden la longitud permitida.");
-        if (request.FechaExtremaInicial == default || request.FechaExtremaFinal < request.FechaExtremaInicial)
+        if (request.IdentificacionSolicitante?.Length > 60)
+            return ("EXPEDIENTE_REQUEST_INVALID", "La identificación del solicitante admite máximo 60 caracteres.");
+        if (request.FechaExtremaInicial.Year < 1000 || request.FechaExtremaFinal?.Year < 1000
+            || request.FechaExtremaFinal < request.FechaExtremaInicial)
             return ("EXPEDIENTE_DATES_INVALID", "Las fechas extremas no son válidas.");
         if (request.NumeroFolios is < 0)
             return ("EXPEDIENTE_FOLIOS_INVALID", "El número de folios no puede ser negativo.");
