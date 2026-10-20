@@ -18,6 +18,7 @@ public sealed record WorkflowTerminationErrorDescriptor(
 /// </summary>
 public static class WorkflowTerminationErrorCatalog
 {
+    public const string ConfigurationIncomplete = "WORKFLOW_TRANSITION_CONFIGURATION_INCOMPLETE";
     public const string RequestInvalid = "WORKFLOW_REQUEST_INVALID";
     public const string AtomicityUnavailable = "WORKFLOW_ATOMICITY_UNAVAILABLE";
     public const string TaskNotFoundOrInactive = "WORKFLOW_TASK_NOT_FOUND_OR_INACTIVE";
@@ -41,6 +42,7 @@ public static class WorkflowTerminationErrorCatalog
     private static readonly IReadOnlyDictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor> ByStatus =
         new Dictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor>
         {
+            [CompleteWorkflowTaskServiceStatus.ConfigurationIncomplete] = Create(ConfigurationIncomplete, "Configuration", "La configuracion de transiciones esta incompleta.", "No es posible determinar las transiciones disponibles. Solicite revisar la configuracion.", 409, "configuration_incomplete"),
             [CompleteWorkflowTaskServiceStatus.InvalidRequest] = Create(RequestInvalid, "Validation", "La solicitud de terminaci?n no es v?lida.", "Revise la informaci?n de la solicitud e intente nuevamente.", 400, "invalid_request"),
             [CompleteWorkflowTaskServiceStatus.AtomicityUnavailable] = Create(AtomicityUnavailable, "Technical", "La topolog?a at?mica no est? disponible.", "La terminaci?n no est? disponible temporalmente. Intente m?s tarde.", 503, "atomicity_unavailable"),
             [CompleteWorkflowTaskServiceStatus.TaskNotFoundOrInactive] = Create(TaskNotFoundOrInactive, "Business", "La tarea no existe o no est? activa.", "La tarea ya no est? disponible para terminar.", 404, "task_not_available"),
