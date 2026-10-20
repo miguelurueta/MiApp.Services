@@ -65,8 +65,9 @@ public sealed class ExpedienteUpdateValidator : IExpedienteUpdateValidator
             return ("EXPEDIENTE_EDIT_ROW_VERSION_REQUIRED", "La versión del expediente es obligatoria.");
         if (!ExpedienteRowVersionCodec.TryDecode(request.RowVersion, out _))
             return ("EXPEDIENTE_EDIT_ROW_VERSION_INVALID", "La versión del expediente no es válida.");
-        if (string.IsNullOrWhiteSpace(request.NombreExpediente) || request.NombreExpediente.Trim().Length > 120)
-            return ("EXPEDIENTE_EDIT_NAME_INVALID", "El nombre del expediente es obligatorio y admite máximo 120 caracteres.");
+        if (request.IsProvided(nameof(request.NombreExpediente)) &&
+            (string.IsNullOrWhiteSpace(request.NombreExpediente) || request.NombreExpediente.Length > 70))
+            return ("EXPEDIENTE_EDIT_NAME_INVALID", "El nombre informado debe contener texto y admite máximo 70 caracteres.");
         if (request.AliasExpediente?.Trim().Length > 120)
             return ("EXPEDIENTE_EDIT_ALIAS_INVALID", "El alias admite máximo 120 caracteres.");
         if (request.IdTipoExpediente <= 0 || request.IdTipoUnidadDocumental <= 0
@@ -77,7 +78,10 @@ public sealed class ExpedienteUpdateValidator : IExpedienteUpdateValidator
         if (request.NombreResponsable?.Trim().Length > 255
             || request.IdentificacionResponsable?.Trim().Length > 120)
             return ("EXPEDIENTE_EDIT_RESPONSIBLE_INVALID", "Los datos textuales del responsable exceden la longitud permitida.");
-        if (request.FechaExtremaInicial == default || request.FechaExtremaFinal < request.FechaExtremaInicial)
+        if (request.IdentificacionSolicitante?.Length > 60)
+            return ("EXPEDIENTE_EDIT_REQUEST_INVALID", "La identificación del solicitante admite máximo 60 caracteres.");
+        if (request.FechaExtremaInicial.Year < 1000 || request.FechaExtremaFinal?.Year < 1000
+            || request.FechaExtremaFinal < request.FechaExtremaInicial)
             return ("EXPEDIENTE_EDIT_DATES_INVALID", "Las fechas extremas no son válidas.");
         if (request.NumeroFolios is < 0)
             return ("EXPEDIENTE_EDIT_FOLIOS_INVALID", "El número de folios no puede ser negativo.");
@@ -124,9 +128,17 @@ public sealed class ExpedienteRetencionService(
         if (configuration is null)
             return (null, null, "EXPEDIENTE_EDIT_CLASSIFICATION_INVALID");
 
-        var calculated = InstrumentoArchivisticoRetencionRules.Calculate(request.IdInstrumento,
-            instrument.IdTipoInstrumento, request.IdSerie, request.IdSubSerie,
-            request.FechaExtremaInicial.Date, configuration);
+        InstrumentoArchivisticoRetencionDto calculated;
+        try
+        {
+            calculated = InstrumentoArchivisticoRetencionRules.Calculate(request.IdInstrumento,
+                instrument.IdTipoInstrumento, request.IdSerie, request.IdSubSerie,
+                request.FechaExtremaInicial.Date, configuration);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return (null, null, "EXPEDIENTE_EDIT_DATES_INVALID");
+        }
         return calculated.Warnings.Count > 0
             ? (null, null, "EXPEDIENTE_EDIT_RETENTION_NOT_CONFIGURED")
             : (calculated.FechaRetencionGestion, calculated.FechaRetencionCentral, null);
@@ -282,6 +294,13 @@ public sealed class ExpedienteEditModelService(
         IdUnidadConservacion = row.IdUnidadConservacion,
         FechaRetencionGestion = row.FechaRetencionGestion,
         FechaRetencionCentral = row.FechaRetencionCentral,
+        TemaExpediente = row.TemaExpediente,
+        AsuntoExpediente = row.AsuntoExpediente,
+        ObservacionExpediente = row.ObservacionExpediente,
+        NombreSolicitante = row.NombreSolicitante,
+        IdentificacionSolicitante = row.IdentificacionSolicitante,
+        PaginasDigitalizadas = row.PaginasDigitalizadas,
+        DocumentosElectronicos = row.DocumentosElectronicos,
         RowVersion = BuildRowVersion(row)
     };
 
@@ -355,6 +374,11 @@ public sealed class EditarExpedienteUseCase(
             if (!ownershipPolicy.CanEdit(expediente, userId, permissionPolicy.CanManage()))
                 return Reject("EXPEDIENTE_EDIT_OWNER_BLOCKED");
 
+            var supplied = request;
+            request = PreserveOmittedValues(request, expediente);
+            if (request.FechaExtremaFinal < request.FechaExtremaInicial)
+                return Reject("EXPEDIENTE_EDIT_DATES_INVALID");
+
             stage = "scope";
             var scope = await scopePolicy.ResolveAsync(alias);
             if (!scope.EsGlobal && (scope.IdOrganigrama != request.IdOrganigrama
@@ -378,16 +402,19 @@ public sealed class EditarExpedienteUseCase(
             stage = "transaction";
             var command = new ExpedienteEditCommand(idExpediente, userId, companyId, login,
                 string.IsNullOrWhiteSpace(ipAddress) ? "unknown" : ipAddress,
-                request.NombreExpediente.Trim(), Normalize(request.AliasExpediente),
+                supplied.IsProvided(nameof(request.NombreExpediente)) ? request.NombreExpediente!.Trim() : expediente.CodigoUnico,
+                supplied.IsProvided(nameof(request.AliasExpediente)) ? Normalize(request.AliasExpediente) : expediente.AliasExpediente,
                 request.IdTipoExpediente, request.IdTipoUnidadDocumental, request.IdInstrumento,
                 request.IdCiclo, request.IdFondo, request.IdOrganigrama, request.IdArea,
                 request.IdSerie, request.IdSubSerie, request.FechaExtremaInicial.Date,
                 request.FechaExtremaFinal?.Date, request.NumeroFolios ?? 0,
                 request.IdUnidadConservacion,
                 retention.Gestion, retention.Central, expectedVersion,
-                Normalize(request.NombreResponsable),
-                Normalize(request.IdentificacionResponsable),
-                lookup, CodigoUnico: expediente.CodigoUnico);
+                supplied.IsProvided(nameof(request.NombreResponsable)) ? Normalize(request.NombreResponsable) : expediente.NombreResponsable,
+                supplied.IsProvided(nameof(request.IdentificacionResponsable)) ? Normalize(request.IdentificacionResponsable) : expediente.IdentificacionResponsable,
+                lookup, CodigoUnico: expediente.CodigoUnico,
+                Descriptions: new ExpedienteDescriptionWrite(request.TemaExpediente, request.AsuntoExpediente,
+                    request.ObservacionExpediente, supplied.IsProvided(nameof(request.NombreSolicitante)) ? Normalize(request.NombreSolicitante) : expediente.NombreSolicitante, supplied.IsProvided(nameof(request.IdentificacionSolicitante)) ? Normalize(request.IdentificacionSolicitante) : expediente.IdentificacionSolicitante));
             var result = await repository.UpdateAsync(command, alias, cancellationToken);
             if (!result.Updated)
                 return Reject("EXPEDIENTE_EDIT_CONCURRENCY");
@@ -416,6 +443,33 @@ public sealed class EditarExpedienteUseCase(
             return Fail("EXPEDIENTE_EDIT_FAILED", requestId);
         }
     }
+
+    internal static EditarExpedienteRequestDto PreserveOmittedValues(EditarExpedienteRequestDto request, ExpedienteEditRecord row) => new()
+    {
+        IdTipoExpediente = request.IdTipoExpediente,
+        IdTipoUnidadDocumental = request.IdTipoUnidadDocumental,
+        IdInstrumento = request.IdInstrumento,
+        IdCiclo = request.IdCiclo,
+        IdOrganigrama = request.IdOrganigrama,
+        IdArea = request.IdArea,
+        IdSerie = request.IdSerie,
+        FechaExtremaInicial = request.FechaExtremaInicial,
+        RowVersion = request.RowVersion,
+        NombreExpediente = request.IsProvided(nameof(request.NombreExpediente)) ? request.NombreExpediente : row.CodigoUnico,
+        AliasExpediente = request.IsProvided(nameof(request.AliasExpediente)) ? request.AliasExpediente : row.AliasExpediente,
+        IdFondo = request.IsProvided(nameof(request.IdFondo)) ? request.IdFondo : row.IdFondo,
+        IdSubSerie = request.IsProvided(nameof(request.IdSubSerie)) ? request.IdSubSerie : row.IdSubSerie,
+        IdUnidadConservacion = request.IsProvided(nameof(request.IdUnidadConservacion)) ? request.IdUnidadConservacion : row.IdUnidadConservacion,
+        FechaExtremaFinal = request.IsProvided(nameof(request.FechaExtremaFinal)) ? request.FechaExtremaFinal : row.FechaExtremaFinal,
+        NumeroFolios = request.IsProvided(nameof(request.NumeroFolios)) ? request.NumeroFolios : row.NumeroFolios,
+        NombreResponsable = request.IsProvided(nameof(request.NombreResponsable)) ? request.NombreResponsable : row.NombreResponsable,
+        IdentificacionResponsable = request.IsProvided(nameof(request.IdentificacionResponsable)) ? request.IdentificacionResponsable : row.IdentificacionResponsable,
+        TemaExpediente = request.IsProvided(nameof(request.TemaExpediente)) ? request.TemaExpediente : row.TemaExpediente,
+        AsuntoExpediente = request.IsProvided(nameof(request.AsuntoExpediente)) ? request.AsuntoExpediente : row.AsuntoExpediente,
+        ObservacionExpediente = request.IsProvided(nameof(request.ObservacionExpediente)) ? request.ObservacionExpediente : row.ObservacionExpediente,
+        NombreSolicitante = request.IsProvided(nameof(request.NombreSolicitante)) ? request.NombreSolicitante : row.NombreSolicitante,
+        IdentificacionSolicitante = request.IsProvided(nameof(request.IdentificacionSolicitante)) ? request.IdentificacionSolicitante : row.IdentificacionSolicitante,
+    };
 
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     private static AppResponses<EditarExpedienteResponseDto> Fail(string code, string requestId, string? message = null) =>
