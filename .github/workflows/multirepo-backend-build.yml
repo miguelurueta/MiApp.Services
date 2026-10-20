@@ -184,15 +184,28 @@ jobs:
             }
           }
 
-      - name: Restore backend solution
-        working-directory: DocuArchiCore
+      # Satellites validate their project and its transitive dependencies.
+      # Core owns full reconstruction of the final integration. Manual test
+      # runs still build the whole solution before executing solution tests.
+      - name: Select validation target
         shell: pwsh
-        run: dotnet restore DocuArchiCore.sln
+        env:
+          RUN_SOLUTION_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
+        run: |
+          $target = "MiApp.Services/MiApp.Services.csproj"
+          if ($env:RUN_SOLUTION_TESTS -eq "true") {
+            $target = "DocuArchiCore/DocuArchiCore.sln"
+          }
+          "BACKEND_BUILD_TARGET=$target" >> $env:GITHUB_ENV
+          Write-Host "Validation target: $target"
 
-      - name: Build backend solution
-        working-directory: DocuArchiCore
+      - name: Restore validation target
         shell: pwsh
-        run: dotnet build DocuArchiCore.sln --configuration Release --no-restore -warnaserror:MSB9008
+        run: dotnet restore "$env:BACKEND_BUILD_TARGET" --configfile DocuArchiCore/NuGet.config
+
+      - name: Build validation target
+        shell: pwsh
+        run: dotnet build "$env:BACKEND_BUILD_TARGET" --configuration Release --no-restore -warnaserror:MSB9008
 
       - name: Test backend solution
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
