@@ -101,7 +101,7 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
 
             return modeResult.Mode switch
             {
-                RadicationCompletionMode.CloseRadication => Success(BuildClosePolicy(), requestId),
+                RadicationCompletionMode.CloseRadication => Success(BuildClosePolicy(record.IdEstadoRadicado), requestId),
                 RadicationCompletionMode.WorkflowConnectorSelection => await BuildWorkflowPolicyAsync(
                     record,
                     modeResult.Mode,
@@ -189,26 +189,13 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
 
     private static RadicationCompletionModeResult ResolveMode(RadicationCompletionPolicyRecord record)
     {
-        if (record.IdPlantilla <= 0 || record.IdTipoDocEntrante <= 0 || record.IdPlantillaTipoDocEntrante <= 0)
-        {
-            return RadicationCompletionModeResult.Error(RadicationCompletionPolicyErrorCatalog.NotConfigured);
-        }
-
-        if (record.IdPlantilla != record.IdPlantillaTipoDocEntrante)
-        {
-            return RadicationCompletionModeResult.Error(RadicationCompletionPolicyErrorCatalog.Conflict);
-        }
-
-        return record.UtilTipoModuloEnvio switch
-        {
-            2 when record.RequiereRespuesta == 1 => RadicationCompletionModeResult.Ok(RadicationCompletionMode.WorkflowManagedDestination),
-            2 => RadicationCompletionModeResult.Ok(RadicationCompletionMode.WorkflowConnectorSelection),
-            3 => RadicationCompletionModeResult.Ok(RadicationCompletionMode.CloseRadication),
-            _ => RadicationCompletionModeResult.Error(RadicationCompletionPolicyErrorCatalog.NotConfigured)
-        };
+        var decision = RadicationCompletionPolicyRules.Evaluate(record);
+        return decision.Mode.HasValue
+            ? RadicationCompletionModeResult.Ok(decision.Mode.Value)
+            : RadicationCompletionModeResult.Error(decision.Failure == RadicationPolicyConfigurationFailure.Conflict
+                ? RadicationCompletionPolicyErrorCatalog.Conflict : RadicationCompletionPolicyErrorCatalog.NotConfigured);
     }
-
-    private static RadicationCompletionPolicyDto BuildClosePolicy()
+    private static RadicationCompletionPolicyDto BuildClosePolicy(long idEstadoRadicado)
     {
         return new RadicationCompletionPolicyDto
         {
@@ -222,7 +209,8 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
             },
             NextAction = new RadicationCompletionNextActionDto
             {
-                Operation = "CloseRadication"
+                Operation = "CloseRadication",
+                CommandUri = $"/api/radicacion/estados/{idEstadoRadicado}/cierre"
             }
         };
     }
