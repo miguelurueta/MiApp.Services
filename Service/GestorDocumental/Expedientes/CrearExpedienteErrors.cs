@@ -36,7 +36,7 @@ public static class CrearExpedienteErrorCatalog
 public static class CrearExpedienteErrorResponseFactory
 {
     public static AppResponses<CrearExpedienteResponseDto> Build(string code, string? requestId,
-        string? userMessageOverride = null)
+        string? userMessageOverride = null, CrearExpedienteDiagnostic? diagnostic = null)
     {
         var descriptor = CrearExpedienteErrorCatalog.Resolve(code);
         var safeRequestId = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("N") : requestId.Trim();
@@ -48,7 +48,8 @@ public static class CrearExpedienteErrorResponseFactory
             data = null,
             errors = [new AppError { Type = descriptor.Type, Code = descriptor.Code,
                 Field = descriptor.Field, Message = message, UserMessage = message }],
-            meta = new AppMeta { Status = descriptor.MetaStatus, RequestId = safeRequestId }
+            meta = new AppMeta { Status = descriptor.MetaStatus, RequestId = safeRequestId,
+                Metadata = descriptor.Type == "Infrastructure" ? diagnostic?.ToMetadata() : null }
         };
     }
 }

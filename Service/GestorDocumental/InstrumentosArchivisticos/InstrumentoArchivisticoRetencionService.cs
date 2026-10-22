@@ -101,10 +101,9 @@ public sealed class InstrumentoArchivisticoRetencionService : IInstrumentoArchiv
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Instrument retention failed. RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
+                "Instrument retention failed. RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} ExceptionType {ExceptionType}",
                 requestId, usuarioId, "calculate", timer.Elapsed.TotalMilliseconds,
-                InstrumentoArchivisticoErrorCatalog.RetentionReadFailed, "error");
+                InstrumentoArchivisticoErrorCatalog.RetentionReadFailed, "error", ex.GetType().Name);
             return Failure(InstrumentoArchivisticoErrorCatalog.RetentionReadFailed, requestId, ex.Message);
         }
     }

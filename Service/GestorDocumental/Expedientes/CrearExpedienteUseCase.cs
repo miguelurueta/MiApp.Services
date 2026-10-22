@@ -34,13 +34,13 @@ public sealed class ExpedienteIndiceXmlInitializer : IExpedienteIndiceXmlInitial
     {
         var basePath = Path.GetFullPath(lookup.RutaBase.Trim().Replace('/', Path.DirectorySeparatorChar)
             .Replace('\\', Path.DirectorySeparatorChar));
-        if (!Directory.Exists(basePath)) throw new InvalidOperationException("EXPEDIENTE_XML_BASE_PATH_NOT_FOUND");
+        if (!Directory.Exists(basePath)) throw new ExpedienteWriteException("initialize-xml", "EXPEDIENTE_XML_BASE_PATH_NOT_FOUND");
         var diskPath = Path.Combine(basePath, result.Disco.ToString().PadLeft(9, '0'));
         Directory.CreateDirectory(diskPath);
         var finalPath = Path.GetFullPath(Path.Combine(diskPath, result.IdExpediente.ToString().PadLeft(9, '0') + ".xml"));
         if (!finalPath.StartsWith(diskPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("EXPEDIENTE_XML_PATH_INVALID");
-        if (File.Exists(finalPath)) throw new InvalidOperationException("EXPEDIENTE_XML_ALREADY_EXISTS");
+            throw new ExpedienteWriteException("initialize-xml", "EXPEDIENTE_XML_PATH_INVALID");
+        if (File.Exists(finalPath)) throw new ExpedienteWriteException("initialize-xml", "EXPEDIENTE_XML_ALREADY_EXISTS");
         var tempPath = finalPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -73,11 +73,25 @@ public sealed class ExpedienteIndiceXmlInitializer : IExpedienteIndiceXmlInitial
             File.Move(tempPath, finalPath);
             return finalPath;
         }
-        catch
+        catch (Exception ex)
         {
-            if (File.Exists(tempPath)) File.Delete(tempPath);
-            throw;
+            var failure = PreserveInitializationFailure(ex, () => { if (File.Exists(tempPath)) File.Delete(tempPath); });
+            if (ReferenceEquals(failure, ex)) throw;
+            throw failure;
         }
+    }
+
+    // Narrow pure boundary: cleanup is supplied so principal/secondary preservation can be tested
+    // without changing production ACLs or introducing a global filesystem abstraction.
+    private static ExpedienteWriteException PreserveInitializationFailure(Exception principal, Action cleanup)
+    {
+        var failure = principal as ExpedienteWriteException ?? new ExpedienteWriteException("initialize-xml", "EXPEDIENTE_XML_FAILED", principal);
+        try { cleanup(); }
+        catch (Exception secondary)
+        {
+            return new ExpedienteWriteException("initialize-xml", failure.TechnicalCode, failure, compensationFailure: secondary);
+        }
+        return failure;
     }
 
     public Task CompensateAsync(string path, CancellationToken cancellationToken)
@@ -113,11 +127,13 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
     {
         var timer = Stopwatch.StartNew();
         var stage = "authorize";
+        var operation = "resolve-identity";
+        int? userId = null;
         try
         {
             if (!_currentUser.HasPermission(DocuArchiPermissionsGD.GA_REGISTRA_EXPEDIENTES))
                 return Fail("EXPEDIENTE_CREATE_FORBIDDEN", "No tiene permiso para registrar expedientes.", requestId);
-            var userId = _currentUser.ResolveUsuarioIdOrThrow();
+            userId = _currentUser.ResolveUsuarioIdOrThrow();
             var alias = _currentUser.ResolveAliasOrThrow();
             var login = _currentUser.ResolveLoginOrThrow();
             if (!int.TryParse(_currentUser.GetClaimValue(DocuArchiClaimTypes.empresaId), out var companyId) || companyId <= 0)
@@ -126,15 +142,18 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
             if (contractError is not null) return Fail(contractError.Value.Code, contractError.Value.Message, requestId);
 
             stage = "scope";
+            operation = "resolve-scope";
             var scope = await _scopePolicy.ResolveAsync(alias);
             if (!scope.EsGlobal && (scope.IdOrganigrama != request.IdOrganigrama
                 || scope.AuthorizedAreaIds?.Contains(request.IdArea) != true))
                 return Fail("EXPEDIENTE_SCOPE_FORBIDDEN", "El organigrama o área no pertenece al alcance autorizado.", requestId);
 
             stage = "retention";
+            operation = "read-instrument";
             var instrument = await _retention.GetInstrumentAsync(request.IdInstrumento, alias);
             if (instrument is null || instrument.EstadoInstrumento != 1)
                 return Fail("EXPEDIENTE_INSTRUMENT_NOT_FOUND", "El instrumento no existe o no está activo.", requestId);
+            operation = "read-retention";
             var configuration = request.IdSubSerie is > 0
                 ? await _retention.GetSubSeriesRetentionAsync(request.IdSerie, request.IdSubSerie.Value, alias)
                 : await _retention.GetSeriesRetentionAsync(request.IdInstrumento, request.IdSerie, alias);
@@ -143,6 +162,7 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
             MiApp.DTOs.DTOs.GestorDocumental.InstrumentosArchivisticos.InstrumentoArchivisticoRetencionDto calculated;
             try
             {
+                operation = "calculate-retention";
                 calculated = InstrumentoArchivisticoRetencionRules.Calculate(request.IdInstrumento,
                     instrument.IdTipoInstrumento, request.IdSerie, request.IdSubSerie,
                     request.FechaExtremaInicial.Date, configuration);
@@ -155,16 +175,18 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
                 return Fail("EXPEDIENTE_RETENTION_NOT_CONFIGURED", "La serie o subserie no registra el tiempo de retención obligatorio.", requestId);
 
             stage = "lookup";
+            operation = "resolve-lookup";
             var lookup = await _repository.ResolveLookupAsync(request.IdTipoExpediente,
                 request.IdTipoUnidadDocumental, request.IdInstrumento, request.IdCiclo,
                 request.IdFondo, request.IdOrganigrama, request.IdArea, request.IdSerie,
                 request.IdSubSerie, request.IdUnidadConservacion,
-                companyId, userId, alias, cancellationToken);
+                companyId, userId.Value, alias, cancellationToken);
             if (lookup is null)
                 return Fail("EXPEDIENTE_REFERENCE_INVALID", "Una referencia no existe, está inactiva o es incompatible.", requestId);
 
             stage = "transaction";
-            var command = new ExpedienteWriteCommand(userId, companyId, login,
+            operation = "create-expediente";
+            var command = new ExpedienteWriteCommand(userId.Value, companyId, login,
                 string.IsNullOrWhiteSpace(ipAddress) ? "unknown" : ipAddress,
                 (request.NombreExpediente ?? string.Empty).Trim(), Normalize(request.AliasExpediente),
                 request.IdTipoExpediente, request.IdTipoUnidadDocumental, request.IdInstrumento,
@@ -187,21 +209,26 @@ public sealed class CrearExpedienteUseCase : ICrearExpedienteUseCase
                 FechaRetencionGestion = calculated.FechaRetencionGestion,
                 FechaRetencionCentral = calculated.FechaRetencionCentral
             };
-            _logger.LogInformation("Create expediente completed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
-                requestId, userId, "completed", timer.Elapsed.TotalMilliseconds, "NONE", "success");
+            _logger.LogInformation("Create expediente completed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} Operation {Operation} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
+                requestId, userId, "completed", operation, timer.Elapsed.TotalMilliseconds, "NONE", "success");
             return new AppResponses<CrearExpedienteResponseDto> { success = true, message = "EXPEDIENTE_CREATED",
                 data = response, errors = [], meta = new AppMeta { Status = "success", RequestId = requestId } };
         }
-        catch (UnauthorizedAccessException ex)
+        catch (UnauthorizedAccessException) when (stage is "authorize" or "scope")
         {
-            _logger.LogWarning(ex, "Create expediente denied RequestId {RequestId} Stage {Stage} DurationMs {DurationMs}", requestId, stage, timer.Elapsed.TotalMilliseconds);
+            _logger.LogWarning("Create expediente denied RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} Operation {Operation} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
+                requestId, userId, stage, operation, timer.Elapsed.TotalMilliseconds, "EXPEDIENTE_SCOPE_FORBIDDEN", "forbidden");
             return Fail("EXPEDIENTE_SCOPE_FORBIDDEN", "No fue posible validar el alcance autorizado.", requestId);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Create expediente failed RequestId {RequestId} Stage {Stage} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
-                requestId, stage, timer.Elapsed.TotalMilliseconds, "EXPEDIENTE_CREATE_FAILED", "error");
-            return Fail("EXPEDIENTE_CREATE_FAILED", "No fue posible crear el expediente.", requestId);
+            var diagnostic = CrearExpedienteDiagnostic.From(ex, stage, operation);
+            _logger.LogError("Create expediente failed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} RollbackFailed {RollbackFailed} CompensationFailed {CompensationFailed} CleanupFailed {CleanupFailed}",
+                requestId, userId, diagnostic.Stage, diagnostic.Operation, diagnostic.TechnicalCode,
+                diagnostic.TechnicalDetail, timer.Elapsed.TotalMilliseconds, "EXPEDIENTE_CREATE_FAILED", "error",
+                diagnostic.RollbackFailed, diagnostic.CompensationFailed, diagnostic.CleanupFailed);
+            return CrearExpedienteErrorResponseFactory.Build("EXPEDIENTE_CREATE_FAILED", requestId,
+                "No fue posible crear el expediente.", diagnostic);
         }
     }
 
