@@ -57,9 +57,38 @@ public sealed class ExpedienteService : IExpedienteService
 
     public async Task<AppResponses<ExpedienteDetalleDto>> GetByIdAsync(int id, string alias, string requestId)
     {
-        if (id <= 0) return Fail<ExpedienteDetalleDto>("EXPEDIENTE_ID_INVALID", "El identificador de expediente no es valido.", requestId);
-        try { var row = await _repository.GetByIdAsync(id, alias); return row is null ? Fail<ExpedienteDetalleDto>("EXPEDIENTE_NOT_FOUND", "El expediente no existe.", requestId) : Ok(row, requestId); }
-        catch { return Fail<ExpedienteDetalleDto>("EXPEDIENTE_READ_FAILED", "No fue posible consultar el expediente.", requestId); }
+        var safeRequestId = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("N") : requestId;
+        if (id <= 0)
+            return Fail<ExpedienteDetalleDto>("EXPEDIENTE_ID_INVALID", "El identificador de expediente no es valido.", safeRequestId);
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            var row = await _repository.GetByIdAsync(id, alias);
+            return row is null
+                ? Fail<ExpedienteDetalleDto>("EXPEDIENTE_NOT_FOUND", "El expediente no existe.", safeRequestId)
+                : Ok(row, safeRequestId);
+        }
+        catch (Exception exception)
+        {
+            var diagnostic = ExpedienteDetailDiagnostic.From(exception);
+            // Identity is diagnostic context only; failure to resolve it cannot change GET semantics.
+            int? userId = null;
+            try { if (_currentUser.UsuarioIdInt is > 0 and var resolved) userId = resolved; }
+            catch { /* Keep the principal read failure. */ }
+            if (userId is { } knownUser)
+                _logger.LogError(
+                    "Read expediente failed RequestId {RequestId} UsuarioId {UsuarioId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
+                    safeRequestId, knownUser, diagnostic.Stage, diagnostic.Operation, diagnostic.TechnicalCode,
+                    diagnostic.TechnicalDetail, timer.Elapsed.TotalMilliseconds, "EXPEDIENTE_READ_FAILED", "error");
+            else
+                _logger.LogError(
+                    "Read expediente failed RequestId {RequestId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus}",
+                    safeRequestId, diagnostic.Stage, diagnostic.Operation, diagnostic.TechnicalCode,
+                    diagnostic.TechnicalDetail, timer.Elapsed.TotalMilliseconds, "EXPEDIENTE_READ_FAILED", "error");
+            var response = Fail<ExpedienteDetalleDto>("EXPEDIENTE_READ_FAILED", "No fue posible consultar el expediente.", safeRequestId);
+            response.meta!.Metadata = diagnostic.ToMetadata();
+            return response;
+        }
     }
 
     public async Task<AppResponses<ValidarSeleccionExpedienteResponseDto>> ValidateAsync(int id, ValidarSeleccionExpedienteRequestDto request, string alias, string requestId)
