@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using MiApp.Services.Service.Workflow.Terminar.Errors;
 using MiApp.Models.Models.Workflow.Terminar;
 using MiApp.Repository.Repositorio.Workflow.Terminar;
 using MiApp.Services.Service.Seguridad.Autorizacion.CurrentClaim;
@@ -19,7 +21,7 @@ public enum WorkflowTerminationPreparationStatus
     ResponseRequired = 9,
     ResponseIncomplete = 10,
     ResponseApprovalPending = 11,
-    ConcurrencyConflict = 12, ConfigurationIncomplete = 13, ConnectorUnavailable = 14, UnexpectedFailure = 15
+    ConcurrencyConflict = 12, ConfigurationIncomplete = 13, ConnectorUnavailable = 14, UnexpectedFailure = 15, RuleValidationFailed = 16
 }
 
 public enum CompleteWorkflowTaskServiceStatus
@@ -64,6 +66,8 @@ public sealed record TrustedWorkflowTerminationPreparation(
     TrustedRadicacionStateTransition? RadicacionTransition,
     IReadOnlySet<string> SatisfiedRequirements)
 {
+    public IReadOnlyList<ConnectorRuleViolation> RuleViolations { get; init; } = [];
+    public WorkflowTerminationDiagnostic? Diagnostic { get; init; }
     public WorkflowTerminationPreparationKind Kind { get; init; } =
         WorkflowTerminationPreparationKind.ManualConnector;
     public ManagedDestinationSuccessorPlan? ManagedDestinationPlan { get; init; }
@@ -90,6 +94,7 @@ public sealed record CompleteWorkflowTaskServiceResult(
     CompleteWorkflowTaskResult? Result,
     IReadOnlyList<ConnectorRuleViolation> RuleViolations)
 {
+    public WorkflowTerminationDiagnostic? Diagnostic { get; init; }
     public bool IsSuccess => Status is CompleteWorkflowTaskServiceStatus.Completed
         or CompleteWorkflowTaskServiceStatus.Replayed;
 
@@ -172,7 +177,48 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
     }
 
     public async Task<CompleteWorkflowTaskServiceResult> CompleteAsync(
-        CompleteWorkflowTaskCommand command,
+        CompleteWorkflowTaskCommand command, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        command = command with { RequestId = WorkflowTerminationErrorResponseFactory.NormalizeRequestId(command.RequestId) };
+        var timer = Stopwatch.StartNew();
+        var progress = new ExecutionProgress();
+        using var scope = _logger?.BeginScope(new Dictionary<string, object?> { ["RequestId"] = command.RequestId });
+        CompleteWorkflowTaskServiceResult result;
+        try { result = await CompleteCoreAsync(command, progress, cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException exception)
+        {
+            var diagnostic = WorkflowTerminationDiagnostics.FromException(exception, progress.Operation);
+            if (diagnostic.RollbackFailed || diagnostic.CleanupFailed)
+                _logger?.LogWarning("Workflow cancellation secondary failure RequestId {RequestId} WorkflowUserId {WorkflowUserId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} RollbackFailed {RollbackFailed} CleanupFailed {CleanupFailed}",
+                    command.RequestId, command.WorkflowUserId, "transaction", diagnostic.RollbackFailed ? "rollback" : "dispose-resources",
+                    diagnostic.RollbackFailed ? "WORKFLOW_ROLLBACK_FAILED" : "WORKFLOW_RESOURCE_CLEANUP_FAILED", diagnostic.RollbackFailed, diagnostic.CleanupFailed);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            result = CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure) with
+            { Diagnostic = WorkflowTerminationDiagnostics.FromException(exception, progress.Operation) };
+        }
+        if (!result.IsSuccess)
+        {
+            var descriptor = WorkflowTerminationErrorCatalog.Get(result.Status);
+            var metadata = result.Diagnostic is not null ? WorkflowTerminationDiagnostics.ToMetadata(result.Diagnostic)
+                : new Dictionary<string, object?> { ["Stage"] = "validation", ["Operation"] = "validate-termination", ["TechnicalCode"] = descriptor.Code, ["TechnicalDetail"] = descriptor.Message };
+            _logger?.Log(descriptor.HttpStatus >= 500 ? LogLevel.Error : LogLevel.Warning, "Workflow termination rejected RequestId {RequestId} WorkflowUserId {WorkflowUserId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} RollbackFailed {RollbackFailed}",
+                command.RequestId, command.WorkflowUserId, metadata["Stage"], metadata["Operation"], metadata["TechnicalCode"], metadata["TechnicalDetail"],
+                timer.Elapsed.TotalMilliseconds, descriptor.Code, descriptor.MetaStatus, result.Diagnostic?.RollbackFailed == true);
+        }
+        return result;
+    }
+
+    private sealed class ExecutionProgress
+    {
+        public WorkflowFailureOperation Operation { get; set; } = WorkflowFailureOperation.BindRequest;
+    }
+
+    private async Task<CompleteWorkflowTaskServiceResult> CompleteCoreAsync(
+        CompleteWorkflowTaskCommand command, ExecutionProgress progress,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -189,7 +235,8 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         var workflowAlias = _currentUser?.GetClaimValue("defaulaliaswf")?.Trim();
         if (!string.IsNullOrWhiteSpace(workflowAlias))
         {
-            var replay = await TryReplayCompletedAsync(command, workflowAlias, cancellationToken)
+            progress.Operation = WorkflowFailureOperation.ReadIdempotency;
+            var replay = await TryReplayCompletedAsync(command, workflowAlias, progress, cancellationToken)
                 .ConfigureAwait(false);
             if (replay is not null)
             {
@@ -203,6 +250,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             }
         }
 
+        progress.Operation = WorkflowFailureOperation.Prepare;
         var preparation = await _preparationResolver.ResolveAsync(command, cancellationToken)
             .ConfigureAwait(false);
         var preparationFailure = ToServiceStatus(preparation.Status);
@@ -214,6 +262,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 var replay = await TryReplayCompletedAsync(
                         command,
                         preparation.WorkflowAlias,
+                        progress,
                         cancellationToken)
                     .ConfigureAwait(false);
                 if (replay is not null)
@@ -231,12 +280,12 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             _logger?.LogWarning(
                 "Workflow termination preparation rejected. stage={Stage} requestId={RequestId} taskId={TaskId} workflowUserId={WorkflowUserId} errorCode={ErrorCode}",
                 "ValidateFinal",
-                command.IdempotencyKey.ClientRequestId,
+                command.RequestId,
                 command.TaskId,
                 command.WorkflowUserId,
                 preparationFailure.Value);
 
-            return CompleteWorkflowTaskServiceResult.Failure(preparationFailure.Value);
+            return CompleteWorkflowTaskServiceResult.Failure(preparationFailure.Value) with { RuleViolations = preparation.RuleViolations, Diagnostic = preparation.Diagnostic };
         }
 
         if (!IsUsablePreparation(preparation, command))
@@ -248,7 +297,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         _logger?.LogInformation(
             "Workflow termination prepared. stage={Stage} requestId={RequestId} taskId={TaskId} workflowUserId={WorkflowUserId} operation={Operation}",
             "ValidateFinal",
-            effectiveCommand.IdempotencyKey.ClientRequestId,
+            effectiveCommand.RequestId,
             effectiveCommand.TaskId,
             effectiveCommand.WorkflowUserId,
             preparation.Operation);
@@ -256,6 +305,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         ResolvedTransitionConnector? connector = null;
         if (preparation.Kind == WorkflowTerminationPreparationKind.ManualConnector)
         {
+            progress.Operation = WorkflowFailureOperation.ReadConnectors;
             var connectors = await _connectorResolver.ResolveAsync(preparation.ConnectorContext, cancellationToken)
                 .ConfigureAwait(false);
             connector = ResolveSelectedConnector(command, connectors);
@@ -280,6 +330,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             }
         }
 
+        progress.Operation = WorkflowFailureOperation.ResolveTopology;
         var topologyResult = await _topologyGate.ResolveAsync(
                 new TrustedWorkflowTopologyRequest(
                     preparation.WorkflowAlias,
@@ -294,6 +345,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
         if (connector is not null)
         {
+            progress.Operation = WorkflowFailureOperation.ResolveEvents;
             var beforeContext = CreateEventContext(effectiveCommand, preparation, connector, null, null);
             var beforePhase = preparation.Operation == WorkflowTransitionOperation.Final
                 ? WorkflowEventPhase.BeforeFinalization
@@ -325,6 +377,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
         try
         {
+            progress.Operation = WorkflowFailureOperation.Commit;
             var committed = await _unitOfWork.ExecuteAsync(
                     topologyResult.Topology,
                     (scope, transactionCancellationToken) => ExecuteInTransactionAsync(
@@ -346,12 +399,12 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         }
         catch (WorkflowTerminationExecutionException exception)
         {
-            return CompleteWorkflowTaskServiceResult.Failure(exception.Status);
+            return CompleteWorkflowTaskServiceResult.Failure(exception.Status) with { Diagnostic = exception.Data[WorkflowFailureEvidence.RollbackFailedKey] is true || exception.Data[WorkflowFailureEvidence.CleanupFailedKey] is true ? WorkflowTerminationDiagnostics.FromException(exception, progress.Operation) : null };
         }
-        catch (WorkflowTransitionConcurrencyException)
+        catch (WorkflowTransitionConcurrencyException exception)
         {
             return CompleteWorkflowTaskServiceResult.Failure(
-                CompleteWorkflowTaskServiceStatus.ConcurrencyConflict);
+                CompleteWorkflowTaskServiceStatus.ConcurrencyConflict) with { Diagnostic = WorkflowTerminationDiagnostics.FromException(exception, WorkflowFailureOperation.LockTask) };
         }
         catch (OperationCanceledException)
         {
@@ -359,28 +412,29 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         }
         catch (WorkflowTerminationPersistenceException exception)
         {
-            _logger?.LogError(
-                "Workflow termination failed unexpectedly inside service. stage={Stage} requestId={RequestId} taskId={TaskId} workflowUserId={WorkflowUserId} errorCode={ErrorCode} exceptionType={ExceptionType}",
-                exception.Stage,
-                command.IdempotencyKey.ClientRequestId,
-                command.TaskId,
-                command.WorkflowUserId,
-                "WORKFLOW_TRANSACTION_UNEXPECTED_ERROR",
-                exception.InnerException?.GetType().Name ?? exception.GetType().Name);
-            return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure);
+            return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure) with
+            { Diagnostic = WorkflowTerminationDiagnostics.FromException(exception, PersistenceOperation(exception.Stage)) };
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            _logger?.LogError(
-                "Workflow termination failed unexpectedly inside service. stage={Stage} requestId={RequestId} taskId={TaskId} workflowUserId={WorkflowUserId} errorCode={ErrorCode}",
-                "Rollback",
-                command.IdempotencyKey.ClientRequestId,
-                command.TaskId,
-                command.WorkflowUserId,
-                "WORKFLOW_TRANSACTION_UNEXPECTED_ERROR");
-            return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure);
+            return CompleteWorkflowTaskServiceResult.Failure(CompleteWorkflowTaskServiceStatus.UnexpectedFailure) with
+            { Diagnostic = WorkflowTerminationDiagnostics.FromException(exception, progress.Operation) };
         }
     }
+
+    private static WorkflowFailureOperation PersistenceOperation(string stage) => stage switch
+    {
+        "IdempotencyReserve" => WorkflowFailureOperation.ReserveIdempotency,
+        "TaskLock" => WorkflowFailureOperation.LockTask,
+        "TaskClose" => WorkflowFailureOperation.CloseSource,
+        "SuccessorCreate" => WorkflowFailureOperation.CreateState,
+        "RadicacionUpdate" => WorkflowFailureOperation.UpdateRadicacion,
+        "AuditCreate" => WorkflowFailureOperation.WriteAudit,
+        "IdempotencyComplete" => WorkflowFailureOperation.CompleteIdempotency,
+        "OutboxResolve" => WorkflowFailureOperation.ResolveEvents,
+        "OutboxPersist" => WorkflowFailureOperation.PersistOutbox,
+        _ => WorkflowFailureOperation.Commit
+    };
 
     private async Task<CompleteWorkflowTaskServiceResult> ApplyNotificationAfterCommitAsync(
         CompleteWorkflowTaskServiceResult committed,
@@ -415,7 +469,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             LogNotificationOutcome(command, committed.Result, unavailable);
             return WithNotification(
                 committed,
-                unavailable);
+                unavailable, command);
         }
 
         try
@@ -430,17 +484,18 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                     cancellationToken)
                 .ConfigureAwait(false);
             LogNotificationOutcome(command, committed.Result, notification);
-            return WithNotification(committed, notification);
+            return WithNotification(committed, notification, command);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            committed = committed with { Diagnostic = WorkflowTerminationDiagnostics.FromException(exception, WorkflowFailureOperation.RequestNotification) };
             var failure = new WorkflowTaskNotificationResult(
                 WorkflowTaskNotificationStatus.Warning,
                 "EMAIL_NOTIFICATION_ERROR");
             LogNotificationOutcome(command, committed.Result, failure);
             return WithNotification(
                 committed,
-                failure);
+                failure, command);
         }
     }
 
@@ -453,11 +508,15 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             ?? (notification.Status == WorkflowTaskNotificationStatus.Accepted
                 ? "EMAIL_ACCEPTED"
                 : "EMAIL_NOT_REQUESTED");
+        code = code is "EMAIL_ACCEPTED" or "EMAIL_NOT_REQUESTED" or "EMAIL_NOTIFICATION_ERROR"
+            or "EMAIL_NOTIFICATION_CONTEXT_UNAVAILABLE" or "EMAIL_NOTIFICATION_NO_RECIPIENT" or "EMAIL_NOTIFICATION_NOT_CONFIGURED"
+            or "EMAIL_PARTIAL_SUCCESS" or "EMAIL_DISPATCH_PERSISTED_WARNING" or "EMAIL_DISPATCH_REJECTED"
+            ? code : "EMAIL_NOTIFICATION_WARNING";
         if (notification.Status == WorkflowTaskNotificationStatus.Accepted)
         {
             _logger?.LogInformation(
                 "Workflow task notification accepted. requestId={RequestId} taskId={TaskId} createdStateId={CreatedStateId} messageId={MessageId} code={Code}",
-                command.IdempotencyKey.ClientRequestId,
+                command.RequestId,
                 result.ClosedTaskId,
                 result.CreatedStateId,
                 notification.MessageId,
@@ -467,20 +526,39 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
 
         _logger?.LogWarning(
             "Workflow task notification warning. requestId={RequestId} taskId={TaskId} createdStateId={CreatedStateId} messageId={MessageId} code={Code}",
-            command.IdempotencyKey.ClientRequestId,
+            command.RequestId,
             result.ClosedTaskId,
             result.CreatedStateId,
             notification.MessageId,
             code);
     }
 
-    private static CompleteWorkflowTaskServiceResult WithNotification(
+    private CompleteWorkflowTaskServiceResult WithNotification(
         CompleteWorkflowTaskServiceResult committed,
-        WorkflowTaskNotificationResult notification) =>
-        committed with
+        WorkflowTaskNotificationResult notification, CompleteWorkflowTaskCommand command)
+    {
+        if (notification.Status == WorkflowTaskNotificationStatus.Warning)
+        {
+            committed = committed with { Diagnostic = committed.Diagnostic ?? new(WorkflowFailureOperation.RequestNotification,
+                notification.WarningCode switch
+                {
+                    "EMAIL_NOTIFICATION_CONTEXT_UNAVAILABLE" => WorkflowFailureCause.NotificationContextUnavailable,
+                    "EMAIL_NOTIFICATION_NO_RECIPIENT" => WorkflowFailureCause.NotificationNoRecipient,
+                    "EMAIL_NOTIFICATION_NOT_CONFIGURED" => WorkflowFailureCause.NotificationNotConfigured,
+                    "EMAIL_PARTIAL_SUCCESS" => WorkflowFailureCause.NotificationPartialSuccess,
+                    "EMAIL_DISPATCH_PERSISTED_WARNING" => WorkflowFailureCause.NotificationPersistedWarning,
+                    "EMAIL_DISPATCH_REJECTED" => WorkflowFailureCause.NotificationDispatchRejected,
+                    _ => WorkflowFailureCause.Unknown
+                }) };
+            var metadata = WorkflowTerminationDiagnostics.ToMetadata(committed.Diagnostic);
+            _logger?.LogWarning("Workflow notification diagnostic RequestId {RequestId} WorkflowUserId {WorkflowUserId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail}",
+                command.RequestId, command.WorkflowUserId, metadata["Stage"], metadata["Operation"], metadata["TechnicalCode"], metadata["TechnicalDetail"]);
+        }
+        return committed with
         {
             Result = committed.Result! with { Notification = notification }
         };
+    }
 
     private async Task<CompleteWorkflowTaskServiceResult> ExecuteInTransactionAsync(
         CompleteWorkflowTaskCommand command,
@@ -700,8 +778,10 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
     private async Task<CompleteWorkflowTaskServiceResult?> TryReplayCompletedAsync(
         CompleteWorkflowTaskCommand command,
         string workflowAlias,
+        ExecutionProgress progress,
         CancellationToken cancellationToken)
     {
+        progress.Operation = WorkflowFailureOperation.ResolveTopology;
         var topologyResult = await _topologyGate.ResolveAsync(
                 new TrustedWorkflowTopologyRequest(workflowAlias, null, false),
                 cancellationToken)
@@ -711,6 +791,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             return null;
         }
 
+        progress.Operation = WorkflowFailureOperation.ReadIdempotency;
         return await _unitOfWork.ExecuteAsync<CompleteWorkflowTaskServiceResult?>(
                 topologyResult.Topology,
                 async (scope, transactionCancellationToken) =>
@@ -769,6 +850,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         status switch
         {
             WorkflowTerminationPreparationStatus.Ready => null,
+            WorkflowTerminationPreparationStatus.RuleValidationFailed => CompleteWorkflowTaskServiceStatus.RuleValidationFailed,
             WorkflowTerminationPreparationStatus.ConcurrencyConflict => CompleteWorkflowTaskServiceStatus.ConcurrencyConflict,
             WorkflowTerminationPreparationStatus.ConfigurationIncomplete => CompleteWorkflowTaskServiceStatus.ConfigurationIncomplete,
             WorkflowTerminationPreparationStatus.ConnectorUnavailable => CompleteWorkflowTaskServiceStatus.ConnectorUnavailable,
@@ -890,7 +972,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             preparation.WorkflowAlias,
             preparation.RadicacionAlias,
             command.IdempotencyKey,
-            command.IdempotencyKey.ClientRequestId,
+            command.RequestId,
             1)
         {
             CreatedStateId = createdStateId

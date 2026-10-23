@@ -41,7 +41,7 @@ public sealed class WorkflowTerminationPreparationResolver(
                     WorkflowPreviewAuthorizationStatus.Denied => WorkflowTerminationPreparationStatus.AccessDenied,
                     WorkflowPreviewAuthorizationStatus.UnexpectedFailure => WorkflowTerminationPreparationStatus.UnexpectedFailure,
                     _ => WorkflowTerminationPreparationStatus.ConfigurationIncomplete
-                });
+                }) with { Diagnostic = authorization.Diagnostic };
             identity = authorization.Identity;
             if (identity.WorkflowUserId != command.WorkflowUserId)
                 return Failure(WorkflowTerminationPreparationStatus.AccessDenied);
@@ -84,7 +84,7 @@ public sealed class WorkflowTerminationPreparationResolver(
                 TransitionConnectorSelectionStatus.ConcurrencyConflict => WorkflowTerminationPreparationStatus.ConcurrencyConflict,
                 TransitionConnectorSelectionStatus.ConfigurationIncomplete => WorkflowTerminationPreparationStatus.ConfigurationIncomplete,
                 _ => WorkflowTerminationPreparationStatus.UnexpectedFailure
-            }, workflowAlias);
+            }, workflowAlias) with { Diagnostic = selection.Diagnostic };
         var connectors = selection.Connectors;
         var matches = connectors.Where(value => value.Id == command.ConnectorId.Value).Take(2).ToArray();
         if (matches.Length != 1 || !matches[0].PermissionEffective)
@@ -110,7 +110,7 @@ public sealed class WorkflowTerminationPreparationResolver(
                     task.TaskId, command.WorkflowUserId, connector.Id,
                     connector.DestinationActivityId, connector.Source),
                 cancellationToken).ConfigureAwait(false);
-            if (!finalRequirementResult.Allowed) return Unavailable();
+            if (!finalRequirementResult.Allowed) return RequirementFailure(finalRequirementResult, workflowAlias);
             if (task.RadicacionActivityState != 0) return Unavailable();
 
             var finalState = new TrustedWorkflowStateInstruction(
@@ -184,7 +184,7 @@ public sealed class WorkflowTerminationPreparationResolver(
                 task.TaskId, command.WorkflowUserId, connector.Id,
                 connector.DestinationActivityId, connector.Source),
             cancellationToken).ConfigureAwait(false);
-        if (!requirementResult.Allowed) return Unavailable();
+        if (!requirementResult.Allowed) return RequirementFailure(requirementResult, workflowAlias);
 
         // A non-zero persisted Radicacion marker proves that its policy is involved,
         // but it does not define expected/target states. Do not invent them.
@@ -350,6 +350,24 @@ public sealed class WorkflowTerminationPreparationResolver(
                 WorkflowTerminationPreparationStatus.ResponseApprovalPending,
             _ => WorkflowTerminationPreparationStatus.ManagedDestinationUnavailable
         };
+
+    private static TrustedWorkflowTerminationPreparation RequirementFailure(
+        WorkflowDocumentRequirementEvaluationResult result, string alias)
+    {
+        var configuration = result.Violations.Any(v => v.Code == "WORKFLOW_TRANSITION_CONFIGURATION_INCOMPLETE");
+        var unsatisfied = result.Violations.Any(v => v.Code == "WORKFLOW_RULE_VALIDATION_FAILED");
+        var relevant = result.Violations.OrderBy(v => v.Rule, StringComparer.Ordinal)
+            .FirstOrDefault(v => v.Code == (configuration ? "WORKFLOW_TRANSITION_CONFIGURATION_INCOMPLETE" : "WORKFLOW_RULE_VALIDATION_FAILED"));
+        var cause = relevant is not null && result.FailureCauses.TryGetValue(relevant.Rule, out var reason)
+            ? reason : !configuration && unsatisfied ? WorkflowFailureCause.Unsatisfied : WorkflowFailureCause.InvalidEvaluation;
+        return Failure(configuration || !unsatisfied
+            ? WorkflowTerminationPreparationStatus.ConfigurationIncomplete
+            : WorkflowTerminationPreparationStatus.RuleValidationFailed, alias) with
+        {
+            RuleViolations = result.Violations.ToArray(),
+            Diagnostic = new(WorkflowFailureOperation.EvaluateDocumentRequirements, cause)
+        };
+    }
 
     private static TrustedWorkflowTerminationPreparation Unavailable() =>
         Failure(WorkflowTerminationPreparationStatus.PreparationUnavailable);

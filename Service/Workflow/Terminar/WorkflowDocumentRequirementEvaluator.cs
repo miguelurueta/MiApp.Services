@@ -40,7 +40,10 @@ public interface IWorkflowDocumentRequirementReader
 public sealed record WorkflowDocumentRequirementEvaluationResult(
     bool Allowed,
     IReadOnlySet<string> SatisfiedRequirements,
-    IReadOnlyList<ConnectorRuleViolation> Violations);
+    IReadOnlyList<ConnectorRuleViolation> Violations)
+{
+    public IReadOnlyDictionary<string, WorkflowFailureCause> FailureCauses { get; init; } = new Dictionary<string, WorkflowFailureCause>();
+}
 
 public interface IWorkflowDocumentRequirementEvaluator
 {
@@ -72,6 +75,7 @@ public sealed class WorkflowDocumentRequirementEvaluator(
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
         var satisfied = new HashSet<string>(StringComparer.Ordinal);
         var violations = new List<ConnectorRuleViolation>();
+        var causes = new Dictionary<string, WorkflowFailureCause>(StringComparer.Ordinal);
 
         foreach (var requirement in GetConfiguredRequirements(connector.Rules))
         {
@@ -83,6 +87,7 @@ public sealed class WorkflowDocumentRequirementEvaluator(
             if (!byCode.TryGetValue(requirement.Code, out var matches) || matches.Length != 1)
             {
                 violations.Add(ConfigurationIncomplete(requirement.Code));
+                causes[requirement.Code] = matches is null ? WorkflowFailureCause.ReaderMissing : WorkflowFailureCause.ReaderAmbiguous;
                 continue;
             }
 
@@ -93,6 +98,7 @@ public sealed class WorkflowDocumentRequirementEvaluator(
             }
             else if (result.Status == WorkflowRequirementReadStatus.Unsatisfied)
             {
+                causes[requirement.Code] = WorkflowFailureCause.Unsatisfied;
                 violations.Add(new ConnectorRuleViolation(
                     "WORKFLOW_RULE_VALIDATION_FAILED",
                     "La tarea no cumple un requisito documental obligatorio.",
@@ -101,6 +107,7 @@ public sealed class WorkflowDocumentRequirementEvaluator(
             }
             else
             {
+                causes[requirement.Code] = WorkflowFailureCause.Indeterminate;
                 violations.Add(ConfigurationIncomplete(requirement.Code));
             }
         }
@@ -108,7 +115,7 @@ public sealed class WorkflowDocumentRequirementEvaluator(
         return new WorkflowDocumentRequirementEvaluationResult(
             violations.Count == 0,
             satisfied,
-            violations);
+            violations) { FailureCauses = causes };
     }
 
     private static IEnumerable<(string Code, bool Required)> GetConfiguredRequirements(ConnectorRuleSet rules)
