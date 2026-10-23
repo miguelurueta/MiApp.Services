@@ -205,7 +205,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             var descriptor = WorkflowTerminationErrorCatalog.Get(result.Status);
             var metadata = result.Diagnostic is not null ? WorkflowTerminationDiagnostics.ToMetadata(result.Diagnostic)
                 : new Dictionary<string, object?> { ["Stage"] = "validation", ["Operation"] = "validate-termination", ["TechnicalCode"] = descriptor.Code, ["TechnicalDetail"] = descriptor.Message };
-            _logger?.LogWarning("Workflow termination rejected RequestId {RequestId} WorkflowUserId {WorkflowUserId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} RollbackFailed {RollbackFailed}",
+            _logger?.Log(descriptor.HttpStatus >= 500 ? LogLevel.Error : LogLevel.Warning, "Workflow termination rejected RequestId {RequestId} WorkflowUserId {WorkflowUserId} Stage {Stage} Operation {Operation} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} DurationMs {DurationMs} ErrorCode {ErrorCode} MetaStatus {MetaStatus} RollbackFailed {RollbackFailed}",
                 command.RequestId, command.WorkflowUserId, metadata["Stage"], metadata["Operation"], metadata["TechnicalCode"], metadata["TechnicalDetail"],
                 timer.Elapsed.TotalMilliseconds, descriptor.Code, descriptor.MetaStatus, result.Diagnostic?.RollbackFailed == true);
         }
