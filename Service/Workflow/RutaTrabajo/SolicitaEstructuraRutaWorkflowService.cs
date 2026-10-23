@@ -1,3 +1,4 @@
+using MiApp.Repository.Repositorio.DataAccess;
 using AutoMapper;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -18,6 +19,8 @@ namespace MiApp.Services.Service.Workflow.RutaTrabajo
         /// <param name="defaultDbAlias">Alias de base de datos.</param>
         /// <returns>AppResponses con la lista de rutas activas mapeadas a DTO.</returns>
         Task<AppResponses<List<SolicitaEstructuraRutaWorkflowDto>?>> SolicitaEstructuraRutaWorkflowAsync(string defaultDbAlias);
+
+        Task<AppResponses<List<SolicitaEstructuraRutaWorkflowDto>?>> SolicitaEstructuraRutaWorkflowAsync(string defaultDbAlias, DatabaseOperationDiagnostics? diagnostic);
     }
 
     public sealed class SolicitaEstructuraRutaWorkflowService : ISolicitaEstructuraRutaWorkflowService
@@ -35,10 +38,15 @@ namespace MiApp.Services.Service.Workflow.RutaTrabajo
 
         /// <inheritdoc />
         public async Task<AppResponses<List<SolicitaEstructuraRutaWorkflowDto>?>> SolicitaEstructuraRutaWorkflowAsync(string defaultDbAlias)
+            => await SolicitaEstructuraRutaWorkflowAsync(defaultDbAlias, null);
+
+        public async Task<AppResponses<List<SolicitaEstructuraRutaWorkflowDto>?>> SolicitaEstructuraRutaWorkflowAsync(string defaultDbAlias, DatabaseOperationDiagnostics? diagnostic)
         {
             try
             {
-                var result = await _repository.SolicitaEstructuraRutaWorkflowAsync(defaultDbAlias);
+                var result = diagnostic == null
+                    ? await _repository.SolicitaEstructuraRutaWorkflowAsync(defaultDbAlias)
+                    : await _repository.SolicitaEstructuraRutaWorkflowAsync(defaultDbAlias, diagnostic);
                 if (!result.success)
                 {
                     return new AppResponses<List<SolicitaEstructuraRutaWorkflowDto>?>
@@ -71,6 +79,7 @@ namespace MiApp.Services.Service.Workflow.RutaTrabajo
             }
             catch (Exception ex)
             {
+                diagnostic?.Capture("read-wf-route", ex);
                 return new AppResponses<List<SolicitaEstructuraRutaWorkflowDto>?>
                 {
                     success = false,

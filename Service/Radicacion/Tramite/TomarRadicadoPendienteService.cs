@@ -1,3 +1,7 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.Tramite.Errors;
 using System.Diagnostics;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
@@ -44,20 +48,46 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly ISystemPlantillaRadicadoR _plantillaRepository;
         private readonly ITomarRadicadoPendienteRepository _tomarPendienteRepository;
         private readonly ITomarRadicadoPendienteWorkflowProvisioner _workflowProvisioner;
+        private readonly ILogger<TomarRadicadoPendienteService> _logger;
 
         public TomarRadicadoPendienteService(
             IRemitDestInternoR remitDestInternoRepository,
             ISystemPlantillaRadicadoR plantillaRepository,
             ITomarRadicadoPendienteRepository tomarPendienteRepository,
-            ITomarRadicadoPendienteWorkflowProvisioner workflowProvisioner)
+            ITomarRadicadoPendienteWorkflowProvisioner workflowProvisioner,
+            ILogger<TomarRadicadoPendienteService>? logger = null)
         {
             _remitDestInternoRepository = remitDestInternoRepository;
             _plantillaRepository = plantillaRepository;
             _tomarPendienteRepository = tomarPendienteRepository;
             _workflowProvisioner = workflowProvisioner;
+            _logger = logger ?? NullLogger<TomarRadicadoPendienteService>.Instance;
         }
 
         public async Task<AppResponses<TomarRadicadoPendienteResponseDto>> TomaPendiente(
+            long idEstadoRadicado,
+            int idUsuarioGestion,
+            string defaultDbAlias,
+            string? defaultDbAliasWorkflow,
+            TomarRadicadoPendienteRequestDto? request,
+            string? requestId = null)
+        {
+            requestId = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("N") : requestId;
+            var duration = Stopwatch.StartNew();
+            var result = await TomaPendienteCore(idEstadoRadicado, idUsuarioGestion, defaultDbAlias,
+                defaultDbAliasWorkflow, request, requestId);
+            var metadata = result.meta?.Metadata;
+            _logger.LogInformation("Take pending RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId} IdEstadoRadicado {IdEstadoRadicado} HasWorkflowTask {HasWorkflowTask} WorkflowFueCreado {WorkflowFueCreado}",
+                requestId, metadata?.GetValueOrDefault("Stage") ?? "completed",
+                metadata?.GetValueOrDefault("Operation") ?? "take-pending",
+                result.errors?.OfType<AppError>().FirstOrDefault()?.Code,
+                metadata?.GetValueOrDefault("TechnicalCode"), metadata?.GetValueOrDefault("TechnicalDetail"),
+                result.meta?.Status, duration.ElapsedMilliseconds, idUsuarioGestion > 0 ? idUsuarioGestion : null,
+                idEstadoRadicado, result.data?.IdTareaWorkflow > 0, result.data?.MetadataOperativa.WorkflowFueCreado);
+            return result;
+        }
+
+        private async Task<AppResponses<TomarRadicadoPendienteResponseDto>> TomaPendienteCore(
             long idEstadoRadicado,
             int idUsuarioGestion,
             string defaultDbAlias,
@@ -96,7 +126,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         idUsuarioRadicacion.errors);
                 }
 
-                var plantilla = await _plantillaRepository.SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
+                var plantilla = await TomarDatabaseCall.Run(diagnostic => _plantillaRepository.SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias, diagnostic));
                 if (!plantilla.success || plantilla.data == null || plantilla.data.id_Plantilla <= 0)
                 {
                     return Failure(
@@ -111,9 +141,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 if (!registro.success || registro.data == null)
                 {
                     return Failure(
-                        FirstCode(registro.errors, "RADICACION_TOMAR_PENDIENTE_NOT_FOUND"),
-                        "Registro no encontrado",
-                        "No se encontro el radicado pendiente solicitado.",
+                        FirstCode(registro.errors, registro.success ? "RADICACION_TOMAR_PENDIENTE_NOT_FOUND" : "RADICACION_TOMAR_PENDIENTE_REPOSITORY_ERROR"),
+                        registro.success ? "Registro no encontrado" : "No fue posible consultar el radicado pendiente.",
+                        registro.success ? "No se encontro el radicado pendiente solicitado." : "No fue posible consultar el radicado pendiente.",
                         requestId,
                         "idEstadoRadicado",
                         registro.errors);
@@ -185,29 +215,52 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "estado");
                 }
 
-                var workflow = await _workflowProvisioner.ObtieneOTomaTareaWorkflow(
-                    registro.data,
-                    idUsuarioGestion,
-                    defaultDbAlias,
-                    defaultDbAliasWorkflow,
-                    request,
-                    requestId);
-                if (!workflow.success || workflow.data <= 0)
+                _logger.LogInformation("Take pending module RequestId {RequestId} IdEstadoRadicado {IdEstadoRadicado} Module {Module}",
+                    requestId, idEstadoRadicado, registro.data.UtilTipoModuloEnvio);
+                if (registro.data.UtilTipoModuloEnvio is not (2 or 3))
                 {
-                    return Failure(
-                        FirstCode(workflow.errors, "RADICACION_TOMAR_PENDIENTE_WORKFLOW_ERROR"),
-                        "No fue posible obtener o crear la tarea workflow.",
-                        "No fue posible preparar el flujo documental para tomar el radicado.",
-                        requestId,
-                        "idTareaWorkflow",
-                        workflow.errors);
+                    return Failure("RADICACION_TOMAR_PENDIENTE_MODULE_TYPE_UNSUPPORTED",
+                        "El tipo de módulo del trámite no está soportado.",
+                        "El trámite no permite tomar este radicado pendiente. Revise su configuración.",
+                        requestId, "tipoModuloEnvio");
+                }
+
+                long? idTareaWorkflow = null;
+                var workflowFueCreado = false;
+                if (registro.data.UtilTipoModuloEnvio == 2)
+                {
+                    if (registro.data.IdTareaWorkflow > 0)
+                        idTareaWorkflow = registro.data.IdTareaWorkflow;
+                    else
+                    {
+                        var workflow = await _workflowProvisioner.ObtieneOTomaTareaWorkflow(
+                            registro.data,
+                            idUsuarioGestion,
+                            defaultDbAlias,
+                            defaultDbAliasWorkflow,
+                            request,
+                            requestId);
+                        if (!workflow.success || workflow.data <= 0)
+                        {
+                            return Failure(
+                                FirstCode(workflow.errors, "RADICACION_TOMAR_PENDIENTE_WORKFLOW_ERROR"),
+                                "No fue posible obtener o crear la tarea workflow.",
+                                "No fue posible preparar el flujo documental para tomar el radicado.",
+                                requestId,
+                                "idTareaWorkflow",
+                                workflow.errors, workflow.meta);
+                        }
+
+                        idTareaWorkflow = workflow.data;
+                        workflowFueCreado = true;
+                    }
                 }
 
                 var update = await _tomarPendienteRepository.TomaPendiente(
                     idEstadoRadicado,
                     plantilla.data.id_Plantilla,
                     idUsuarioRadicacion.data,
-                    workflow.data,
+                    idTareaWorkflow,
                     defaultDbAlias);
                 if (!update.success)
                 {
@@ -220,10 +273,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         update.errors);
                 }
 
+                if (update.data > 1)
+                    return TomarRadicadoPendienteErrors.InvalidRowCount<TomarRadicadoPendienteResponseDto>(requestId);
+
                 if (update.data != 1)
                 {
                     return Failure(
-                        "RADICACION_TOMAR_PENDIENTE_CONCURRENCY",
+                        update.data == 0 ? "RADICACION_TOMAR_PENDIENTE_CONCURRENCY" : "RADICACION_TOMAR_PENDIENTE_REPOSITORY_ERROR",
                         "La transicion no afecto exactamente un registro.",
                         "El radicado cambio de estado antes de completar la operacion.",
                         requestId,
@@ -233,18 +289,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 stopwatch.Stop();
                 return Success(
                     registro.data,
-                    workflow.data,
-                    WorkflowWasCreated(registro.data, request, workflow.data),
+                    idTareaWorkflow,
+                    workflowFueCreado,
                     stopwatch.ElapsedMilliseconds,
                     requestId);
             }
-            catch
+            catch (DatabaseOperationDiagnosticException ex)
             {
-                return Failure(
-                    "RADICACION_TOMAR_PENDIENTE_UNEXPECTED",
-                    "Error inesperado al tomar radicado pendiente",
-                    "No fue posible tomar el radicado pendiente.",
-                    requestId);
+                return TomarRadicadoPendienteErrors.Failure<TomarRadicadoPendienteResponseDto>(
+                    "RADICACION_TOMAR_PENDIENTE_REPOSITORY_ERROR", requestId, diagnostic: ex.Diagnostic);
+            }
+            catch (Exception ex)
+            {
+                var diagnostic=new DatabaseOperationDiagnostics();
+                diagnostic.Capture("take-pending", ex);
+                return TomarRadicadoPendienteErrors.Failure<TomarRadicadoPendienteResponseDto>(
+                    "RADICACION_TOMAR_PENDIENTE_UNEXPECTED", requestId, diagnostic: diagnostic);
             }
         }
 
@@ -253,8 +313,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             string defaultDbAlias,
             string requestId)
         {
-            var usuarioGestion = await _remitDestInternoRepository
-                .SolicitaEstructuraIdUsuarioGestion(idUsuarioGestion, defaultDbAlias);
+            var usuarioGestion = await TomarDatabaseCall.Run(diagnostic => _remitDestInternoRepository
+                .SolicitaEstructuraIdUsuarioGestion(idUsuarioGestion, defaultDbAlias, diagnostic));
             if (!usuarioGestion.success || usuarioGestion.data == null || usuarioGestion.data.Relacion_Id_Usuario_Radicacion <= 0)
             {
                 return new AppResponses<int>
@@ -287,18 +347,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             };
         }
 
-        private static bool WorkflowWasCreated(
-            TomarRadicadoPendienteRegistroRow row,
-            TomarRadicadoPendienteRequestDto? request,
-            long idTareaWorkflow)
-        {
-            var requestTask = request?.IdTareaWorkflow.GetValueOrDefault(0) ?? 0;
-            return row.IdTareaWorkflow <= 0 && requestTask <= 0 && idTareaWorkflow > 0;
-        }
-
         private static AppResponses<TomarRadicadoPendienteResponseDto> Success(
             TomarRadicadoPendienteRegistroRow row,
-            long idTareaWorkflow,
+            long? idTareaWorkflow,
             bool workflowFueCreado,
             long durationMs,
             string requestId)
@@ -358,56 +409,19 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             string userMessage,
             string requestId,
             string? field = null,
-            object[]? errors = null)
-        {
-            return new AppResponses<TomarRadicadoPendienteResponseDto>
+            object[]? errors = null, AppMeta? projectedMeta = null)
             {
-                success = false,
-                message = $"{Sanitize(message)}. Code={code}; requestId={requestId}",
-                data = null!,
-                errors = errors == null || errors.Length == 0
-                    ?
-                    [
-                        new AppError
-                        {
-                            Type = "Error",
-                            Code = code,
-                            Message = Sanitize(message),
-                            UserMessage = userMessage,
-                            Field = field
-                        }
-                    ]
-                    : NormalizeErrors(errors, code, userMessage),
-                meta = ErrorMeta(requestId)
-            };
+            var result = TomarRadicadoPendienteErrors.Failure<TomarRadicadoPendienteResponseDto>(code, requestId, field, errors);
+            if (TomarRadicadoPendienteErrors.SafeProjection(projectedMeta, requestId) is { } safeMeta)
+                result.meta = safeMeta;
+            return result;
         }
 
-        private static object[] NormalizeErrors(object[] errors, string code, string userMessage)
-        {
-            return errors
-                .Select(error => error is AppError appError
-                    ? new AppError
-                    {
-                        Type = string.IsNullOrWhiteSpace(appError.Type) ? "Error" : appError.Type,
-                        Code = string.IsNullOrWhiteSpace(appError.Code) ? code : appError.Code,
-                        Message = Sanitize(appError.Message),
-                        UserMessage = string.IsNullOrWhiteSpace(appError.UserMessage) ? userMessage : appError.UserMessage,
-                        Field = appError.Field
-                    }
-                    : new AppError
-                    {
-                        Type = "Error",
-                        Code = code,
-                        Message = "Error sanitizado",
-                        UserMessage = userMessage
-                    })
-                .Cast<object>()
-                .ToArray();
-        }
+
 
         private static string FirstCode(object[]? errors, string fallback)
         {
-            return errors?.OfType<AppError>().FirstOrDefault(e => !string.IsNullOrWhiteSpace(e.Code))?.Code ?? fallback;
+            return TomarRadicadoPendienteErrors.KnownCode(errors?.OfType<AppError>().FirstOrDefault(e => !string.IsNullOrWhiteSpace(e.Code))?.Code, fallback);
         }
 
         private static AppMeta SuccessMeta(string requestId, string status) =>
@@ -426,25 +440,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 ResponseVersion = "1.0"
             };
 
-        private static string Sanitize(string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                return "Error sanitizado";
-            }
 
-            var sanitized = value.Replace("\r", " ").Replace("\n", " ");
-            if (sanitized.Contains("SELECT", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains("password", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains("Bearer ", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains(" at ", StringComparison.OrdinalIgnoreCase))
-            {
-                return "Error sanitizado";
-            }
-
-            return sanitized;
-        }
     }
 
     public sealed class TomarRadicadoPendienteWorkflowProvisioner : ITomarRadicadoPendienteWorkflowProvisioner
@@ -480,12 +476,6 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             TomarRadicadoPendienteRequestDto? request,
             string requestId)
         {
-            var requestTask = request?.IdTareaWorkflow.GetValueOrDefault(0) ?? 0;
-            if (requestTask > 0)
-            {
-                return Success(requestTask, requestId);
-            }
-
             if (registro.IdTareaWorkflow > 0)
             {
                 return Success(registro.IdTareaWorkflow, requestId);
@@ -503,9 +493,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
             try
             {
-                var usuarioGestion = await _remitDestInternoRepository.SolicitaEstructuraIdUsuarioGestion(
+                var usuarioGestion = await TomarDatabaseCall.Run(diagnostic => _remitDestInternoRepository.SolicitaEstructuraIdUsuarioGestion(
                     idUsuarioGestion,
-                    defaultDbAlias);
+                    defaultDbAlias, diagnostic));
                 if (!usuarioGestion.success || usuarioGestion.data == null || usuarioGestion.data.Relacion_Workflow <= 0)
                 {
                     return Failure(
@@ -516,9 +506,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "Relacion_Workflow");
                 }
 
-                var usuarioWorkflow = await _usuarioWorkflowRepository.SolicitaEstructuraIdUsuarioWorkflowId(
+                var usuarioWorkflow = await TomarDatabaseCall.Run(diagnostic => _usuarioWorkflowRepository.SolicitaEstructuraIdUsuarioWorkflowId(
                     usuarioGestion.data.Relacion_Workflow,
-                    defaultDbAliasWorkflow);
+                    defaultDbAliasWorkflow, diagnostic));
                 if (!usuarioWorkflow.Success || usuarioWorkflow.Data == null || usuarioWorkflow.Data.idU_suario <= 0)
                 {
                     return Failure(
@@ -529,9 +519,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "Relacion_Workflow");
                 }
 
-                var grupo = await _gruposWorkflowRepository.SolicitaIdActividadRelacionadaGrupo(
+                var grupo = await TomarDatabaseCall.Run(diagnostic => _gruposWorkflowRepository.SolicitaIdActividadRelacionadaGrupo(
                     usuarioWorkflow.Data.Grupos_Workflow_Id_Grupo,
-                    defaultDbAliasWorkflow);
+                    defaultDbAliasWorkflow, diagnostic));
                 if (!grupo.Success || grupo.Data == null || grupo.Data.id_Actividad <= 0)
                 {
                     return Failure(
@@ -552,9 +542,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "ID_WF_FLUJOS_TRABAJO");
                 }
 
-                var actividadInicio = await _actividadInicioRepository.SolicitaDatosActividadInicioFlujoAsync(
+                var actividadInicio = await TomarDatabaseCall.Run(diagnostic => _actividadInicioRepository.SolicitaDatosActividadInicioFlujoAsync(
                     registro.IdFlujoTrabajo,
-                    defaultDbAliasWorkflow);
+                    defaultDbAliasWorkflow, diagnostic));
                 if (!actividadInicio.success || actividadInicio.data == null || actividadInicio.data.IdActividadFlujoTrabajo <= 0)
                 {
                     return Failure(
@@ -590,7 +580,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "idGabinete");
                 }
 
-                var result = await _registroTareaWorkflowRepository.RegistrarTareaWorkflowAsync(
+                var result = await TomarDatabaseCall.Run(diagnostic => _registroTareaWorkflowRepository.RegistrarTareaWorkflowAsync(
                     ruta.data.id_Ruta,
                     ruta.data.Nombre_Ruta,
                     idGabinete,
@@ -605,7 +595,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     0,
                     [],
                     DateTime.Now,
-                    defaultDbAliasWorkflow);
+                    defaultDbAliasWorkflow, diagnostic));
                 if (!result.success || result.data == null || result.data.idTareaWorkflow <= 0)
                 {
                     return Failure(
@@ -619,14 +609,17 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
                 return Success(result.data.idTareaWorkflow, requestId);
             }
-            catch
+            catch (DatabaseOperationDiagnosticException ex)
             {
-                return Failure(
-                    "RADICACION_TOMAR_PENDIENTE_WORKFLOW_ERROR",
-                    "Error inesperado preparando workflow.",
-                    "No fue posible preparar el flujo documental para tomar el radicado.",
-                    requestId,
-                    "workflow");
+                return TomarRadicadoPendienteErrors.Failure<long>(
+                    "RADICACION_TOMAR_PENDIENTE_WORKFLOW_ERROR", requestId, diagnostic: ex.Diagnostic);
+            }
+            catch (Exception ex)
+            {
+                var diagnostic=new DatabaseOperationDiagnostics();
+                diagnostic.Capture("recover-workflow", ex);
+                return TomarRadicadoPendienteErrors.Failure<long>(
+                    "RADICACION_TOMAR_PENDIENTE_WORKFLOW_ERROR", requestId, diagnostic: diagnostic);
             }
         }
 
@@ -635,7 +628,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             string defaultDbAliasWorkflow,
             string requestId)
         {
-            var rutas = await _rutaWorkflowService.SolicitaEstructuraRutaWorkflowAsync(defaultDbAliasWorkflow);
+            var rutas = await TomarDatabaseCall.Run(diagnostic => _rutaWorkflowService.SolicitaEstructuraRutaWorkflowAsync(defaultDbAliasWorkflow, diagnostic));
             if (!rutas.success || rutas.data == null || rutas.data.Count == 0)
             {
                 return Failure<SolicitaEstructuraRutaWorkflowDto>(
@@ -702,57 +695,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             string requestId,
             string? field = null,
             object[]? errors = null)
-        {
-            return new AppResponses<T>
-            {
-                success = false,
-                message = $"{Sanitize(message)}. Code={code}; requestId={requestId}",
-                data = default!,
-                errors = errors == null || errors.Length == 0
-                    ?
-                    [
-                        new AppError
-                        {
-                            Type = "Workflow",
-                            Code = code,
-                            Message = Sanitize(message),
-                            UserMessage = userMessage,
-                            Field = field
-                        }
-                    ]
-                    : errors,
-                meta = new AppMeta
-                {
-                    Status = "ERROR",
-                    RequestId = requestId,
-                    ResponseVersion = "1.0"
-                }
-            };
-        }
+            => TomarRadicadoPendienteErrors.Failure<T>(code, requestId, field, errors);
 
         private static string FirstCode(object[]? errors, string fallback)
         {
-            return errors?.OfType<AppError>().FirstOrDefault(e => !string.IsNullOrWhiteSpace(e.Code))?.Code ?? fallback;
+            return TomarRadicadoPendienteErrors.KnownCode(errors?.OfType<AppError>().FirstOrDefault(e => !string.IsNullOrWhiteSpace(e.Code))?.Code, fallback);
         }
 
-        private static string Sanitize(string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                return "Error sanitizado";
-            }
 
-            var sanitized = value.Replace("\r", " ").Replace("\n", " ");
-            if (sanitized.Contains("SELECT", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains("password", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains("Bearer ", StringComparison.OrdinalIgnoreCase)
-                || sanitized.Contains(" at ", StringComparison.OrdinalIgnoreCase))
-            {
-                return "Error sanitizado";
-            }
-
-            return sanitized;
-        }
     }
 }
