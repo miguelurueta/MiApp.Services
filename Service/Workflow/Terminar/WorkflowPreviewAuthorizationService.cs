@@ -14,7 +14,10 @@ public enum WorkflowPreviewAuthorizationStatus
 
 public sealed record WorkflowPreviewAuthorizationResult(
     WorkflowPreviewAuthorizationStatus Status,
-    WorkflowPreviewIdentity? Identity = null);
+    WorkflowPreviewIdentity? Identity = null)
+{
+    public WorkflowTerminationDiagnostic? Diagnostic { get; init; }
+}
 
 public interface IWorkflowPreviewAuthorizationService
 {
@@ -62,9 +65,10 @@ public sealed class WorkflowPreviewAuthorizationService(
         {
             throw;
         }
-        catch
+        catch (Exception exception)
         {
-            return new(WorkflowPreviewAuthorizationStatus.UnexpectedFailure);
+            return new(WorkflowPreviewAuthorizationStatus.UnexpectedFailure)
+            { Diagnostic = Errors.WorkflowTerminationDiagnostics.FromException(exception, WorkflowFailureOperation.ReadIdentity) };
         }
     }
 }

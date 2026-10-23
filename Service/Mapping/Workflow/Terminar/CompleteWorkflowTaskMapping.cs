@@ -11,6 +11,7 @@ namespace MiApp.Services.Service.Mapping.Workflow.Terminar;
 /// </summary>
 public static class WorkflowTerminationMappingContextKeys
 {
+    public const string RequestId = "workflowTermination.requestId";
     public const string TaskId = "workflowTermination.taskId";
     public const string WorkflowUserId = "workflowTermination.workflowUserId";
     public const string CompanyId = "workflowTermination.companyId";
@@ -35,7 +36,8 @@ public static class CompleteWorkflowTaskMapping
                 GetRequiredItem<WorkflowIdempotencyKey>(context, WorkflowTerminationMappingContextKeys.IdempotencyKey),
                 GetRequiredItem<WorkflowPayloadHash>(context, WorkflowTerminationMappingContextKeys.PayloadHash))
             {
-                CompanyId = GetRequiredItem<int>(context, WorkflowTerminationMappingContextKeys.CompanyId)
+                CompanyId = GetRequiredItem<int>(context, WorkflowTerminationMappingContextKeys.CompanyId),
+                RequestId = context.TryGetItems(out var items) && items.TryGetValue(WorkflowTerminationMappingContextKeys.RequestId, out var requestId) ? requestId as string : null
             });
 
         profile.CreateMap<CompleteWorkflowTaskResult, CompleteWorkflowTaskResponseDto>(MemberList.None)

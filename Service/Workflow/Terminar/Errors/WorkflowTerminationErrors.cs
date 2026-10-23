@@ -1,3 +1,4 @@
+using MiApp.Models.Models.Workflow.Terminar;
 using System.Text.RegularExpressions;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -43,19 +44,19 @@ public static class WorkflowTerminationErrorCatalog
         new Dictionary<CompleteWorkflowTaskServiceStatus, WorkflowTerminationErrorDescriptor>
         {
             [CompleteWorkflowTaskServiceStatus.ConfigurationIncomplete] = Create(ConfigurationIncomplete, "Configuration", "La configuracion de transiciones esta incompleta.", "No es posible determinar las transiciones disponibles. Solicite revisar la configuracion.", 409, "configuration_incomplete"),
-            [CompleteWorkflowTaskServiceStatus.InvalidRequest] = Create(RequestInvalid, "Validation", "La solicitud de terminaci?n no es v?lida.", "Revise la informaci?n de la solicitud e intente nuevamente.", 400, "invalid_request"),
-            [CompleteWorkflowTaskServiceStatus.AtomicityUnavailable] = Create(AtomicityUnavailable, "Technical", "La topolog?a at?mica no est? disponible.", "La terminaci?n no est? disponible temporalmente. Intente m?s tarde.", 503, "atomicity_unavailable"),
-            [CompleteWorkflowTaskServiceStatus.TaskNotFoundOrInactive] = Create(TaskNotFoundOrInactive, "Business", "La tarea no existe o no est? activa.", "La tarea ya no est? disponible para terminar.", 404, "task_not_available"),
+            [CompleteWorkflowTaskServiceStatus.InvalidRequest] = Create(RequestInvalid, "Validation", "La solicitud de terminación no es válida.", "Revise la información de la solicitud e intente nuevamente.", 400, "invalid_request"),
+            [CompleteWorkflowTaskServiceStatus.AtomicityUnavailable] = Create(AtomicityUnavailable, "Technical", "La topología atómica no está disponible.", "La terminación no está disponible temporalmente. Intente más tarde.", 503, "atomicity_unavailable"),
+            [CompleteWorkflowTaskServiceStatus.TaskNotFoundOrInactive] = Create(TaskNotFoundOrInactive, "Business", "La tarea no existe o no está activa.", "La tarea ya no está disponible para terminar.", 404, "task_not_available"),
             [CompleteWorkflowTaskServiceStatus.AccessDenied] = Create(AccessDenied, "Security", "El acceso a la tarea fue denegado.", "No tiene permisos para terminar esta tarea.", 403, "access_denied"),
-            [CompleteWorkflowTaskServiceStatus.ConnectorUnavailable] = Create(ConnectorUnavailable, "Business", "El conector no est? disponible.", "El destino seleccionado ya no est? disponible.", 409, "connector_unavailable"),
-            [CompleteWorkflowTaskServiceStatus.RuleValidationFailed] = Create(RuleValidationFailed, "Validation", "Las reglas de la transici?n no se cumplen.", "La tarea no cumple los requisitos para continuar.", 422, "rule_validation_failed"),
-            [CompleteWorkflowTaskServiceStatus.DeferredOperation] = Create(TransitionKindNotSupported, "Validation", "La operaci?n est? fuera del alcance de la transici?n Normal.", "La operaci?n solicitada no est? disponible para esta tarea.", 422, "transition_not_supported"),
-            [CompleteWorkflowTaskServiceStatus.ManagedDestinationUnavailable] = Create(ManagedDestinationUnavailable, "Business", "El destino gestionado no est? disponible.", "El destino de la terminaci?n ya no est? disponible. Intente nuevamente.", 409, "managed_destination_unavailable"),
-            [CompleteWorkflowTaskServiceStatus.ConcurrencyConflict] = Create(ConcurrencyConflict, "Business", "La tarea cambi? durante la transici?n.", "La tarea fue modificada por otra operaci?n. Actualice e intente nuevamente.", 409, "concurrency_conflict"),
+            [CompleteWorkflowTaskServiceStatus.ConnectorUnavailable] = Create(ConnectorUnavailable, "Business", "El conector no está disponible.", "El destino seleccionado ya no está disponible.", 409, "connector_unavailable"),
+            [CompleteWorkflowTaskServiceStatus.RuleValidationFailed] = Create(RuleValidationFailed, "Validation", "Las reglas de la transición no se cumplen.", "La tarea no cumple los requisitos para continuar.", 422, "rule_validation_failed"),
+            [CompleteWorkflowTaskServiceStatus.DeferredOperation] = Create(TransitionKindNotSupported, "Validation", "La operación está fuera del alcance de la transición Normal.", "La operación solicitada no está disponible para esta tarea.", 422, "transition_not_supported"),
+            [CompleteWorkflowTaskServiceStatus.ManagedDestinationUnavailable] = Create(ManagedDestinationUnavailable, "Business", "El destino gestionado no está disponible.", "El destino de la terminación ya no está disponible. Intente nuevamente.", 409, "managed_destination_unavailable"),
+            [CompleteWorkflowTaskServiceStatus.ConcurrencyConflict] = Create(ConcurrencyConflict, "Business", "La tarea cambi? durante la transición.", "La tarea fue modificada por otra operación. Actualice e intente nuevamente.", 409, "concurrency_conflict"),
             [CompleteWorkflowTaskServiceStatus.IdempotencyConflict] = Create(IdempotencyConflict, "Business", "La clave de idempotencia no coincide con la solicitud original.", "La solicitud ya fue usada con datos distintos.", 409, "idempotency_conflict"),
-            [CompleteWorkflowTaskServiceStatus.UnexpectedFailure] = Create(Unexpected, "Technical", "La transici?n no pudo completarse.", "No fue posible terminar la tarea. Intente nuevamente.", 500, "unexpected")
-            ,[CompleteWorkflowTaskServiceStatus.PreparationUnavailable] = Create(PreparationUnavailable, "Technical", "La preparaci?n de terminaci?n no est? disponible.", "La terminaci?n no est? disponible temporalmente. Intente m?s tarde.", 503, "preparation_unavailable")
-            ,[CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid] = Create(EventConfigurationInvalid, "Validation", "La configuraci?n de eventos de workflow no es v?lida.", "La transici?n no puede continuar por una configuraci?n de eventos pendiente de corregir.", 422, "event_configuration_invalid")
+            [CompleteWorkflowTaskServiceStatus.UnexpectedFailure] = Create(Unexpected, "Technical", "La transición no pudo completarse.", "No fue posible terminar la tarea. Intente nuevamente.", 500, "unexpected")
+            ,[CompleteWorkflowTaskServiceStatus.PreparationUnavailable] = Create(PreparationUnavailable, "Technical", "La preparaci?n de terminación no está disponible.", "La terminación no está disponible temporalmente. Intente más tarde.", 503, "preparation_unavailable")
+            ,[CompleteWorkflowTaskServiceStatus.EventConfigurationInvalid] = Create(EventConfigurationInvalid, "Validation", "La configuración de eventos de workflow no es válida.", "La transición no puede continuar por una configuración de eventos pendiente de corregir.", 422, "event_configuration_invalid")
             ,[CompleteWorkflowTaskServiceStatus.FinalActivityMissing] = Create(FinalActivityMissing, "Configuration", "La ruta no tiene una actividad final configurada.", "La ruta de la tarea no tiene una actividad final válida. Solicite revisar su configuración.", 422, "final_activity_missing")
             ,[CompleteWorkflowTaskServiceStatus.FinalActivityAmbiguous] = Create(FinalActivityAmbiguous, "Configuration", "La ruta tiene más de una actividad final configurada.", "La ruta de la tarea tiene una configuración final ambigua. Solicite revisarla.", 422, "final_activity_ambiguous")
             ,[CompleteWorkflowTaskServiceStatus.PreviewTokenInvalid] = Create(PreviewTokenInvalid, "Validation", "El token de preview no es válido.", "La información de la terminación venció o cambió. Intente nuevamente.", 409, "preview_token_invalid")
@@ -80,7 +81,7 @@ public static class WorkflowTerminationErrorCatalog
 
 public static partial class WorkflowTerminationErrorResponseFactory
 {
-    [GeneratedRegex("^[A-Za-z0-9_-]{8,96}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[A-Za-z0-9._-]{1,128}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeRequestId();
 
     public static AppResponses<T> Create<T>(
@@ -96,7 +97,7 @@ public static partial class WorkflowTerminationErrorResponseFactory
         }
 
         var descriptor = WorkflowTerminationErrorCatalog.Get(result.Status);
-        return new AppResponses<T>
+        var response = new AppResponses<T>
         {
             success = false,
             message = descriptor.Message,
@@ -116,12 +117,41 @@ public static partial class WorkflowTerminationErrorResponseFactory
             {
                 Status = descriptor.MetaStatus,
                 RequestId = NormalizeRequestId(requestId),
-                ResponseVersion = "1.0"
+                ResponseVersion = "1.0",
+                Metadata = result.Diagnostic is not null ? WorkflowTerminationDiagnostics.ToMetadata(result.Diagnostic)
+                    : new Dictionary<string, object?> { ["Stage"] = "validation", ["Operation"] = "validate-termination", ["TechnicalCode"] = descriptor.Code, ["TechnicalDetail"] = descriptor.Message }
             }
         };
+        response.errors = response.errors!.Concat(ProjectDetails(result.RuleViolations)).ToArray();
+        return response;
     }
 
-    private static string NormalizeRequestId(string? requestId)
+    private static IEnumerable<AppError> ProjectDetails(IReadOnlyList<ConnectorRuleViolation> violations)
+    {
+        var requirements = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["authorization"] = "autorización documental",
+            ["digitalSignatureAuthorization"] = "autorización de firma digital",
+            ["copyStructure"] = "copia de estructura documental",
+            ["assignCaseFile"] = "asignación al expediente",
+            ["digitalSignature"] = "firma digital",
+            ["completeStructureCopy"] = "copia completa de estructura documental"
+        };
+        foreach (var violation in violations.Where(v => requirements.ContainsKey(v.Rule)
+                && v.Code is "WORKFLOW_RULE_VALIDATION_FAILED" or "WORKFLOW_TRANSITION_CONFIGURATION_INCOMPLETE")
+            .OrderBy(v => v.Rule, StringComparer.Ordinal)
+            .ThenBy(v => v.Code == "WORKFLOW_TRANSITION_CONFIGURATION_INCOMPLETE" ? 0 : 1)
+            .GroupBy(v => v.Rule, StringComparer.Ordinal).Select(g => g.First()).Take(6))
+        {
+            var description = violation.Code == "WORKFLOW_TRANSITION_CONFIGURATION_INCOMPLETE"
+                ? $"Solicite revisar el validador del requisito de {requirements[violation.Rule]}."
+                : $"Complete el requisito de {requirements[violation.Rule]} antes de terminar la tarea.";
+            yield return new AppError { Type = "Validation", Code = violation.Code, Field = violation.Rule,
+                Message = description, UserMessage = description };
+        }
+    }
+
+    public static string NormalizeRequestId(string? requestId)
     {
         var candidate = requestId?.Trim();
         return candidate is not null && SafeRequestId().IsMatch(candidate)

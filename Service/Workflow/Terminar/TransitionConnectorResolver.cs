@@ -18,6 +18,11 @@ public sealed class TransitionConnectorResolver(
         TransitionResolutionContext context, CancellationToken cancellationToken)
     {
         var result = await ResolveSelectionAsync(context, cancellationToken).ConfigureAwait(false);
+        if (result.Status == TransitionConnectorSelectionStatus.UnexpectedFailure)
+        {
+            var diagnostic = result.Diagnostic ?? new WorkflowTerminationDiagnostic(WorkflowFailureOperation.ReadConnectors);
+            throw new WorkflowPersistenceFailureException(diagnostic.Operation, failureCause: diagnostic.Cause);
+        }
         return result.Status == TransitionConnectorSelectionStatus.Success ? result.Connectors : [];
     }
 
@@ -38,7 +43,7 @@ public sealed class TransitionConnectorResolver(
                     WorkflowPreviewAuthorizationStatus.Denied => TransitionConnectorSelectionStatus.AccessDenied,
                     WorkflowPreviewAuthorizationStatus.ConfigurationIncomplete => TransitionConnectorSelectionStatus.ConfigurationIncomplete,
                     _ => TransitionConnectorSelectionStatus.UnexpectedFailure
-                });
+                }) with { Diagnostic = authorization.Diagnostic };
             var identity = authorization.Identity;
             if (identity is null || identity.ManagementUserId <= 0 || identity.WorkflowUserId <= 0
                 || identity.WorkflowGroupId <= 0 || identity.WorkflowRouteId <= 0
@@ -124,9 +129,10 @@ public sealed class TransitionConnectorResolver(
             return new(TransitionConnectorSelectionStatus.Success, source, normalized);
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception)
+        catch (Exception exception)
         {
-            return Failure(TransitionConnectorSelectionStatus.UnexpectedFailure);
+            return Failure(TransitionConnectorSelectionStatus.UnexpectedFailure) with
+            { Diagnostic = Errors.WorkflowTerminationDiagnostics.FromException(exception, WorkflowFailureOperation.ReadConnectors) };
         }
     }
 
