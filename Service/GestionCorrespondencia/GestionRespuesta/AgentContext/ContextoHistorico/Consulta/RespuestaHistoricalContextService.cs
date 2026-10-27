@@ -1,3 +1,5 @@
+using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.Comun;
+using MiApp.Repository.Repositorio.GestionCorrespondencia.GestionRespuesta.AgentContext.Comun;
 using System.Text.Json;
 using MiApp.DTOs.DTOs.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -17,21 +19,49 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private const int TramiteOnlyMaxDocumentos = 10;
 
         private readonly IRespuestaHistoricalContextReadRepository _repository;
+        private readonly IAgentContextHistoricalAdapter? _adapter;
         private readonly ILogger<RespuestaHistoricalContextService> _logger;
 
         public RespuestaHistoricalContextService(
             IRespuestaHistoricalContextReadRepository repository,
-            ILogger<RespuestaHistoricalContextService> logger)
+            ILogger<RespuestaHistoricalContextService> logger, IAgentContextHistoricalAdapter? adapter = null)
         {
+            _adapter = adapter;
             _repository = repository;
             _logger = logger;
         }
 
         public async Task<AppResponses<RespuestaHistoricalContextResponseDto>> GetContextAsync(
-            RespuestaHistoricalContextRequestDto? request,
-            string defaultDbAlias,
-            int usuarioId,
-            string requestId)
+            RespuestaHistoricalContextRequestDto? request, string defaultDbAlias, int usuarioId, string requestId)
+        {
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            var docs = new List<RespuestaHistoricalDocumentReadModel>();
+            AppResponses<RespuestaHistoricalContextResponseDto> result;
+            try
+            {
+                if (_adapter?.Enabled == true) await _adapter.AuthorizeAsync([], defaultDbAlias);
+                result = await GetLegacyContextAsync(request, defaultDbAlias, usuarioId, requestId, rows => docs = rows);
+                if (_adapter?.Enabled == true && result.success)
+                    result.data.AgentContext = await _adapter.AdaptAsync(result.data, docs, defaultDbAlias, usuarioId);
+            }
+            catch (Exception cause)
+            {
+                result = Failure(RespuestaHistoricalContextErrorCatalog.Unexpected, requestId, string.Empty,
+                    [new AgentContextReadDiagnostic { Cause = cause, Operation = "adapt-context" }]);
+            }
+            if (_adapter?.Enabled == true && !result.success)
+                result.data.AgentContext = new() { RequestId = requestId, ContextRequestId = Guid.NewGuid().ToString("D"),
+                    ContextStatus = "failed", MissingData = ["No fue posible entregar contexto verificable."] };
+            if (!result.success)
+                _logger.LogWarning("Context failure requestId={RequestId} stage={Stage} operation={Operation} errorCode={ErrorCode} metaStatus={MetaStatus} durationMs={DurationMs} usuarioId={UsuarioId}",
+                    requestId, "context-read", result.meta?.Metadata?.GetValueOrDefault("Operation"),
+                    result.errors?.OfType<MiApp.DTOs.DTOs.Errors.AppError>().FirstOrDefault()?.Code, result.meta?.Status, elapsed.ElapsedMilliseconds, usuarioId);
+            return result;
+        }
+
+        private async Task<AppResponses<RespuestaHistoricalContextResponseDto>> GetLegacyContextAsync(
+            RespuestaHistoricalContextRequestDto? request, string defaultDbAlias, int usuarioId, string requestId,
+            Action<List<RespuestaHistoricalDocumentReadModel>> capture)
         {
             var startedAt = DateTime.UtcNow;
             try
@@ -74,8 +104,15 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 }
 
                 var documents = documentResult.data ?? [];
+                if (_adapter?.Enabled == true)
+                {
+                    var selected = await _adapter.AuthorizeAsync(documents, defaultDbAlias);
+                    if (selected.Count != documents.Count || contextRows.Any(c => !selected.Any(d => d.IdRespuestaRadicado == c.IdRespuestaRadicado))) throw new UnauthorizedAccessException();
+                    documents = selected;
+                }
+                capture(documents);
                 response.Respuestas = contextRows.Select(x => MapContextItem(x, request!.IncluirResumen)).ToList();
-                response.Documentos = documents.Select(x => MapDocument(x, request!.IncluirResumen, request!.IncluirFragmentos)).ToList();
+                response.Documentos = documents.Select(x => MapDocument(x, request!.IncluirResumen, request!.IncluirFragmentos, _adapter?.Enabled == true)).ToList();
                 response.Fuentes = BuildSources(response.Respuestas, response.Documentos, response.Limits.Truncated);
                 response.SourceCoverage.RespuestasEncontradas = response.Respuestas.Count;
                 response.SourceCoverage.DocumentosEncontrados = response.Documentos.Count;
@@ -124,8 +161,8 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 return Failure(
                     RespuestaHistoricalContextErrorCatalog.Unexpected,
                     requestId,
-                    RespuestaHistoricalContextErrorResponseFactory.Sanitize(ex.Message),
-                    null);
+                    string.Empty,
+                    [new AgentContextReadDiagnostic { Cause = ex, Operation = "read-context" }]);
             }
         }
 
@@ -264,14 +301,14 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         private static RespuestaHistoricalDocumentContextDto MapDocument(
             RespuestaHistoricalDocumentReadModel row,
             bool incluirResumen,
-            bool incluirFragmentos)
+            bool incluirFragmentos, bool commonEnabled = false)
         {
-            var fragmentos = incluirFragmentos ? ParseFragments(row.FragmentsJson) : [];
+            var fragmentos = incluirFragmentos ? ParseFragments(row.FragmentsJson, commonEnabled) : [];
             return new RespuestaHistoricalDocumentContextDto
             {
                 SourceId = $"documento:{row.Id}",
                 StableSourceId = row.StableSourceId,
-                FragmentId = fragmentos.Count > 0 ? BuildFragmentId(row.StableSourceId, row.Id, 1) : null,
+                FragmentId = fragmentos.Count > 0 ? (commonEnabled ? PersistedFragmentId(row.FragmentsJson) : BuildFragmentId(row.StableSourceId, row.Id, 1)) : null,
                 IdRespuestaRadicado = row.IdRespuestaRadicado,
                 SourceType = row.SourceType,
                 IdDocumento = row.IdDocumento,
@@ -365,7 +402,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             }
         }
 
-        private static List<string> ParseFragments(string? fragmentsJson)
+        private static List<string> ParseFragments(string? fragmentsJson, bool structured = false)
         {
             if (string.IsNullOrWhiteSpace(fragmentsJson))
             {
@@ -374,12 +411,38 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
 
             try
             {
-                return JsonSerializer.Deserialize<List<string>>(fragmentsJson) ?? [];
+                if (!structured) return JsonSerializer.Deserialize<List<string>>(fragmentsJson) ?? [];
+                using var json = JsonDocument.Parse(fragmentsJson);
+                var result = new List<string>();
+                if (json.RootElement.ValueKind != JsonValueKind.Array) return result;
+                foreach (var item in json.RootElement.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String) { result.Add(item.GetString()!); continue; }
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    foreach (var property in item.EnumerateObject())
+                        if (property.Name.Equals("Text", StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.String)
+                            result.Add(property.Value.GetString()!);
+                }
+                return result;
             }
             catch
             {
                 return [];
             }
+        }
+
+        private static string? PersistedFragmentId(string? value)
+        {
+            try {
+                using var json = JsonDocument.Parse(value ?? "[]");
+                if (json.RootElement.ValueKind != JsonValueKind.Array) return null;
+                foreach (var item in json.RootElement.EnumerateArray())
+                    if (item.ValueKind == JsonValueKind.Object)
+                        foreach (var property in item.EnumerateObject())
+                            if (property.Name.Equals("FragmentId", StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.String)
+                                return property.Value.GetString();
+            } catch (JsonException) { }
+            return null;
         }
 
         private static string BuildFragmentId(string? stableSourceId, long id, int index)
