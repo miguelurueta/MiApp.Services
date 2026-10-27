@@ -171,7 +171,7 @@ public sealed class StorageProcessingAdmissionService(
         if (!(mode == "enabled" || mode == "inherit" && basePolicy?.Mode == "enabled"))
             return policyResolver.Resolve(basePolicy, cabinetPolicy, null, null);
         var profileKey = cabinetPolicy?.ProfileKey ?? basePolicy?.ProfileKey;
-        var profile = await configurations.GetActiveProfileAsync(identity.Scope.Alias, "stored_document", extension.TrimStart('.').ToLowerInvariant(), profileKey);
+        var profile = await configurations.GetActiveProfileAsync(identity.Scope.Alias, MiApp.Services.Service.DocumentProcessing.Core.OcrDocumentProcessorAdapter.ResolveOcrSourceKind(extension), extension.TrimStart('.').ToLowerInvariant(), profileKey);
         var engine = profile is null ? null : await configurations.GetActiveEngineAsync(identity.Scope.Alias, profile.EngineConfigId);
         return policyResolver.Resolve(basePolicy, cabinetPolicy, profile, engine);
     }

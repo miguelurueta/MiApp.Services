@@ -836,7 +836,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             };
         }
 
-        private static string ResolveOcrSourceKind(string fileExtension)
+        internal static string ResolveOcrSourceKind(string fileExtension)
         {
             var normalized = fileExtension.Trim().TrimStart('.').ToLowerInvariant();
             return normalized switch
