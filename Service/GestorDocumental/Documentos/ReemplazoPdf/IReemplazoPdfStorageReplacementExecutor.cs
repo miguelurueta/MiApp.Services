@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.GestorDocumental.Common.Audit;
 using MiApp.Repository.Repositorio.GestorDocumental.Common.Audit;
@@ -13,6 +14,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
 
     public sealed class ReemplazoPdfStorageReplacementExecutor : IReemplazoPdfStorageReplacementExecutor
     {
+        private readonly IStorageProcessingAdmissionService? _processing;
         private readonly IStorageUploadPathResolver _uploadPathResolver;
         private readonly ILogDocuarchiRepository _replacementLogRepository;
         private readonly ILogger<ReemplazoPdfStorageReplacementExecutor> _logger;
@@ -20,8 +22,10 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
         public ReemplazoPdfStorageReplacementExecutor(
             IStorageUploadPathResolver uploadPathResolver,
             ILogDocuarchiRepository replacementLogRepository,
-            ILogger<ReemplazoPdfStorageReplacementExecutor> logger)
+            ILogger<ReemplazoPdfStorageReplacementExecutor> logger,
+            IStorageProcessingAdmissionService? processing = null)
         {
+            _processing = processing;
             _uploadPathResolver = uploadPathResolver;
             _replacementLogRepository = replacementLogRepository;
             _logger = logger;
@@ -46,6 +50,9 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ReemplazoPdf
             Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
             File.Copy(targetFile, backupPath, overwrite: false);
             File.Copy(replacementFile, targetFile, overwrite: true);
+
+            if (_processing is not null)
+                await _processing.RevalidateAfterMutationAsync(command.DefaultDbAlias, command.NombreGabinete, command.IdDocumento, command.RequestId);
 
             var replacedHash = await ComputeSha256Async(targetFile);
             if (!string.Equals(replacedHash, newHash, StringComparison.OrdinalIgnoreCase))

@@ -30,6 +30,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
         private const int DefaultChunkReadPageSize = 100;
         private const int MaxChunkReadPageSize = 200;
 
+        private readonly MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? _storageProcessing;
         private readonly IDocumentProcessingRepository _documentProcessingRepository;
         private readonly IOcrArtifactRepository _artifactRepository;
         private readonly IOcrTextChunkRepository _chunkRepository;
@@ -41,8 +42,10 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
             IOcrArtifactRepository artifactRepository,
             IOcrTextChunkRepository chunkRepository,
             IOptions<RespuestaHistoricalOcrOptions> options,
-            ILogger<DocumentProcessingOcrTextReadService> logger)
+            ILogger<DocumentProcessingOcrTextReadService> logger,
+            MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? storageProcessing = null)
         {
+            _storageProcessing = storageProcessing;
             _documentProcessingRepository = documentProcessingRepository;
             _artifactRepository = artifactRepository;
             _chunkRepository = chunkRepository;
@@ -291,6 +294,13 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
                 return ResolvedOcrJob.Fail("DOCPROC_OCR_PROCESSOR_JOB_REQUIRED", "El job Document Processing no tiene ocrJobId asociado.");
             }
 
+            if (_storageProcessing != null && !string.IsNullOrWhiteSpace(job.StoredGabinete) && job.StoredIdDocumento is > 0) {
+                try {
+                    if (!await _storageProcessing.IsCurrentAsync(defaultDbAlias, job.StoredGabinete, job.StoredIdDocumento.Value, job.Id))
+                        return ResolvedOcrJob.Fail("DOCPROC_OCR_CONTENT_NOT_CURRENT", "No se puede verificar la vigencia del contenido documental.");
+                }
+                catch { return ResolvedOcrJob.Fail("DOCPROC_OCR_CONTENT_NOT_CURRENT", "No se puede verificar la vigencia del contenido documental."); }
+            }
             return new ResolvedOcrJob
             {
                 Success = true,

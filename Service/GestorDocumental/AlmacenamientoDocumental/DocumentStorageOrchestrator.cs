@@ -34,6 +34,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
     public sealed class DocumentStorageOrchestrator : IDocumentStorageOrchestrator
     {
         private static readonly ConcurrentDictionary<long, SemaphoreSlim> ExpedienteLocks = new();
+        private readonly MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? _processingAdmission;
         private readonly ILogger<DocumentStorageOrchestrator> _logger;
         private readonly IStorageValidationPipeline _validationPipeline;
         private readonly IStorageDocumentMetadataAnalyzer _metadataAnalyzer;
@@ -75,8 +76,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             IStorageIdentityReservationCoordinator identityReservationCoordinator,
             IStorageTransactionCoordinator transactionCoordinator,
             IStoragePhysicalPhaseExecutor physicalPhaseExecutor,
-            IStorageDbCompensationService storageDbCompensationService)
+            IStorageDbCompensationService storageDbCompensationService,
+            MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? processingAdmission = null)
         {
+            _processingAdmission = processingAdmission;
             _logger = logger;
             _validationPipeline = validationPipeline;
             _metadataAnalyzer = metadataAnalyzer;
@@ -176,6 +179,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                             throw new StorageTransactionException("No fue posible reservar identidad de almacenamiento");
                         }
 
+                        if (_processingAdmission != null) {
+                            try { await _processingAdmission.PrepareAsync(context, reservation); }
+                            catch (Exception admissionFailure) {
+                                // The identity has already been reserved. Enter the existing compensation catch.
+                                throw new StorageTransactionException("No fue posible preparar la admisión documental", admissionFailure);
+                            }
+                        }
+
                         var storagePerfContext = perfContext.WithStorageIdentity(
                             reservation.Identity.IdAlmacen,
                             reservation.Identity.Disco,
@@ -209,6 +220,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                                 throw new StoragePhysicalException("La fase física no finalizó correctamente");
                             }
 
+                            if (_processingAdmission != null) {
+                                try { await _processingAdmission.ConfirmAsync(context); }
+                                catch { _logger.LogWarning("StorageProcessing requestId={RequestId} stage={Stage} operation={Operation} errorCode={ErrorCode}",
+                                    context.RequestId, "confirmation", "Confirm", "STORAGE_PROCESSING_CONFIRMATION_PENDING"); }
+                            }
+
                             _logger.LogInformation(
                                 "Orchestrator completado requestId={RequestId} idAlmacen={IdAlmacen} estado={Estado}",
                                 context.RequestId,
@@ -239,7 +256,21 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
             catch (StoragePhysicalException ex) when (transactionResult != null && transactionResult.Success)
             {
+                for (Exception? cause = ex; cause is not null; cause = cause.InnerException) {
+                    if (cause.Data.Contains("StorageProcessingCancellationBlocked")) {
+                        ex.Data["StorageCompensationStatus"] = "Pending";
+                        throw; // Preserve document/bytes while durable exclusion is unavailable.
+                    }
+                }
                 var compensationPlan = BuildDbCompensationPlan(context, transactionResult);
+                if (_processingAdmission != null) {
+                    try { await _processingAdmission.CancelAsync(context); }
+                    catch {
+                        ex.Data["StorageCompensationStatus"] = "Pending";
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+                    }
+                }
+                try {
                 var compensationResult = await StorageStageTimer.MeasureAsync(
                     _logger,
                     "orchestrator.compensation",
@@ -250,7 +281,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     () => _storageDbCompensationService.ExecuteAsync(compensationPlan));
 
                 _logger.LogWarning(
-                    ex,
                     "Fallo físico post-commit requestId={RequestId} idAlmacen={IdAlmacen} compensationEstado={CompensationEstado} compensationDuracionMs={CompensationDuracionMs}",
                     context.RequestId,
                     transactionResult.IdentityReservation.Identity.IdAlmacen,
@@ -259,6 +289,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
 
                 ex.Data["StorageCompensationStatus"] = compensationResult.Estado.ToString();
                 ex.Data["StorageCompensationError"] = compensationResult.ErrorMessage;
+                } catch (Exception secondary) {
+                    ex.Data["StorageCompensationStatus"] = "FAILED";
+                    ex.Data["StorageCompensationSecondary"] = secondary;
+                }
                 throw;
             }
             catch (StorageTransactionException ex) when (reservation != null && transactionResult == null)
@@ -278,7 +312,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                         () => _storageDbCompensationService.ExecuteAsync(compensationPlan));
 
                     _logger.LogWarning(
-                        ex,
                         "Fallo transaccional post-reserva requestId={RequestId} idAlmacen={IdAlmacen} compensationEstado={CompensationEstado} compensationDuracionMs={CompensationDuracionMs}",
                         context.RequestId,
                         reservation.Identity.IdAlmacen,
@@ -291,12 +324,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 catch (Exception compensationEx)
                 {
                     _logger.LogError(
-                        compensationEx,
                         "Compensacion fallo para reserva confirmada requestId={RequestId} idAlmacen={IdAlmacen}",
                         context.RequestId,
                         reservation.Identity.IdAlmacen);
                     ex.Data["StorageCompensationStatus"] = "FAILED";
-                    ex.Data["StorageCompensationError"] = compensationEx.Message;
+                    ex.Data["StorageCompensationSecondary"] = compensationEx;
                 }
 
                 throw;
@@ -304,7 +336,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             catch (StorageException ex)
             {
                 _logger.LogError(
-                    ex,
                     "Orchestrator fallo controlado requestId={RequestId} nombreGabinete={NombreGabinete}",
                     context.RequestId,
                     context.NombreGabinete);
@@ -313,7 +344,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             catch (Exception ex)
             {
                 _logger.LogError(
-                    ex,
                     "Orchestrator fallo no controlado requestId={RequestId} nombreGabinete={NombreGabinete}",
                     context.RequestId,
                     context.NombreGabinete);
@@ -388,7 +418,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 {
                     var delayMs = 100 * attempt;
                     _logger.LogWarning(
-                        ex,
                         "Transaccion documental reintentable requestId={RequestId} idAlmacen={IdAlmacen} attempt={Attempt} nextDelayMs={DelayMs}",
                         context.RequestId,
                         reservation.Identity.IdAlmacen,
