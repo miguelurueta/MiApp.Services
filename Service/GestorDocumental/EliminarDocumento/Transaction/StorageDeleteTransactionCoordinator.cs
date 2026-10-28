@@ -1,4 +1,5 @@
 using System;
+using MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -18,6 +19,7 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 {
     public sealed class StorageDeleteTransactionCoordinator : IStorageDeleteTransactionCoordinator
     {
+        private readonly IStorageProcessingAdmissionService? _processing;
         private const int ResponseAttachmentGabineteMaxLength = 10;
         private const int ResponseAttachmentArchivoMaxLength = 120;
         private readonly IDbConnectionFactory _dbConnectionFactory;
@@ -33,8 +35,10 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
             IWorkflowDeleteRelationRepository workflowRelationRepository,
             IStorageRouteRepository routeRepository,
             IStorageFolderLegacyPolicy folderPolicy,
-            ILogger<StorageDeleteTransactionCoordinator> logger)
+            ILogger<StorageDeleteTransactionCoordinator> logger,
+            IStorageProcessingAdmissionService? processing = null)
         {
+            _processing = processing;
             _dbConnectionFactory = dbConnectionFactory;
             _writeRepository = writeRepository;
             _workflowRelationRepository = workflowRelationRepository;
@@ -648,6 +652,8 @@ namespace MiApp.Services.Service.GestorDocumental.EliminarDocumento.Transaction
 
                 transaction.Commit();
                 workflowTransaction?.Commit();
+                if (_processing is not null)
+                    await _processing.RevalidateAfterMutationAsync(context.DefaultDbAlias, snapshot.NombreGabinete, snapshot.IdAlmacen, requestId);
 
                 _logger.LogInformation(
                     "Delete DB transaction committed requestId={RequestId} usuarioId={UsuarioId} idAlmacen={IdAlmacen} gabinete={Gabinete} idRespuestaRadicado={IdRespuestaRadicado} attachmentRowsFound={AttachmentRowsFound} attachmentRowsDeleted={AttachmentRowsDeleted} attachmentCleanupExecuted={AttachmentCleanupExecuted} attachmentCleanupFailed={AttachmentCleanupFailed} durationMs={DurationMs}",

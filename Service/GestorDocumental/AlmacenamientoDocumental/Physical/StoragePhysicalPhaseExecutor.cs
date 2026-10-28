@@ -29,6 +29,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
 {
     public sealed class StoragePhysicalPhaseExecutor : IStoragePhysicalPhaseExecutor
     {
+        private readonly MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? _processingAdmission;
         private readonly IStoragePlanBuilder _storagePlanBuilder;
         private readonly IStorageXmlBuilder _storageXmlBuilder;
         private readonly IStorageFileWriter _storageFileWriter;
@@ -46,8 +47,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             IStorageCompensationManager compensationManager,
             ILogger<StoragePhysicalPhaseExecutor> logger,
             IExpedienteIndiceXmlService? expedienteIndiceXmlService = null,
-            IStorageLargeUploadService? largeUploadService = null)
+            IStorageLargeUploadService? largeUploadService = null,
+            MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? processingAdmission = null)
         {
+            _processingAdmission = processingAdmission;
             _storagePlanBuilder = storagePlanBuilder;
             _storageXmlBuilder = storageXmlBuilder;
             _storageFileWriter = storageFileWriter;
@@ -142,12 +145,24 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             }
             catch (Exception ex)
             {
+                var cancellationConfirmed = true;
+                if (_processingAdmission != null) {
+                    try { await _processingAdmission.CancelAsync(context); }
+                    catch { cancellationConfirmed = false; ex.Data["StorageProcessingCancellationBlocked"] = true; }
+                }
+                // If cancellation cannot be fenced durably, retain content for reconciliation instead of deleting dispatchable bytes.
+                if (cancellationConfirmed) {
+                try {
                 await StorageStageTimer.MeasureAsync(
                     _logger,
                     "physical.compensation",
                     perfContext,
                     () => _compensationManager.ExecuteAsync(compensationPlan, context.RequestId));
-                _logger.LogError(ex, "error fase fisica requestId={RequestId}", context.RequestId);
+                } catch (Exception secondary) {
+                    ex.Data["StoragePhysicalCompensationSecondary"] = secondary;
+                }
+                }
+                _logger.LogError("error fase fisica requestId={RequestId}", context.RequestId);
 
                 throw ex as StoragePhysicalException
                       ?? new StoragePhysicalException("Error en fase física (FileSystem/XML)", ex);
@@ -206,7 +221,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
             catch (Exception ex)
             {
                 _logger.LogError(
-                    ex,
                     "error post-commit xml indice expediente requestId={RequestId} idAlmacen={IdAlmacen}",
                     context.RequestId,
                     identity.IdAlmacen);
@@ -252,7 +266,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physi
                 catch (Exception ex)
                 {
                     _logger.LogWarning(
-                        ex,
                         "No fue posible limpiar upload temporal consumido requestId={RequestId} rutaTemporalId={RutaTemporalId} archivoTemporalId={ArchivoTemporalId} usuarioId={UsuarioId}",
                         context.RequestId,
                         context.RutaTemporalId,

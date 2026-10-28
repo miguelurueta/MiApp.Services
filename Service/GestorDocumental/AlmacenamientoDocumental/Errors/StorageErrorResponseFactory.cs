@@ -99,6 +99,53 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
             };
         }
 
+        public static AppResponses<T?> BuildFromException<T>(string code, string? requestId, string stage, Exception exception)
+        {
+            // Preserve the public error code/message meaning; only controlled available causes are projected.
+            var response = Build<T>(code, requestId, stage);
+            var metadata = new Dictionary<string, object?> { ["Stage"] = stage, ["Operation"] = "StoreDocument" };
+            var known = KnownCause(exception);
+            metadata["TechnicalCode"] = known.Code;
+            metadata["TechnicalDetail"] = known.Detail is null ? null : Sanitize(known.Detail);
+            metadata["CompensationFailed"] = HasSecondary(exception);
+            response.meta!.Metadata = metadata;
+            return response;
+        }
+        public static (string? Code, string? Detail) KnownCause(Exception exception)
+        {
+            for (Exception? current = exception; current is not null; current = current.InnerException) {
+                if (current is MiApp.Models.Models.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.StorageProcessingException processing) {
+                    var detail = processing.Code switch {
+                        "STORAGE_PROCESSING_DUPLICATE" => "Conflicto de unicidad al registrar el procesamiento.",
+                        "STORAGE_PROCESSING_REVISION_CONFLICT" => "La revisión del procesamiento cambió durante la operación.",
+                        "STORAGE_PROCESSING_PHYSICAL_CHANGED" => "El conjunto físico difiere de la versión esperada.",
+                        "STORAGE_PROCESSING_PHYSICAL_INCOMPLETE" => "El conjunto físico requerido no está completo.",
+                        "STORAGE_PROCESSING_PROFILE_INVALID" => "El perfil de procesamiento configurado no es válido o está inactivo.",
+                        "STORAGE_PROCESSING_SCOPE_MISSING" => "No existe un ámbito de procesamiento configurado para la base.",
+                        _ => null
+                    };
+                    if (detail is not null) return (processing.Code, detail);
+                }
+                if (current.GetType().FullName is "MySql.Data.MySqlClient.MySqlException" or "MySqlConnector.MySqlException") {
+                    var number = current.GetType().GetProperty("Number")?.GetValue(current);
+                    var detail = number is int n ? n switch {
+                        1062 => "La base de datos rechazó una clave duplicada.",
+                        1146 => "No existe una tabla requerida por la operación.",
+                        1205 => "Se agotó el tiempo de espera por un bloqueo en la base de datos.",
+                        1213 => "La base de datos detectó un conflicto de bloqueos.",
+                        _ => null
+                    } : null;
+                    if (detail is not null) return ("MYSQL_" + number, detail);
+                }
+            }
+            return (null, null); // Unknown is not a generic code presented as a precise cause.
+        }
+        private static bool HasSecondary(Exception exception)
+        {
+            for (Exception? current = exception; current is not null; current = current.InnerException)
+                if (current.Data.Contains("StorageCompensationSecondary") || current.Data.Contains("StoragePhysicalCompensationSecondary")) return true;
+            return false;
+        }
         public static string EnsureRequestId(string? requestId)
         {
             return string.IsNullOrWhiteSpace(requestId)

@@ -128,7 +128,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Obser
             long durationMs)
         {
             logger.LogError(
-                exception,
                 "StoragePerfError requestId={RequestId} stage={Stage} durationMs={DurationMs} nombreGabinete={NombreGabinete} usuarioId={UsuarioId} idAlmacen={IdAlmacen} idExpediente={IdExpediente}",
                 context.RequestId,
                 stage,

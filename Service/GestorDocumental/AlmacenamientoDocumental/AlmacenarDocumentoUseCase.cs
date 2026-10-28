@@ -223,7 +223,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     StorageErrorCatalog.TransactionFailed,
                     "error",
                     stopwatch.ElapsedMilliseconds);
-                return Error(StorageErrorCatalog.TransactionFailed, requestId, "transaction", ex.Message);
+                return StorageErrorResponseFactory.BuildFromException<AlmacenarDocumentoResponse>(StorageErrorCatalog.TransactionFailed, requestId, "transaction", ex);
             }
             catch (StoragePhysicalException ex)
             {
@@ -239,7 +239,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     code,
                     "error",
                     stopwatch.ElapsedMilliseconds);
-                return Error(code, requestId, "physical", ex.Message);
+                return StorageErrorResponseFactory.BuildFromException<AlmacenarDocumentoResponse>(code, requestId, "physical", ex);
             }
             catch (Exception ex)
             {
@@ -251,7 +251,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     StorageErrorCatalog.UnexpectedError,
                     "error",
                     stopwatch.ElapsedMilliseconds);
-                return Error(StorageErrorCatalog.UnexpectedError, requestId, "storage", ex.Message);
+                return StorageErrorResponseFactory.BuildFromException<AlmacenarDocumentoResponse>(StorageErrorCatalog.UnexpectedError, requestId, "storage", ex);
             }
         }
 
@@ -541,8 +541,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             long durationMs)
         {
             _logger.LogError(
-                exception,
-                "Storage error requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete} fase={Fase} errorCode={ErrorCode} metaStatus={MetaStatus} durationMs={DurationMs}",
+                "Storage error requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete} operation=StoreDocument stage={Stage} errorCode={ErrorCode} metaStatus={MetaStatus} durationMs={DurationMs}",
                 requestId,
                 usuarioId,
                 nombreGabinete,

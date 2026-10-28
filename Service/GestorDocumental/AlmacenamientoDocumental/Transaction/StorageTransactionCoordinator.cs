@@ -55,6 +55,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
         };
         private const int MaxAnexoRespuestaNombreArchivoLength = 120;
 
+        private readonly MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? _processingAdmission;
         private readonly IDbConnectionFactory _dbConnectionFactory;
         private readonly IStorageIdentityAllocator _identityAllocator;
         private readonly IStorageDiskQuotaRepository _storageDiskQuotaRepository;
@@ -100,8 +101,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             IRespuestaRadicadoAnexoWriteRepository? respuestaRadicadoAnexoWriteRepository = null,
             IStorageAnexoRespuestaValidator? anexoRespuestaValidator = null,
             IStorageAnexoRespuestaErrorFactory? anexoRespuestaErrorFactory = null,
-            IStorageAnexoRespuestaMutationReportBuilder? anexoRespuestaMutationReportBuilder = null)
+            IStorageAnexoRespuestaMutationReportBuilder? anexoRespuestaMutationReportBuilder = null,
+            MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud.IStorageProcessingAdmissionService? processingAdmission = null)
         {
+            _processingAdmission = processingAdmission;
             _dbConnectionFactory = dbConnectionFactory;
             _identityAllocator = identityAllocator;
             _storageDiskQuotaRepository = storageDiskQuotaRepository;
@@ -262,6 +265,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     perfContext,
                     () => TryInsertAnexoRespuestaAsync(context, reservation, connection, transaction));
 
+                if (_processingAdmission != null)
+                    await _processingAdmission.EnlistAsync(context, connection, transaction);
+
                 StorageStageTimer.Measure(
                     _logger,
                     "transaction.commit",
@@ -310,13 +316,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 catch (Exception rollbackEx)
                 {
                     _logger.LogWarning(
-                        rollbackEx,
                         "Rollback fallo requestId={RequestId}",
                         context.RequestId);
                 }
 
                 _logger.LogError(
-                    ex,
                     "Error transaccional requestId={RequestId} diskUsageUpdated={DiskUsageUpdated} workflowLogInserted={WorkflowLogInserted}",
                     context.RequestId,
                     diskUsageUpdated,
@@ -569,7 +573,6 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     : StorageAnexoRespuestaErrorCatalog.InsertFailed;
 
                 _logger.LogError(
-                    ex,
                     "anexo respuesta insert fallo requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} errorCode={ErrorCode} durationMs={DurationMs} mutationStep={MutationStep}",
                     context.RequestId,
                     idAlmacen,
