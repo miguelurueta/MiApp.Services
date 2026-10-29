@@ -12,8 +12,7 @@ public interface IServiceDespachoCorreo
         CancellationToken cancellationToken);
 
     Task<AppResponses<RespuestaEnvioCorreoDto>> SolicitarEnvioAsync(
-        SolicitudEnvioCorreoDto solicitud, string defaultDbAlias, int idEmpresa,
-        CancellationToken cancellationToken = default);
+        SolicitudEnvioCorreoDto solicitud, string defaultDbAlias, int idEmpresa, CancellationToken ct = default);
     Task<AppResponses<IReadOnlyList<RaEmailEstado>>> ConsultarEstadosAsync(
-        string messageId, string defaultDbAlias, CancellationToken cancellationToken = default);
+        string messageId, string defaultDbAlias, CancellationToken ct);
 }
