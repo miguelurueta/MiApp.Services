@@ -2,6 +2,8 @@ using MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts;
 using MiApp.Services.Service.DocumentProcessing.Ocr.Workers;
 using MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr;
 using Microsoft.Extensions.Logging;
+using System.Text.Json;
+using MiApp.Services.Service.DocumentProcessing.Ocr.Configuration;
 
 namespace MiApp.Services.Service.DocumentProcessing.Core
 {
@@ -33,7 +35,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 return Fail(request, "DOCPROC_OCR_INPUT_REQUIRED", "Ruta de entrada OCR requerida.");
             }
 
-            var result = await _engine.ExtractAsync(new RespuestaHistoricalOcrRequest
+            var input = new RespuestaHistoricalOcrRequest
             {
                 FilePath = request.InputFilePath,
                 Extension = Path.GetExtension(request.InputFilePath),
@@ -45,7 +47,22 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 IdDocumento = request.OcrJobId,
                 Gabinete = "DocumentProcessing",
                 MaxChars = 120_000
-            }, cancellationToken);
+            };
+            RespuestaHistoricalOcrResult result;
+            if (request.OperationId.StartsWith("storage-dispatch:", StringComparison.Ordinal)
+                && request.StableSourceId.StartsWith("storage-file:", StringComparison.Ordinal))
+            {
+                OcrConfigurationSnapshot? snapshot;
+                try { snapshot = JsonSerializer.Deserialize<OcrConfigurationSnapshot>(request.SelectedConfigJson ?? "null", new JsonSerializerOptions(JsonSerializerDefaults.Web)); }
+                catch (JsonException) { return Fail(request, "STORAGE_PROCESSING_OCR_CONFIGURATION_INVALID", "La configuración OCR del trabajo no es válida."); }
+                if (snapshot is null || snapshot.UsedFallback || snapshot.ProfileConfigId is null || snapshot.ProfileConfigId != request.ProfileConfigId
+                    || string.IsNullOrWhiteSpace(snapshot.Languages) || snapshot.TimeoutSeconds < 1
+                    || !string.Equals(snapshot.Provider, request.Provider, StringComparison.OrdinalIgnoreCase)
+                    || _engine is not IConfiguredRespuestaHistoricalOcrEngine configured)
+                    return Fail(request, "STORAGE_PROCESSING_OCR_CONFIGURATION_INVALID", "La configuración OCR del trabajo no es válida.");
+                result = await configured.ExtractConfiguredAsync(input, snapshot, cancellationToken);
+            }
+            else result = await _engine.ExtractAsync(input, cancellationToken);
 
             var finalStatus = OcrJobStatuses.Ready;
             if (!result.Success && IsLowConfidenceWithText(result))

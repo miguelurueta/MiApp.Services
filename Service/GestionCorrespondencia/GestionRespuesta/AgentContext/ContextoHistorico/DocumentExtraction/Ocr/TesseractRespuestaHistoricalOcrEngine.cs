@@ -4,10 +4,11 @@ using iText.Kernel.Pdf;
 using iText.Kernel.Pdf.Canvas.Parser;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using MiApp.Services.Service.DocumentProcessing.Ocr.Configuration;
 
 namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentContext.ContextoHistorico.DocumentExtraction.Ocr
 {
-    public sealed class TesseractRespuestaHistoricalOcrEngine : IRespuestaHistoricalOcrEngine
+    public sealed class TesseractRespuestaHistoricalOcrEngine : IConfiguredRespuestaHistoricalOcrEngine
     {
         private readonly RespuestaHistoricalOcrOptions _options;
         private readonly ILogger<TesseractRespuestaHistoricalOcrEngine> _logger;
@@ -18,6 +19,28 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
         {
             _options = options.Value;
             _logger = logger;
+        }
+
+        public Task<RespuestaHistoricalOcrResult> ExtractConfiguredAsync(RespuestaHistoricalOcrRequest request,
+            OcrConfigurationSnapshot snapshot, CancellationToken token = default)
+        {
+            // A fresh options instance prevents one job from changing another
+            // job or a legacy synchronous caller on the shared engine.
+            var selected = new RespuestaHistoricalOcrOptions {
+                Enabled = _options.Enabled, Provider = snapshot.Provider, Languages = snapshot.Languages,
+                TimeoutSeconds = snapshot.TimeoutSeconds, MinTextLength = snapshot.MinTextLength,
+                MinMeanConfidence = (int)Math.Ceiling(snapshot.MinMeanConfidence),
+                OcrMyPdfForceOcr = snapshot.ForceOcr, OcrMyPdfRedoOcr = snapshot.RedoOcr,
+                OcrMyPdfSkipText = snapshot.SkipText, OcrMyPdfDeskew = snapshot.Deskew,
+                OcrMyPdfOptimize = snapshot.OptimizeLevel, OcrMyPdfJobs = Math.Clamp(snapshot.MaxParallelJobs, 1, 8),
+                TesseractExecutablePath = _options.TesseractExecutablePath,
+                OcrMyPdfExecutablePath = _options.OcrMyPdfExecutablePath,
+                GhostscriptExecutablePath = _options.GhostscriptExecutablePath,
+                ArtifactsRootPath = _options.ArtifactsRootPath, ArtifactStorage = _options.ArtifactStorage,
+                TextChunking = _options.TextChunking, SyncExecution = _options.SyncExecution,
+                KeepArtifactsOnSuccess = _options.KeepArtifactsOnSuccess, KeepArtifactsOnFailure = _options.KeepArtifactsOnFailure
+            };
+            return new TesseractRespuestaHistoricalOcrEngine(Options.Create(selected), _logger).ExtractAsync(request, token);
         }
 
         public async Task<RespuestaHistoricalOcrResult> ExtractAsync(
@@ -66,7 +89,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             catch (Exception ex)
             {
                 sw.Stop();
-                _logger.LogWarning(ex, "OCR unexpected failure requestId={RequestId} stableSourceId={StableSourceId}", request.RequestId, request.StableSourceId);
+                LogUnexpected(request, ex, "OCR");
                 return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_FAILED", "OCR local fallo de forma controlada", provider, languages, sw.ElapsedMilliseconds);
             }
             finally
@@ -116,11 +139,13 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_ENGINE_NOT_FOUND", "Motor OCR local no disponible", provider, languages, sw.ElapsedMilliseconds);
                 }
 
+                using var cancellation = cancellationToken.Register(() => { try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } });
                 var stdOutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
                 var stdErrTask = process.StandardError.ReadToEndAsync(cancellationToken);
                 var timeout = TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 900));
                 var waitTask = process.WaitForExitAsync(cancellationToken);
                 var completed = await Task.WhenAny(waitTask, Task.Delay(timeout, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(completed, waitTask) && !process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
@@ -173,10 +198,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
 
                 return RespuestaHistoricalOcrResult.Ok(text, provider, languages, meanConfidence, sw.ElapsedMilliseconds);
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 sw.Stop();
-                _logger.LogWarning(ex, "Tesseract OCR unexpected failure requestId={RequestId} stableSourceId={StableSourceId}", request.RequestId, request.StableSourceId);
+                LogUnexpected(request, ex, "Tesseract OCR");
                 return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_FAILED", "OCR local fallo de forma controlada", provider, languages, sw.ElapsedMilliseconds);
             }
         }
@@ -263,11 +289,13 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_PDF_ENGINE_NOT_FOUND", "Motor OCR PDF local no disponible", provider, languages, sw.ElapsedMilliseconds);
                 }
 
+                using var cancellation = cancellationToken.Register(() => { try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } });
                 var stdOutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
                 var stdErrTask = process.StandardError.ReadToEndAsync(cancellationToken);
                 var timeout = TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 1800));
                 var waitTask = process.WaitForExitAsync(cancellationToken);
                 var completed = await Task.WhenAny(waitTask, Task.Delay(timeout, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(completed, waitTask) && !process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
@@ -280,8 +308,10 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 if (process.ExitCode != 0 || !File.Exists(outputPdf))
                 {
                     sw.Stop();
-                    WriteToolOutput(Path.Combine(artifactDirectory, "ocrmypdf.stdout.log"), stdOut);
-                    WriteToolOutput(Path.Combine(artifactDirectory, "ocrmypdf.stderr.log"), stdErr);
+                    if (!request.OperationId.StartsWith("storage-dispatch:", StringComparison.Ordinal)) {
+                        WriteToolOutput(Path.Combine(artifactDirectory, "ocrmypdf.stdout.log"), stdOut);
+                        WriteToolOutput(Path.Combine(artifactDirectory, "ocrmypdf.stderr.log"), stdErr);
+                    }
                     _logger.LogWarning(
                         "OCRmyPDF failed requestId={RequestId} stableSourceId={StableSourceId} exitCode={ExitCode} stderrLength={StderrLength} stdoutLength={StdoutLength}",
                         request.RequestId,
@@ -319,9 +349,17 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             catch (Exception ex)
             {
                 sw.Stop();
-                _logger.LogWarning(ex, "OCRmyPDF unexpected failure requestId={RequestId} stableSourceId={StableSourceId}", request.RequestId, request.StableSourceId);
+                LogUnexpected(request, ex, "OCRmyPDF");
                 return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_PDF_FAILED", "OCR PDF local fallo de forma controlada", provider, languages, sw.ElapsedMilliseconds);
             }
+        }
+
+        private void LogUnexpected(RespuestaHistoricalOcrRequest request, Exception error, string provider)
+        {
+            if (request.OperationId.StartsWith("storage-dispatch:", StringComparison.Ordinal))
+                _logger.LogWarning("Storage OCR failure requestId={RequestId} stableSourceId={StableSourceId} provider={Provider} errorCode={ErrorCode}",
+                    request.RequestId, request.StableSourceId, provider, "CTX_HIST_OCR_FAILED");
+            else _logger.LogWarning(error, "OCR unexpected failure requestId={RequestId} stableSourceId={StableSourceId}", request.RequestId, request.StableSourceId);
         }
 
         private static void WriteToolOutput(string path, string? content)

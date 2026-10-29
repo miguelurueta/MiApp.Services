@@ -128,7 +128,8 @@ public sealed class StorageProcessingAdmissionService(
         var identity = await identities.ResolveAsync(serverAlias, cabinet, documentId, token);
         var row = await intents.LatestAsync(identity, token);
         if (row is null) return true; // Existing non-admitted documents retain their old read behavior.
-        if (row.Status is not ("ready" or "paused" or "dispatched" or "completed")) return false;
+        if (row.Status is not ("ready" or "paused" or "dispatched" or "completed")
+            && !(row.Status == "failed" && row.LastErrorCode == "STORAGE_PROCESSING_PARTIAL")) return false;
         if (!await intents.IsJobLinkedAsync(identity, row.Id, jobId, token)) return false;
         if (!await intents.DocumentExistsAsync(identity, token)) {
             await intents.TransitionAsync(identity, row.Id, row.Revision, row.Status, "obsolete", new(VersionReplaced: true), token: token);

@@ -12,11 +12,16 @@ using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Physical;
 using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.TemporaryUpload;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using MiApp.Models.Models.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud;
+using MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud;
 
 namespace MiApp.Services.Service.DocumentProcessing.Core
 {
     public interface IDocumentProcessingService
     {
+        Task<DocumentProcessingJobAccepted> CreateStorageJobAsync(StorageProcessingClaim claim, StorageProcessingManifestFile file,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException("STORAGE_PROCESSING_ASYNC_FACTORY_REQUIRED");
+
         Task<DocumentProcessingJobAccepted> CreateJobAsync(
             DocumentProcessingCreateRequest request,
             CancellationToken cancellationToken = default);
@@ -80,6 +85,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
         private readonly IOcrArtifactReflectionService _ocrArtifactReflectionService;
         private readonly RespuestaHistoricalOcrOptions _ocrOptions;
         private readonly ILogger<DocumentProcessingService> _logger;
+        private readonly IStorageProcessingJobFactory? _storageJobs;
 
         public DocumentProcessingService(
             IDocumentProcessingRepository repository,
@@ -89,7 +95,8 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             IOcrJobWorker ocrWorker,
             IOcrArtifactReflectionService ocrArtifactReflectionService,
             IOptions<RespuestaHistoricalOcrOptions> ocrOptions,
-            ILogger<DocumentProcessingService> logger)
+            ILogger<DocumentProcessingService> logger,
+            IStorageProcessingJobFactory? storageJobs = null)
         {
             _repository = repository;
             _sourceResolvers = sourceResolvers;
@@ -99,7 +106,12 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             _ocrArtifactReflectionService = ocrArtifactReflectionService;
             _ocrOptions = ocrOptions?.Value ?? new RespuestaHistoricalOcrOptions();
             _logger = logger;
+            _storageJobs = storageJobs;
         }
+
+        public Task<DocumentProcessingJobAccepted> CreateStorageJobAsync(StorageProcessingClaim claim, StorageProcessingManifestFile file,
+            CancellationToken cancellationToken = default) => (_storageJobs
+                ?? throw new StorageProcessingException("STORAGE_PROCESSING_ASYNC_FACTORY_REQUIRED")).CreateAsync(claim, file, cancellationToken);
 
         public async Task<DocumentProcessingJobAccepted> CreateJobAsync(
             DocumentProcessingCreateRequest request,
@@ -424,7 +436,7 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             }, request.DefaultDbAlias, request.Usuario);
         }
 
-        private static string SelectProcessor(string extension)
+        internal static string SelectProcessor(string extension)
         {
             var normalized = NormalizeExtension(extension);
             return normalized switch
