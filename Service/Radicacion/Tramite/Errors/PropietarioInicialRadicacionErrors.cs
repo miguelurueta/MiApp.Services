@@ -40,7 +40,7 @@ public static class PropietarioInicialRadicacionErrors
         const string mensajeUsuario = "No fue posible preparar al propietario inicial de la tarea Workflow. Revise la configuración del actor y del trámite.";
         var metadata = causa == null
             ? new Dictionary<string, object?> { ["TechnicalCode"] = codigo, ["TechnicalDetail"] = Motivos[motivo] }
-            : WorkflowTerminationDiagnostics.ToMetadata(WorkflowTerminationDiagnostics.FromException(causa, WorkflowFailureOperation.ReadIdentity));
+            : WorkflowTerminationDiagnostics.ToMetadata(WorkflowTerminationDiagnostics.FromException(causa, operacion == "validar-grupo-actividad-ruta" ? WorkflowFailureOperation.ReadActivity : WorkflowFailureOperation.ReadIdentity));
         metadata["Stage"] = motivo == "CONSULTA_FALLIDA" ? "lookup" : "validation";
         metadata["Operation"] = operacion;
         return new AppResponses<RegistrarRadicacionEntranteResponseDto>
