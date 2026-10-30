@@ -1,4 +1,10 @@
-﻿using MiApp.DTOs.DTOs.Errors;
+using Microsoft.AspNetCore.Http;
+using System.Diagnostics;
+using MiApp.Models.Models.GestorDocumental.usuario;
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Repository.Repositorio.Workflow.Terminar;
+using MiApp.Services.Service.Radicacion.Tramite.Errors;
+using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.DTOs.DTOs.Workflow.RutaTrabajo;
@@ -29,6 +35,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 {
     public interface IRegistrarRadicacionEntranteService
     {
+        /// <summary>Registra el radicado y prepara su tarea inicial con el actor autenticado conservando al destinatario de gestión.</summary>
+        /// <param name="request">Solicitud pública de radicación con destinatario y datos documentales.</param>
+        /// <param name="idUsuarioGestion">Actor Gestión autenticado, distinto del identificador Workflow y del radicador.</param>
+        /// <param name="defaultDbAlias">Alias Gestión del contexto autenticado.</param>
+        /// <param name="ipUsuario">Dirección de origen para la auditoría del alta.</param>
+        /// <param name="tipoModuloRadicacion">Modalidad pública de radicación; la necesidad de Workflow procede del backend.</param>
+        /// <returns>Radicado registrado o validación/fallo controlado del recorrido existente.</returns>
         Task<AppResponses<RegistrarRadicacionEntranteResponseDto>> RegistrarRadicacionEntranteAsync(
             RegistrarRadicacionEntranteRequestDto request,
             int idUsuarioGestion,
@@ -64,7 +77,32 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IGruposWorkflowR? _gruposWorkflowRepository;
         private readonly ILogger<RegistrarRadicacionEntranteService>? _logger;
         private readonly IConfiguration? _configuration;
+        private readonly IWorkflowPreviewIdentityRepository? _identidadWorkflowRepository;
+        private readonly IHttpContextAccessor? _httpContextAccessor;
+        private readonly Stopwatch _relojPreparacion = Stopwatch.StartNew();
 
+        /// <summary>Compone las dependencias del alta y la validación canónica del propietario Workflow antes de persistir.</summary>
+        /// <param name="detallePlantillaRadicadoRepository">Consulta los campos dinámicos de la plantilla que se validan y persisten en el alta.</param>
+        /// <param name="remitDestInternoRepository">Consulta la estructura del actor de Gestión y su relación con el radicador.</param>
+        /// <param name="systemPlantillaRadicadoRepository">Obtiene la plantilla vigente y su estructura de registro.</param>
+        /// <param name="registrarRepository">Persiste el alta de Radicación, sus relaciones y solicitud de respuesta en la transacción existente.</param>
+        /// <param name="configuracionPlantillaService">Resuelve la modalidad funcional de la plantilla sin cambiar el módulo técnico de auditoría.</param>
+        /// <param name="solicitaParametrosRadicadosService">Resuelve los parámetros canónicos de destinatario, trámite y radicador.</param>
+        /// <param name="tipoDocEntranteRepository">Consulta la configuración backend del trámite que determina si se requiere Workflow.</param>
+        /// <param name="validaCamposRadicacionService">Valida los campos documentales antes de ejecutar las escrituras del alta.</param>
+        /// <param name="validaPreRegistroWorkflowService">Prepara la ruta y relaciones Workflow compatibles con el trámite.</param>
+        /// <param name="solicitaDatosActividadInicioFlujoRepository">Consulta la configuración inicial de actividad y usuario específico del flujo.</param>
+        /// <param name="raRadEstadosModuloRadicacionRepository">Actualiza los vínculos del estado de Radicación con la tarea recién creada.</param>
+        /// <param name="currentUserService">Proporciona la identidad y los aliases del contexto autenticado del servidor.</param>
+        /// <param name="solicitaEstructuraRutaWorkflowService">Consulta las rutas Workflow vigentes usadas en las validaciones existentes.</param>
+        /// <param name="solicitaExistenciaRadicadoRutaWorkflowService">Comprueba la tarea reutilizable para evitar crear una segunda tarea del radicado.</param>
+        /// <param name="registroRadicadoTareaWorkflowRepository">Registra la tarea con los argumentos autorizados, conservando su transacción actual.</param>
+        /// <param name="usuarioWorkflowRepository">Consulta la cuenta Workflow del actor y conserva la causa de los fallos de lectura.</param>
+        /// <param name="gruposWorkflowRepository">Consulta el grupo del actor y comprueba su actividad y ruta habilitadas.</param>
+        /// <param name="logger">Logger estructurado de preparación del alta sin datos documentales ni causas crudas.</param>
+        /// <param name="configuration">Configuración existente del volcado E2E controlado.</param>
+        /// <param name="identidadWorkflowRepository">Consulta canónica por Gestión que permite detectar identidades Workflow ambiguas.</param>
+        /// <param name="httpContextAccessor">Contexto HTTP para correlacionar errores de preparación con TraceIdentifier.</param>
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
             IRemitDestInternoR remitDestInternoRepository,
@@ -84,7 +122,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             IUsuarioWorkflowR? usuarioWorkflowRepository = null,
             IGruposWorkflowR? gruposWorkflowRepository = null,
             ILogger<RegistrarRadicacionEntranteService>? logger = null,
-            IConfiguration? configuration = null)
+            IConfiguration? configuration = null,
+            IWorkflowPreviewIdentityRepository? identidadWorkflowRepository = null,
+            IHttpContextAccessor? httpContextAccessor = null)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -105,11 +145,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _gruposWorkflowRepository = gruposWorkflowRepository;
             _logger = logger;
             _configuration = configuration;
+            _identidadWorkflowRepository = identidadWorkflowRepository;
+            _httpContextAccessor = httpContextAccessor;
         }
 
         /// <summary>
-        /// Registra una radicacion entrante conservando la modalidad funcional de plantilla como configuracion
-        /// y enviando a Q07 el modulo tecnico legacy de auditoria RADICACION.
+        /// Registra la radicación con el destinatario original y valida al actor como propietario inicial Workflow antes del alta.
+        /// Conserva la modalidad backend, el radicador relacionado y el módulo técnico RADICACION para la auditoría Q07.
         /// </summary>
         /// <param name="request">Solicitud canonica de radicacion entrante recibida desde el contrato publico actual.</param>
         /// <param name="idUsuarioGestion">Usuario de gestion autenticado que origina la operacion.</param>
@@ -354,9 +396,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                var validacionUsuarioWorkflow = await ValidarUsuarioWorkflowInternoAsync(
-                    requestCanonico,
-                    defaultDbAlias,
+                var validacionUsuarioWorkflow = await ValidarIdentidadWorkflowDelActorAsync(
+                    usuarioGestion.data,
+                    idUsuarioGestion,
                     requiereWorkflowPorTipoEnvio);
                 if (validacionUsuarioWorkflow.ValidationResponse != null)
                 {
@@ -372,9 +414,11 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "No existe usuario workflow interno valido para continuar el registro");
                 }
 
-                var validacionActividadRelacionadaGrupo = await ValidarActividadRelacionadaGrupoAsync(
+                var validacionActividadRelacionadaGrupo = await ValidarGrupoActividadYRutaDelActorAsync(
                     citaEstructuraTipoDoEntrante.data,
-                    usuarioWorkflowInterno);
+                    usuarioWorkflowInterno,
+                    rutaWorkflowPreRegistro?.id_Ruta ?? 0,
+                    actividadInicioFlujo.data);
                 if (validacionActividadRelacionadaGrupo.ValidationResponse != null)
                 {
                     return validacionActividadRelacionadaGrupo.ValidationResponse;
@@ -798,193 +842,116 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
-        private async Task<UsuarioWorkflowInternoValidationResult> ValidarUsuarioWorkflowInternoAsync(
-            RegistrarRadicacionEntranteRequestDto requestCanonico,
-            string defaultDbAlias,
-            bool requiereActividadRelacionadaPorTipoEnvio)
+        /// <summary>Resuelve una identidad única del actor de Gestión y contrasta sus relaciones y habilitación sin consultar al destinatario.</summary>
+        /// <param name="actorGestion">Estructura del actor ya consultada durante el alta.</param>
+        /// <param name="idUsuarioGestion">Identificador de Gestión validado por la frontera autenticada.</param>
+        /// <param name="requiereWorkflow">Indica si la modalidad backend requiere preparar una tarea.</param>
+        /// <returns>Cuenta Workflow del actor o fallo controlado previo a cualquier escritura; sin cuenta cuando no aplica Workflow.</returns>
+        private async Task<UsuarioWorkflowInternoValidationResult> ValidarIdentidadWorkflowDelActorAsync(
+            RemitDestInterno actorGestion, int idUsuarioGestion, bool requiereWorkflow)
         {
+            if (!requiereWorkflow) return UsuarioWorkflowInternoValidationResult.Success(null);
             try
             {
-                if ( !requiereActividadRelacionadaPorTipoEnvio)
-                {
-                    return UsuarioWorkflowInternoValidationResult.Success(null);
-                }
+                if (actorGestion.Relacion_Workflow <= 0)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("ACTOR_SIN_RELACION", "resolver-identidad-actor"));
+                var aliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf")?.Trim();
+                if (string.IsNullOrWhiteSpace(aliasWorkflow))
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("ALIAS_REQUERIDO", "resolver-identidad-actor"));
+                if (_identidadWorkflowRepository == null || _usuarioWorkflowRepository == null)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("DEPENDENCIA_NO_CONFIGURADA", "resolver-identidad-actor"));
 
-                if (_usuarioWorkflowRepository == null)
-                {
-                    return UsuarioWorkflowInternoValidationResult.Failure(Validation(
-                        "IUsuarioWorkflowR",
-                        "Repositorio de usuario workflow no configurado"));
-                }
+                // Misma consulta por Relacion_Gestion y límite 2 que la autorización posterior.
+                var identidades = await _identidadWorkflowRepository.FindByManagementUserAsync(idUsuarioGestion, aliasWorkflow, CancellationToken.None);
+                if (identidades.Count == 0)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("IDENTIDAD_AUSENTE", "resolver-identidad-actor"));
+                if (identidades.Count != 1)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("IDENTIDAD_AMBIGUA", "resolver-identidad-actor"));
+                var identidad = identidades[0];
+                if (identidad.WorkflowUserId != actorGestion.Relacion_Workflow)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("RELACION_CRUZADA", "resolver-identidad-actor"));
 
-                var destinatarioInterno = await _remitDestInternoRepository
-                    .SolicitaEstructuraIdUsuarioGestion(requestCanonico.Destinatario.id_Remit_Dest_Int, defaultDbAlias);
-
-                if (!destinatarioInterno.success || destinatarioInterno.data == null)
-                {
-                    return UsuarioWorkflowInternoValidationResult.Failure(new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                    {
-                        success = false,
-                        message = string.IsNullOrWhiteSpace(destinatarioInterno.message)
-                            ? "Destinatario interno no encontrado"
-                            : destinatarioInterno.message,
-                        errors = destinatarioInterno.errors,
-                        data = null!
-                    });
-                }
-
-                if (destinatarioInterno.data.Relacion_Workflow <= 0)
-                {
-                    return UsuarioWorkflowInternoValidationResult.Failure(Validation(
-                        "Relacion_Workflow",
-                        "Destinatario sin Relacion_Workflow valida"));
-                }
-
-                var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
-                if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
-                {
-                    return UsuarioWorkflowInternoValidationResult.Failure(Validation(
-                        "defaulaliaswf",
-                        "Claim defaulaliaswf requerido para consultar usuario workflow"));
-                }
-
-                var usuarioWorkflow = await _usuarioWorkflowRepository.SolicitaEstructuraIdUsuarioWorkflowId(
-                    destinatarioInterno.data.Relacion_Workflow,
-                    defaultDbAliasWorkflow);
-
-                if (!usuarioWorkflow.Success)
-                {
-                    return UsuarioWorkflowInternoValidationResult.Failure(new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                    {
-                        success = false,
-                        message = usuarioWorkflow.Message,
-                        errors =
-                        [
-                            new AppError
-                            {
-                                Field = "Relacion_Workflow",
-                                Message = usuarioWorkflow.ErrorMessage ?? usuarioWorkflow.Message,
-                                Type = "Workflow"
-                            }
-                        ],
-                        data = null!
-                    });
-                }
-
-                if (usuarioWorkflow.Data == null || usuarioWorkflow.Data.idU_suario <= 0)
-                {
-                    return UsuarioWorkflowInternoValidationResult.Failure(Validation(
-                        "Relacion_Workflow",
-                        $"No existe usuario workflow valido para la relacion {destinatarioInterno.data.Relacion_Workflow}"));
-                }
-
-                return UsuarioWorkflowInternoValidationResult.Success(usuarioWorkflow.Data);
+                var diagnostico = new DatabaseOperationDiagnostics();
+                var resultado = await _usuarioWorkflowRepository.SolicitaEstructuraIdUsuarioWorkflowId(identidad.WorkflowUserId, aliasWorkflow, diagnostico);
+                if (diagnostico.Failed)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("CONSULTA_FALLIDA", "consultar-cuenta-actor", new DatabaseOperationDiagnosticException(diagnostico)));
+                if (!resultado.Success)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("CONSULTA_FALLIDA", "consultar-cuenta-actor"));
+                var cuenta = resultado.Data;
+                if (cuenta == null || cuenta.idU_suario <= 0)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("IDENTIDAD_AUSENTE", "consultar-cuenta-actor"));
+                if (cuenta.idU_suario != identidad.WorkflowUserId || cuenta.Relacion_Gestion != idUsuarioGestion
+                    || cuenta.Grupos_Workflow_Id_Grupo != identidad.WorkflowGroupId
+                    || cuenta.Grupos_Workflow_Rutas_Workflow_id_Ruta != identidad.WorkflowRouteId)
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("RELACION_CRUZADA", "consultar-cuenta-actor"));
+                if (cuenta.ESTADO_USUARIO != 1 || (cuenta.fecha_limite_acceso.HasValue && cuenta.fecha_limite_acceso.Value.Date < DateTime.Now.Date))
+                    return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("CUENTA_NO_HABILITADA", "consultar-cuenta-actor"));
+                return UsuarioWorkflowInternoValidationResult.Success(cuenta);
             }
-            catch (Exception ex)
+            catch (Exception causa)
             {
-                return UsuarioWorkflowInternoValidationResult.Failure(new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                {
-                    success = false,
-                    message = "Error al validar usuario workflow interno",
-                    errors =
-                    [
-                        new AppError
-                        {
-                            Field = "ValidarUsuarioWorkflowInternoAsync",
-                            Message = ex.Message,
-                            Type = "Exception"
-                        }
-                    ],
-                    data = null!
-                });
+                return UsuarioWorkflowInternoValidationResult.Failure(CrearFalloPropietarioInicial("CONSULTA_FALLIDA", "resolver-identidad-actor", causa));
             }
         }
 
-        private async Task<GruposWorkflowValidationResult> ValidarActividadRelacionadaGrupoAsync(
-            TipoDocEntrante citaEstructuraTipoDoEntrante,
-            UsuarioWorkflow? usuarioWorkflowInterno)
+        /// <summary>Comprueba que grupo y actividad del actor pertenecen a la ruta backend habilitada y que el flujo no prescribe otro propietario.</summary>
+        /// <param name="tipoDocumento">Configuración canónica del trámite y su modalidad de envío.</param>
+        /// <param name="actorWorkflow">Cuenta Workflow validada del actor; ausente si no aplica Workflow.</param>
+        /// <param name="idRutaBackend">Ruta resuelta por la prevalidación del trámite.</param>
+        /// <param name="actividadInicioFlujo">Configuración inicial de flujo, conservada sin sustituir su usuario específico.</param>
+        /// <returns>Grupo con actividad inicial válida o fallo controlado previo al alta; sin grupo cuando no aplica Workflow.</returns>
+        private async Task<GruposWorkflowValidationResult> ValidarGrupoActividadYRutaDelActorAsync(
+            TipoDocEntrante tipoDocumento, UsuarioWorkflow? actorWorkflow, int idRutaBackend,
+            SolicitaDatosActividadInicioFlujo? actividadInicioFlujo)
         {
+            if (!RequiereWorkflowPorTipoEnvio(tipoDocumento)) return GruposWorkflowValidationResult.Success(null);
             try
             {
-                var requiereActividadRelacionada = RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante);
-
-                if (!requiereActividadRelacionada)
-                {
-                    return GruposWorkflowValidationResult.Success(null);
-                }
-
-                if (usuarioWorkflowInterno == null || usuarioWorkflowInterno.Grupos_Workflow_Id_Grupo <= 0)
-                {
-                    return GruposWorkflowValidationResult.Failure(Validation(
-                        "Grupos_Workflow_Id_Grupo",
-                        "El usuario workflow no tiene relacionado un grupo workflow valido"));
-                }
-
+                if (actorWorkflow == null || actorWorkflow.Grupos_Workflow_Id_Grupo <= 0)
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("GRUPO_ACTIVIDAD_INVALIDOS", "validar-grupo-actividad-ruta"));
+                if (idRutaBackend <= 0 || actorWorkflow.Grupos_Workflow_Rutas_Workflow_id_Ruta != idRutaBackend)
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("RUTA_INCOMPATIBLE", "validar-grupo-actividad-ruta"));
+                if (actividadInicioFlujo?.IdUsuarioWorkflowFlujoTrabajo is > 0
+                    && actividadInicioFlujo.IdUsuarioWorkflowFlujoTrabajo != actorWorkflow.idU_suario)
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("PROPIETARIO_FLUJO_INCOMPATIBLE", "validar-grupo-actividad-ruta"));
                 if (_gruposWorkflowRepository == null)
-                {
-                    return GruposWorkflowValidationResult.Failure(Validation(
-                        "IGruposWorkflowR",
-                        "Repositorio de grupos workflow no configurado"));
-                }
-
-                var defaultDbAliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf");
-                if (string.IsNullOrWhiteSpace(defaultDbAliasWorkflow))
-                {
-                    return GruposWorkflowValidationResult.Failure(Validation(
-                        "defaulaliaswf",
-                        "Claim defaulaliaswf requerido para consultar actividad workflow relacionada"));
-                }
-
-                var gruposWorkflowResult = await _gruposWorkflowRepository.SolicitaIdActividadRelacionadaGrupo(
-                    usuarioWorkflowInterno.Grupos_Workflow_Id_Grupo,
-                    defaultDbAliasWorkflow);
-
-                if (!gruposWorkflowResult.Success)
-                {
-                    return GruposWorkflowValidationResult.Failure(new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                    {
-                        success = false,
-                        message = gruposWorkflowResult.Message,
-                        errors =
-                        [
-                            new AppError
-                            {
-                                Field = "SolicitaIdActividadRelacionadaGrupo",
-                                Message = gruposWorkflowResult.ErrorMessage ?? gruposWorkflowResult.Message,
-                                Type = "Workflow"
-                            }
-                        ],
-                        data = null!
-                    });
-                }
-
-                if (gruposWorkflowResult.Data == null || gruposWorkflowResult.Data.id_Actividad <= 0)
-                {
-                    return GruposWorkflowValidationResult.Failure(Validation(
-                        "id_Actividad",
-                        "El usuario workflow no tiene relacionada una actividad workflow"));
-                }
-
-                return GruposWorkflowValidationResult.Success(gruposWorkflowResult.Data);
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("DEPENDENCIA_NO_CONFIGURADA", "validar-grupo-actividad-ruta"));
+                var aliasWorkflow = _currentUserService.GetClaimValue("defaulaliaswf")?.Trim();
+                if (string.IsNullOrWhiteSpace(aliasWorkflow))
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("ALIAS_REQUERIDO", "validar-grupo-actividad-ruta"));
+                var diagnostico = new DatabaseOperationDiagnostics();
+                var resultado = await _gruposWorkflowRepository.ConsultarGrupoConActividadEnRutaHabilitadaAsync(
+                    actorWorkflow.Grupos_Workflow_Id_Grupo, idRutaBackend, aliasWorkflow, diagnostico);
+                if (diagnostico.Failed)
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("CONSULTA_FALLIDA", "validar-grupo-actividad-ruta", new DatabaseOperationDiagnosticException(diagnostico)));
+                if (!resultado.Success)
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("CONSULTA_FALLIDA", "validar-grupo-actividad-ruta"));
+                var grupo = resultado.Data;
+                if (grupo == null || grupo.Id_Grupo != actorWorkflow.Grupos_Workflow_Id_Grupo
+                    || grupo.Rutas_Workflow_id_Ruta != idRutaBackend || grupo.Estado_Grupo != 1 || grupo.id_Actividad <= 0)
+                    return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("GRUPO_ACTIVIDAD_INVALIDOS", "validar-grupo-actividad-ruta"));
+                return GruposWorkflowValidationResult.Success(grupo);
             }
-            catch (Exception ex)
+            catch (Exception causa)
             {
-                return GruposWorkflowValidationResult.Failure(new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                {
-                    success = false,
-                    message = "Error al validar la actividad workflow relacionada al grupo",
-                    errors =
-                    [
-                        new AppError
-                        {
-                            Field = "ValidarActividadRelacionadaGrupoAsync",
-                            Message = ex.Message,
-                            Type = "Exception"
-                        }
-                    ],
-                    data = null!
-                });
+                return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("CONSULTA_FALLIDA", "validar-grupo-actividad-ruta", causa));
             }
+        }
+
+        /// <summary>Proyecta un fallo de preparación del propietario en respuesta y log correlacionados, conservando solamente diagnóstico permitido.</summary>
+        /// <param name="motivo">Clave controlada del catálogo de preparación inicial.</param>
+        /// <param name="operacion">Operación interna que no pudo completarse.</param>
+        /// <param name="causa">Cadena interna opcional del fallo de dependencia; nunca se serializa ni registra cruda.</param>
+        /// <returns>Respuesta fallida con código funcional, diagnóstico seguro y correlación HTTP.</returns>
+        private AppResponses<RegistrarRadicacionEntranteResponseDto> CrearFalloPropietarioInicial(
+            string motivo, string operacion, Exception? causa = null)
+        {
+            var requestId = _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
+            var respuesta = PropietarioInicialRadicacionErrors.CrearRespuestaFalloPropietarioInicial(motivo, operacion, requestId, causa);
+            _logger?.LogWarning("Radicacion propietario inicial RequestId={RequestId} Stage={Stage} Operation={Operation} ErrorCode={ErrorCode} MetaStatus={MetaStatus} DurationMs={DurationMs} UsuarioId={UsuarioId}",
+                requestId, respuesta.meta!.Metadata!["Stage"], respuesta.meta.Metadata["Operation"],
+                ((AppError)respuesta.errors![0]).Code, respuesta.meta.Status, _relojPreparacion.ElapsedMilliseconds, _currentUserService.UsuarioIdInt);
+            return respuesta;
         }
 
         private static bool RequiereWorkflowPorTipoEnvio(TipoDocEntrante citaEstructuraTipoDoEntrante)
