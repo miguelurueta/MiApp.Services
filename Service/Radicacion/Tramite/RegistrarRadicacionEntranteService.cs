@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using MiApp.Repository.Repositorio.GestorDocumental.Expedientes;
 using System.Diagnostics;
 using MiApp.Models.Models.GestorDocumental.usuario;
 using MiApp.Repository.Repositorio.DataAccess;
@@ -50,7 +51,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             int tipoModuloRadicacion);
     }
 
-    public sealed class RegistrarRadicacionEntranteService : IRegistrarRadicacionEntranteService
+    public sealed partial class RegistrarRadicacionEntranteService : IRegistrarRadicacionEntranteService
     {
         private static readonly JsonSerializerOptions E2EDumpJsonOptions = new(JsonSerializerDefaults.Web)
         {
@@ -79,6 +80,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         private readonly IConfiguration? _configuration;
         private readonly IWorkflowPreviewIdentityRepository? _identidadWorkflowRepository;
         private readonly IHttpContextAccessor? _httpContextAccessor;
+        private readonly MiApp.Services.Service.DateHelper.IDateHelper _dateHelper;
+        private readonly IExpedienteRepository? _expedienteRepository;
         private readonly Stopwatch _relojPreparacion = Stopwatch.StartNew();
 
         /// <summary>Compone las dependencias del alta y la validación canónica del propietario Workflow antes de persistir.</summary>
@@ -103,6 +106,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         /// <param name="configuration">Configuración existente del volcado E2E controlado.</param>
         /// <param name="identidadWorkflowRepository">Consulta canónica por Gestión que permite detectar identidades Workflow ambiguas.</param>
         /// <param name="httpContextAccessor">Contexto HTTP para correlacionar errores de preparación con TraceIdentifier.</param>
+        /// <param name="expedienteRepository">Lector existente de Expedientes; requerido si se informa una selección, con capacidad mínima diagnóstica cuando está disponible.</param>
         public RegistrarRadicacionEntranteService(
             IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
             IRemitDestInternoR remitDestInternoRepository,
@@ -124,7 +128,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             ILogger<RegistrarRadicacionEntranteService>? logger = null,
             IConfiguration? configuration = null,
             IWorkflowPreviewIdentityRepository? identidadWorkflowRepository = null,
-            IHttpContextAccessor? httpContextAccessor = null)
+            IHttpContextAccessor? httpContextAccessor = null,
+            IExpedienteRepository? expedienteRepository = null)
         {
             _detallePlantillaRadicadoRepository = detallePlantillaRadicadoRepository;
             _remitDestInternoRepository = remitDestInternoRepository;
@@ -147,6 +152,60 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _configuration = configuration;
             _identidadWorkflowRepository = identidadWorkflowRepository;
             _httpContextAccessor = httpContextAccessor;
+            _expedienteRepository = expedienteRepository;
+            _dateHelper = new MiApp.Services.Service.DateHelper.DateHelper();
+        }
+
+        /// <summary>Compone el alta con el proveedor de fecha registrado conservando el constructor historico.</summary>
+        /// <param name="dateHelper">Proveedor existente del instante operativo local tipado.</param>
+        /// <param name="detallePlantillaRadicadoRepository">Consulta los campos dinámicos de la plantilla que se validan y persisten en el alta.</param>
+        /// <param name="remitDestInternoRepository">Consulta la estructura del actor de Gestión y su relación con el radicador.</param>
+        /// <param name="systemPlantillaRadicadoRepository">Obtiene la plantilla vigente y su estructura de registro.</param>
+        /// <param name="registrarRepository">Persiste el alta de Radicación, sus relaciones y solicitud de respuesta en la transacción existente.</param>
+        /// <param name="configuracionPlantillaService">Resuelve la modalidad funcional de la plantilla sin cambiar el módulo técnico de auditoría.</param>
+        /// <param name="solicitaParametrosRadicadosService">Resuelve los parámetros canónicos de destinatario, trámite y radicador.</param>
+        /// <param name="tipoDocEntranteRepository">Consulta la configuración backend del trámite que determina si se requiere Workflow.</param>
+        /// <param name="validaCamposRadicacionService">Valida los campos documentales antes de ejecutar las escrituras del alta.</param>
+        /// <param name="validaPreRegistroWorkflowService">Prepara la ruta y relaciones Workflow compatibles con el trámite.</param>
+        /// <param name="solicitaDatosActividadInicioFlujoRepository">Consulta la configuración inicial de actividad y usuario específico del flujo.</param>
+        /// <param name="raRadEstadosModuloRadicacionRepository">Actualiza los vínculos del estado de Radicación con la tarea recién creada.</param>
+        /// <param name="currentUserService">Proporciona la identidad y los aliases del contexto autenticado del servidor.</param>
+        /// <param name="solicitaEstructuraRutaWorkflowService">Consulta las rutas Workflow vigentes usadas en las validaciones existentes.</param>
+        /// <param name="solicitaExistenciaRadicadoRutaWorkflowService">Comprueba la tarea reutilizable para evitar crear una segunda tarea del radicado.</param>
+        /// <param name="registroRadicadoTareaWorkflowRepository">Registra la tarea con los argumentos autorizados, conservando su transacción actual.</param>
+        /// <param name="usuarioWorkflowRepository">Consulta la cuenta Workflow del actor y conserva la causa de los fallos de lectura.</param>
+        /// <param name="gruposWorkflowRepository">Consulta el grupo del actor y comprueba su actividad y ruta habilitadas.</param>
+        /// <param name="logger">Logger estructurado de preparación del alta sin datos documentales ni causas crudas.</param>
+        /// <param name="configuration">Configuración existente del volcado E2E controlado.</param>
+        /// <param name="identidadWorkflowRepository">Consulta canónica por Gestión que permite detectar identidades Workflow ambiguas.</param>
+        /// <param name="httpContextAccessor">Contexto HTTP para correlacionar errores de preparación con TraceIdentifier.</param>
+        /// <param name="expedienteRepository">Lector existente de Expedientes; requerido si se informa una selección, con capacidad mínima diagnóstica cuando está disponible.</param>
+        public RegistrarRadicacionEntranteService(MiApp.Services.Service.DateHelper.IDateHelper dateHelper,
+            IDetallePlantillaRadicadoR detallePlantillaRadicadoRepository,
+            IRemitDestInternoR remitDestInternoRepository,
+            ISystemPlantillaRadicadoR systemPlantillaRadicadoRepository,
+            IRegistrarRadicacionEntranteRepository registrarRepository,
+            IConfiguracionPlantillaService configuracionPlantillaService,
+            ISolicitaParametrosRadicadosService solicitaParametrosRadicadosService,
+            ITipoDocEntranteR tipoDocEntranteRepository,
+            IValidaCamposRadicacionService validaCamposRadicacionService,
+            IValidaPreRegistroWorkflowService validaPreRegistroWorkflowService,
+            ISolicitaDatosActividadInicioFlujoRepository solicitaDatosActividadInicioFlujoRepository,
+            IRaRadEstadosModuloRadicacionR? raRadEstadosModuloRadicacionRepository,
+            ICurrentUserService currentUserService,
+            ISolicitaEstructuraRutaWorkflowService? solicitaEstructuraRutaWorkflowService = null,
+            ISolicitaExistenciaRadicadoRutaWorkflowService? solicitaExistenciaRadicadoRutaWorkflowService = null,
+            IRegistroRadicadoTareaWorkflowRepository? registroRadicadoTareaWorkflowRepository = null,
+            IUsuarioWorkflowR? usuarioWorkflowRepository = null,
+            IGruposWorkflowR? gruposWorkflowRepository = null,
+            ILogger<RegistrarRadicacionEntranteService>? logger = null,
+            IConfiguration? configuration = null,
+            IWorkflowPreviewIdentityRepository? identidadWorkflowRepository = null,
+            IHttpContextAccessor? httpContextAccessor = null,
+            IExpedienteRepository? expedienteRepository = null)
+            : this(detallePlantillaRadicadoRepository, remitDestInternoRepository, systemPlantillaRadicadoRepository, registrarRepository, configuracionPlantillaService, solicitaParametrosRadicadosService, tipoDocEntranteRepository, validaCamposRadicacionService, validaPreRegistroWorkflowService, solicitaDatosActividadInicioFlujoRepository, raRadEstadosModuloRadicacionRepository, currentUserService, solicitaEstructuraRutaWorkflowService, solicitaExistenciaRadicadoRutaWorkflowService, registroRadicadoTareaWorkflowRepository, usuarioWorkflowRepository, gruposWorkflowRepository, logger, configuration, identidadWorkflowRepository, httpContextAccessor, expedienteRepository)
+        {
+            _dateHelper = dateHelper ?? throw new ArgumentNullException(nameof(dateHelper));
         }
 
         /// <summary>
@@ -205,7 +264,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     return Validation("Relacion_Id_Usuario_Radicacion", "Usuario radicador relacionado invalido");
                 }
 
-                var requestCanonico = CanonicalizarRequest(request);
+                var requestCanonico = CanonicalizarSolicitudRadicacion(request);
                 requestCanonico.tipoModuloRadicacion = tipoModuloRadicacion;
                 if (requestCanonico.TipoRadicado.IdTipoRadicado <= 0)
                 {
@@ -241,6 +300,16 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                var validacionExpediente = await ValidarExpedienteRelacionadoAntesDelAltaAsync(
+                    requestCanonico, citaEstructuraTipoDoEntrante.data, defaultDbAlias, idUsuarioGestion);
+                if (validacionExpediente != null) return validacionExpediente;
+
+                var validacionRelacionados = await ValidarRadicadosRelacionadosAntesDelAltaAsync(requestCanonico, defaultDbAlias, idUsuarioGestion);
+                if (validacionRelacionados != null) return validacionRelacionados;
+
+                requestCanonico.TipoPlantillaRadicado = ResolverModalidadDocumentalDesdeRelacionesValidadas(
+                    requestCanonico.expedienteRelacionado.idExpediente, requestCanonico.radicadoRelacionados.Count > 0);
+
                 var parametrosBackendResult = await _solicitaParametrosRadicadosService.SolicitaParametrosRadicados(
                     requestCanonico.Destinatario.id_Remit_Dest_Int,
                     requestCanonico.Tipo_tramite.tipo_doc_entrante,
@@ -259,6 +328,24 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
                 parametrosBackendResult.data.RemitDestInterno.IdRemitDestInterno = requestCanonico.Destinatario.id_Remit_Dest_Int;
                 parametrosBackendResult.data.RemitDestInterno.Login_Usuario = usuarioGestion.data.Login_Usuario;
+                MiApp.Services.Service.DateHelper.FechaResultado? fechaOperacion;
+                try { fechaOperacion = await _dateHelper.FormateaFechaAsync(); }
+                catch (Exception causaFecha)
+                {
+                    var falloFecha = ErroresAltaRadicacion.CrearFalloFechaOperativa<RegistrarRadicacionEntranteResponseDto>(
+                        _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"), causaFecha);
+                    RegistrarEventoFalloAlta(falloFecha, idUsuarioGestion);
+                    return falloFecha;
+                }
+                if (fechaOperacion == null || fechaOperacion.Estado != "YES" || fechaOperacion.FechaDateTIME == default)
+                {
+                    var falloFecha = ErroresAltaRadicacion.CrearFalloFechaOperativa<RegistrarRadicacionEntranteResponseDto>(
+                        _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"));
+                    RegistrarEventoFalloAlta(falloFecha, idUsuarioGestion);
+                    return falloFecha;
+                }
+                var fechaOperativa = fechaOperacion.FechaDateTIME;
+                parametrosBackendResult.data.TipoDocEntrante.ExtraParametros["FechaOperativaRadicacion"] = fechaOperativa;
 
                 var estructuraPlantilla = await _systemPlantillaRadicadoRepository
                     .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
@@ -300,7 +387,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                var tipoRadicacionPlantilla = requestCanonico.TipoPlantillaRadicado?.IdTipoPlantillaRdicado ?? 0;
+                // La configuración distingue módulos funcionales; Nuevo/Anexo/Relacionado describe vínculos documentales.
+                var tipoRadicacionPlantilla = requestCanonico.tipoModuloRadicacion;
                 if (tipoRadicacionPlantilla <= 0)
                 {
                     return Validation("IdTipoPlantillaRdicado", "IdTipoPlantillaRdicado requerido");
@@ -350,7 +438,11 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                var requiereWorkflowPorTipoEnvio = RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante.data);
+                var requiereWorkflowPorTipoEnvio = RequierePreparacionWorkflow(citaEstructuraTipoDoEntrante.data);
+                if (citaEstructuraTipoDoEntrante.data.util_tipo_modulo_envio == 1
+                    && (_raRadEstadosModuloRadicacionRepository is not ITraspasoAutomaticoWorkflowRadicacion
+                        || _registroRadicadoTareaWorkflowRepository is not IRegistroWorkflowSinSeleccion))
+                    return CrearFalloPropietarioInicial("DEPENDENCIA_NO_CONFIGURADA", "preparar-traspaso-modalidad-workflow");
 
                 if (requiereWorkflowPorTipoEnvio
                     && requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow > 0
@@ -442,7 +534,19 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     return e2eDumpResult;
                 }
 
-                var registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
+                RegistrarAdvertenciaRespuestaOmitidaEnSoporte(citaEstructuraTipoDoEntrante.data, requestCanonico.IdPlantilla, idUsuarioGestion);
+
+                AppResponses<RegistrarRadicacionEntranteResponseDto> registroResult;
+                if (_registrarRepository is IRegistrarRadicacionEntranteConDiagnostico repositorioConDiagnostico)
+                {
+                    var diagnosticoRegistro = new DatabaseOperationDiagnostics();
+                    registroResult = await repositorioConDiagnostico.RegistrarRadicacionEntranteConDiagnosticoAsync(
+                        requestCanonico, idUsuarioRadicacion, idUsuarioGestion, defaultDbAlias, ipUsuario,
+                        requestCanonico.tipoModuloRadicacion, moduloRegistro, estructuraPlantilla.data,
+                        camposDinamicos.Data, parametrosBackendResult.data, citaEstructuraTipoDoEntrante.data, diagnosticoRegistro);
+                    diagnosticoRegistro.ThrowIfFailed();
+                }
+                else registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(
                     requestCanonico,
                     idUsuarioRadicacion,
                     idUsuarioGestion,
@@ -529,17 +633,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         workflowValidation.data,
                         actividadInicioFlujo.data,
                         usuarioWorkflowInterno,
-                        localGruposWorkflow);
+                        localGruposWorkflow,
+                        registroResult.data.ConsecutivoRadicado,
+                        fechaOperativa);
 
                     if (!registroTareaWorkflowResult.success)
                     {
-                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                        var falloWorkflow = new AppResponses<RegistrarRadicacionEntranteResponseDto>
                         {
                             success = false,
                             message = registroTareaWorkflowResult.message,
                             errors = registroTareaWorkflowResult.errors,
+                            meta = registroTareaWorkflowResult.meta,
                             data = null!
                         };
+                        RegistrarEventoFalloAlta(falloWorkflow,idUsuarioGestion);
+                        return falloWorkflow;
                     }
 
                     if (registroTareaWorkflowResult.data == null
@@ -558,19 +667,22 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     && localRegistroTareaWorkflowResultDto != null
                     && localRegistroTareaWorkflowResultDto.idTareaWorkflow > 0)
                 {
-                    var actualizacionEstadoModulo = await ActualizaEstadoModuloRadicacionAsync(
+                    var actualizacionEstadoModulo = await ConfirmarVinculoInicialRadicacionWorkflowAsync(
                         registroResult.data,
                         localRegistroTareaWorkflowResultDto,
                         workflowValidation.data!);
                     if (!actualizacionEstadoModulo.success)
                     {
-                        return new AppResponses<RegistrarRadicacionEntranteResponseDto>
+                        var falloVinculo = new AppResponses<RegistrarRadicacionEntranteResponseDto>
                         {
                             success = false,
                             message = actualizacionEstadoModulo.message,
                             errors = actualizacionEstadoModulo.errors,
+                            meta = actualizacionEstadoModulo.meta,
                             data = null!
                         };
+                        RegistrarEventoFalloAlta(falloVinculo,idUsuarioGestion);
+                        return falloVinculo;
                     }
 
                     if (!actualizacionEstadoModulo.data)
@@ -581,7 +693,29 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     }
                 }
 
+                if (registroResult.success && registroResult.data != null && citaEstructuraTipoDoEntrante.data.util_tipo_modulo_envio == 1)
+                    return await ConfirmarContinuidadModalidadWorkflowAsync(registroResult, requestCanonico, citaEstructuraTipoDoEntrante.data,
+                        estructuraPlantilla.data, workflowValidation.data!, actividadInicioFlujo.data, usuarioWorkflowInterno!, localGruposWorkflow!,
+                        idUsuarioRadicacion, defaultDbAlias, fechaOperativa);
+
+                if (!registroResult.success && registroResult.meta != null)
+                {
+                    registroResult.meta.RequestId = _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
+                    _logger?.LogWarning("Radicacion RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId}",
+                        registroResult.meta.RequestId, registroResult.meta.Metadata?.GetValueOrDefault("Stage"),
+                        registroResult.meta.Metadata?.GetValueOrDefault("Operation"), registroResult.errors?.OfType<AppError>().FirstOrDefault()?.Code,
+                        registroResult.meta.Status, _relojPreparacion.ElapsedMilliseconds, idUsuarioGestion);
+                }
                 return registroResult;
+            }
+            catch (DatabaseOperationDiagnosticException fallo)
+            {
+                var respuesta = ErroresAltaRadicacion.CrearFalloTransaccionRadicacion<RegistrarRadicacionEntranteResponseDto>(
+                    fallo.Diagnostic, _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"));
+                _logger?.LogWarning("Radicacion RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId}",
+                    respuesta.meta!.RequestId, respuesta.meta.Metadata!["Stage"], respuesta.meta.Metadata["Operation"],
+                    respuesta.errors.OfType<AppError>().First().Code, respuesta.meta.Status, _relojPreparacion.ElapsedMilliseconds, idUsuarioGestion);
+                return respuesta;
             }
             catch (Exception ex)
             {
@@ -601,6 +735,117 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     data = null!
                 };
             }
+        }
+
+        /// <summary>Exige expediente según el trámite backend y confirma cualquier identidad informada antes de preparar escrituras; resuelve el código canónico sin modificar la entrada original.</summary>
+        /// <param name="requestCanonico">Copia normalizada de la solicitud; recibe identidad y código confirmados por backend.</param>
+        /// <param name="tipoDocumento">Configuración backend cuya bandera igual a uno exige una selección.</param>
+        /// <param name="defaultDbAlias">Alias DA autenticado donde debe existir el expediente.</param>
+        /// <param name="idUsuarioGestion">Actor resuelto para correlacionar el rechazo sin publicar datos documentales.</param>
+        /// <returns>Nulo si la ausencia es opcional o la identidad está validada; rechazo compatible si falta, no está activa o falla la consulta.</returns>
+        private async Task<AppResponses<RegistrarRadicacionEntranteResponseDto>?> ValidarExpedienteRelacionadoAntesDelAltaAsync(
+            RegistrarRadicacionEntranteRequestDto requestCanonico, TipoDocEntrante tipoDocumento, string defaultDbAlias, int idUsuarioGestion)
+        {
+            var seleccion = requestCanonico.expedienteRelacionado;
+            var id = seleccion?.idExpediente ?? 0;
+            var tieneTexto = !string.IsNullOrWhiteSpace(seleccion?.Expediente)
+                || (requestCanonico.Campos ?? []).Any(c => c != null
+                    && !string.IsNullOrWhiteSpace(c.Valor)
+                    && (string.Equals(c.NombreCampo, "Expediente", StringComparison.OrdinalIgnoreCase)
+                        || (string.Equals(c.NombreCampo, "id_Expediente", StringComparison.OrdinalIgnoreCase)
+                            && c.Valor.Trim() != "0")));
+            if (id < 0 || (id == 0 && tieneTexto))
+                return CrearFalloExpedienteRelacionado("INVALID", idUsuarioGestion);
+            if (id == 0)
+                return tipoDocumento.obliga_exp_radicado == 1 ? CrearFalloExpedienteRelacionado("REQUIRED", idUsuarioGestion) : null;
+            if (_expedienteRepository == null)
+                return CrearFalloExpedienteRelacionado("DEPENDENCY_UNAVAILABLE", idUsuarioGestion);
+            var diagnostico = new DatabaseOperationDiagnostics();
+            if (_httpContextAccessor?.HttpContext is { } contexto)
+                contexto.Items["RadicacionExpedienteDiagnostico"] = diagnostico;
+            try
+            {
+                MiApp.DTOs.DTOs.GestorDocumental.Expedientes.ExpedienteDetalleDto? expediente;
+                if (_expedienteRepository is IConsultaExpedienteRadicacionConDiagnostico lector)
+                {
+                    var lectura = await lector.ConsultarExpedienteParaRadicacionAsync(id, defaultDbAlias, diagnostico);
+                    if (diagnostico.Failed || !lectura.success)
+                        return CrearFalloExpedienteRelacionado("QUERY_FAILED", idUsuarioGestion,
+                            diagnostico.Cause != null ? new DatabaseOperationDiagnosticException(diagnostico) : null);
+                    expediente = lectura.data;
+                }
+                else expediente = await _expedienteRepository.GetByIdAsync(id, defaultDbAlias);
+                if (expediente == null) return CrearFalloExpedienteRelacionado("NOT_FOUND", idUsuarioGestion);
+                if (expediente.IdExpediente != id || string.IsNullOrWhiteSpace(expediente.CodigoUnico))
+                    return CrearFalloExpedienteRelacionado("INCONSISTENT", idUsuarioGestion);
+                if (expediente.EstadoExpediente != 1) return CrearFalloExpedienteRelacionado("NOT_AVAILABLE", idUsuarioGestion);
+                requestCanonico.expedienteRelacionado = new ExpedienteRelacionadoDto
+                { idExpediente = expediente.IdExpediente, Expediente = expediente.CodigoUnico.Trim() };
+                return null;
+            }
+            catch (Exception causa)
+            {
+                diagnostico.Capture("read-expediente-radicacion", causa);
+                return CrearFalloExpedienteRelacionado("QUERY_FAILED", idUsuarioGestion, new DatabaseOperationDiagnosticException(diagnostico));
+            }
+        }
+
+        /// <summary>Publica el rechazo seguro de expediente y registra su mismo RequestId; un fallo auxiliar del logger no cambia el rechazo ni expone excepciones.</summary>
+        /// <param name="motivo">Clave del catálogo de expediente relacionado.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado, usado solo como identificador técnico.</param>
+        /// <param name="causa">Causa interna opcional preservada y proyectada mediante una lista permitida.</param>
+        /// <returns>Respuesta fallida compatible que mantiene el diagnóstico seguro en Production.</returns>
+        private AppResponses<RegistrarRadicacionEntranteResponseDto> CrearFalloExpedienteRelacionado(
+            string motivo, int idUsuarioGestion, Exception? causa = null)
+        {
+            var requestId = _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
+            var respuesta = ExpedienteRelacionadoRadicacionErrors.CrearRespuestaFalloExpedienteRelacionado(motivo, requestId, causa);
+            try
+            {
+                _logger?.LogWarning("Radicacion expediente RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId}",
+                    requestId, respuesta.meta!.Metadata!["Stage"], respuesta.meta.Metadata["Operation"],
+                    ((AppError)respuesta.errors![0]).Code, respuesta.meta.Status, _relojPreparacion.ElapsedMilliseconds, idUsuarioGestion);
+            }
+            catch (Exception falloLog)
+            {
+                if (_httpContextAccessor?.HttpContext is { } contexto)
+                    contexto.Items["RadicacionExpedienteLoggingFailure"] = falloLog;
+            }
+            return respuesta;
+        }
+
+        /// <summary>Advierte la prioridad de soporte documental sobre requiere_respuesta sin impedir el alta por un fallo auxiliar del logger.</summary>
+        /// <param name="tipoDocumento">Configuración backend; solo modalidad 3 con respuesta activada requiere este aviso.</param>
+        /// <param name="idPlantilla">Plantilla validada del documento, incluida como identificador técnico sin contenido documental.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado usado para correlacionar el evento técnico.</param>
+        /// <remarks>Conserva una excepción exclusiva de logging en HttpContext.Items cuando hay petición; no se serializa ni se registra cruda. Los errores de persistencia quedan fuera de este helper.</remarks>
+        private void RegistrarAdvertenciaRespuestaOmitidaEnSoporte(TipoDocEntrante tipoDocumento, int idPlantilla, int idUsuarioGestion)
+        {
+            if (tipoDocumento.util_tipo_modulo_envio != 3 || tipoDocumento.requiere_respuesta != 1 || _logger == null)
+                return;
+            try
+            {
+                var requestId = _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
+                _logger.LogWarning("Radicacion RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId} IdPlantilla {IdPlantilla} IdTipoTramite {IdTipoTramite} ConfiguredRequiresResponse {ConfiguredRequiresResponse} EffectiveRequiresResponse {EffectiveRequiresResponse}",
+                    requestId, "policy", "resolver-respuesta-soporte", "RADICACION_SOPORTE_RESPUESTA_OMITIDA", "WARNING",
+                    _relojPreparacion.ElapsedMilliseconds, idUsuarioGestion, idPlantilla, tipoDocumento.id_Tipo_Doc_Entrante, true, false);
+            }
+            catch (Exception falloRegistro)
+            {
+                if (_httpContextAccessor?.HttpContext is { } contexto)
+                    contexto.Items["RadicacionSoporteAdvertenciaLoggingFailure"] = falloRegistro;
+            }
+        }
+
+        /// <summary>Registra la proyección controlada de un fallo del alta con la misma correlación de la respuesta.</summary>
+        /// <param name="respuesta">Respuesta fallida con metadata técnica ya sanitizada por la factoría del módulo.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado disponible para correlacionar la operación.</param>
+        private void RegistrarEventoFalloAlta(AppResponses<RegistrarRadicacionEntranteResponseDto> respuesta, int idUsuarioGestion)
+        {
+            _logger?.LogWarning("Radicacion RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId}",
+                respuesta.meta?.RequestId, respuesta.meta?.Metadata?.GetValueOrDefault("Stage"),
+                respuesta.meta?.Metadata?.GetValueOrDefault("Operation"), respuesta.errors?.OfType<AppError>().FirstOrDefault()?.Code,
+                respuesta.meta?.Status, _relojPreparacion.ElapsedMilliseconds, idUsuarioGestion);
         }
 
         private async Task<AppResponses<SolicitaDatosActividadInicioFlujo?>> ValidarActividadInicioFlujoAsync(
@@ -683,12 +928,17 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
         }
 
+        /// <summary>Valida la preparación Workflow de modalidades uno y dos antes del alta; las demás conservan su recorrido.</summary>
+        /// <param name="requestCanonico">Solicitud normalizada con datos de configuración backend.</param>
+        /// <param name="defaultDbAlias">Alias DA autenticado para consultar las relaciones del trámite.</param>
+        /// <param name="tipoDocEntrante">Trámite backend que determina si requiere preparación Workflow.</param>
+        /// <returns>Preparación de ruta y relaciones, rechazo existente o ausencia explícita cuando no aplica.</returns>
         private async Task<AppResponses<ValidaPreRegistroWorkflowResultDto?>> ValidarPreRegistroWorkflowAsync(
             RegistrarRadicacionEntranteRequestDto requestCanonico,
             string defaultDbAlias,
             TipoDocEntrante tipoDocEntrante)
         {
-            if (!RequiereWorkflowPorTipoEnvio(tipoDocEntrante))
+            if (!RequierePreparacionWorkflow(tipoDocEntrante))
             {
                 return new AppResponses<ValidaPreRegistroWorkflowResultDto?>
                 {
@@ -724,13 +974,17 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             };
         }
 
+        /// <summary>Conserva la consulta de ruta de los consumidores sin preparación Workflow; uno y dos usan su validación previa.</summary>
+        /// <param name="requestCanonico">Solicitud normalizada con la identidad de destino utilizada por el recorrido existente.</param>
+        /// <param name="tipoDocEntrante">Configuración backend que distingue la preparación Workflow de la consulta interna anterior.</param>
+        /// <returns>Ruta interna cuando corresponde, ausencia cuando ya fue preparada o rechazo controlado existente.</returns>
         private async Task<AppResponses<SolicitaEstructuraRutaWorkflowDto?>> ValidarRutaWorkflowInternaAsync(
             RegistrarRadicacionEntranteRequestDto requestCanonico,
             TipoDocEntrante tipoDocEntrante)
         {
             try
             {
-                if (RequiereWorkflowPorTipoEnvio(tipoDocEntrante))
+                if (RequierePreparacionWorkflow(tipoDocEntrante))
                 {
                     return new AppResponses<SolicitaEstructuraRutaWorkflowDto?>
                     {
@@ -904,12 +1158,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             TipoDocEntrante tipoDocumento, UsuarioWorkflow? actorWorkflow, int idRutaBackend,
             SolicitaDatosActividadInicioFlujo? actividadInicioFlujo)
         {
-            if (!RequiereWorkflowPorTipoEnvio(tipoDocumento)) return GruposWorkflowValidationResult.Success(null);
+            if (!RequierePreparacionWorkflow(tipoDocumento)) return GruposWorkflowValidationResult.Success(null);
             try
             {
                 if (actorWorkflow == null || actorWorkflow.Grupos_Workflow_Id_Grupo <= 0)
                     return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("GRUPO_ACTIVIDAD_INVALIDOS", "validar-grupo-actividad-ruta"));
-                if (idRutaBackend <= 0 || actorWorkflow.Grupos_Workflow_Rutas_Workflow_id_Ruta != idRutaBackend)
+                if (idRutaBackend <= 0 || actorWorkflow.Grupos_Workflow_Rutas_Workflow_id_Ruta != idRutaBackend
+                    || tipoDocumento.util_tipo_modulo_envio == 1 && tipoDocumento.id_ruta != idRutaBackend)
                     return GruposWorkflowValidationResult.Failure(CrearFalloPropietarioInicial("RUTA_INCOMPATIBLE", "validar-grupo-actividad-ruta"));
                 if (actividadInicioFlujo?.IdUsuarioWorkflowFlujoTrabajo is > 0
                     && actividadInicioFlujo.IdUsuarioWorkflowFlujoTrabajo != actorWorkflow.idU_suario)
@@ -954,16 +1209,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             return respuesta;
         }
 
+        /// <summary>Separa la preparación compartida de1/2 de la creación y confirmación de gestión exclusivas de2.</summary>
+        /// <param name="tipoDocumento">Modalidad canónica leída por backend.</param>
+        /// <returns>Verdadero para preparar la continuidad Workflow de1 o la gestión Radicación de2.</returns>
+        private static bool RequierePreparacionWorkflow(TipoDocEntrante tipoDocumento)
+            => tipoDocumento.util_tipo_modulo_envio is 1 or 2;
+
         private static bool RequiereWorkflowPorTipoEnvio(TipoDocEntrante citaEstructuraTipoDoEntrante)
         {
             return citaEstructuraTipoDoEntrante.util_tipo_modulo_envio == 2;
         }
 
+        /// <summary>Completa el flujo configurado por backend en modalidades uno y dos cuando la solicitud no trae uno positivo.</summary>
+        /// <param name="requestCanonico">Copia canónica que recibe la identidad del flujo configurado.</param>
+        /// <param name="citaEstructuraTipoDoEntrante">Trámite backend con modalidad y flujo predeterminado.</param>
         private static void NormalizarFlujoWorkflowDesdeBackend(
             RegistrarRadicacionEntranteRequestDto requestCanonico,
             TipoDocEntrante citaEstructuraTipoDoEntrante)
         {
-            if (!RequiereWorkflowPorTipoEnvio(citaEstructuraTipoDoEntrante))
+            if (!RequierePreparacionWorkflow(citaEstructuraTipoDoEntrante))
             {
                 return;
             }
@@ -1098,14 +1362,29 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             return existenciaWorkflowResult;
         }
 
+        /// <summary>Crea la tarea inicial del actor con el consecutivo definitivo y el instante operativo del alta, conservando diagnóstico de persistencia.</summary>
+        /// <param name="requestCanonico">Solicitud documental validada que conserva destinatario y configuración de flujo.</param>
+        /// <param name="tipoDocEntrante">Configuración backend de gabinete y modalidad del trámite.</param>
+        /// <param name="workflowValidation">Ruta y relaciones de campos previamente validadas por el servidor.</param>
+        /// <param name="actividadInicioFlujo">Actividad inicial canónica cuando el trámite pertenece a un flujo.</param>
+        /// <param name="usuarioWorkflowInterno">Identidad Workflow única del actor autenticado.</param>
+        /// <param name="gruposWorkflow">Grupo validado que aporta la actividad inicial del actor.</param>
+        /// <param name="consecutivoGenerado">Consecutivo definitivo del documento, independiente de hints del cliente.</param>
+        /// <param name="fechaOperativa">Instante local capturado una sola vez para las escrituras de la operación.</param>
+        /// <param name="tareaEsperada">Tarea previamente vinculada para recuperar el traspaso1, o cero para una creación nueva.</param>
+        /// <param name="diagnosticoCompartido">Canal interno opcional para preservar la causa Workflow durante la confirmación DA de1.</param>
+        /// <returns>Tarea creada o fallo controlado con causa técnica disponible y sanitizada.</returns>
         private async Task<AppResponses<RegistroTareaWorkflowResultDto>> RegistrarTareaWorkflowInternaAsync(
             RegistrarRadicacionEntranteRequestDto requestCanonico,
             TipoDocEntrante tipoDocEntrante,
             ValidaPreRegistroWorkflowResultDto workflowValidation,
             SolicitaDatosActividadInicioFlujo? actividadInicioFlujo,
             UsuarioWorkflow usuarioWorkflowInterno,
-            GruposWorkflow gruposWorkflow)
+            GruposWorkflow gruposWorkflow,
+            string consecutivoGenerado,
+            DateTime fechaOperativa, long tareaEsperada = 0, DatabaseOperationDiagnostics? diagnosticoCompartido = null)
         {
+            var diagnostico = diagnosticoCompartido ?? new DatabaseOperationDiagnostics();
             try
             {
                 if (_registroRadicadoTareaWorkflowRepository == null)
@@ -1187,10 +1466,19 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
-                var idActividadFlujoTrabajo = idFlujoTrabajo > 0 ? actividadInicioFlujo!.IdActividadFlujoTrabajo : 0;
+                var idRegistroActividadInicialDelFlujo = idFlujoTrabajo > 0 ? actividadInicioFlujo!.IdRegistroActividadFlujoTrabajo : 0;
                 var idUsuarioWorkflowFlujoTrabajo = idFlujoTrabajo > 0 ? actividadInicioFlujo!.IdUsuarioWorkflowFlujoTrabajo : 0;
 
-                return await _registroRadicadoTareaWorkflowRepository.RegistrarTareaWorkflowAsync(
+                foreach (var relacion in workflowValidation.Relaciones)
+                {
+                    if (string.Equals(relacion.NombreCampoPlantilla?.Trim(), "Consecutivo_Rad", StringComparison.OrdinalIgnoreCase))
+                        relacion.DatoCampoPlantilla = consecutivoGenerado;
+                    else if (string.Equals(relacion.NombreCampoPlantilla?.Trim(), "Fecha_Radicado", StringComparison.OrdinalIgnoreCase))
+                        relacion.DatoCampoPlantilla = fechaOperativa.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                }
+
+                var resultado = tipoDocEntrante.util_tipo_modulo_envio == 1
+                    ? await ((IRegistroWorkflowSinSeleccion)_registroRadicadoTareaWorkflowRepository).RegistrarTareaWorkflowSinSeleccionAsync(
                     rutaWorkflow.id_Ruta,
                     rutaWorkflow.Nombre_Ruta,
                     tipoDocEntrante.codigo_gabinete_workflow,
@@ -1198,40 +1486,58 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     gruposWorkflow.id_Actividad,
                     usuarioWorkflowInterno.idU_suario,
                     idFlujoTrabajo,
-                    idActividadFlujoTrabajo,
+                    idRegistroActividadInicialDelFlujo,
                     idUsuarioWorkflowFlujoTrabajo,
-                    0,
-                    tipoDocEntrante.activo_modulo_respuesta,
-                    0,
+                    estadoActividaModuloRad: 0,
+                    estadoModuloRadicado: tipoDocEntrante.activo_modulo_respuesta,
+                    estadoRecuperacionFlujoTrabajo: 0,
                     workflowValidation.Relaciones,
-                    DateTime.Now,
-                    defaultDbAliasWorkflow);
+                    fechaOperativa,
+                    defaultDbAliasWorkflow, diagnostico, tareaEsperada)
+                    : await _registroRadicadoTareaWorkflowRepository.RegistrarTareaWorkflowAsync(
+                    rutaWorkflow.id_Ruta,
+                    rutaWorkflow.Nombre_Ruta,
+                    tipoDocEntrante.codigo_gabinete_workflow,
+                    null,
+                    gruposWorkflow.id_Actividad,
+                    usuarioWorkflowInterno.idU_suario,
+                    idFlujoTrabajo,
+                    idRegistroActividadInicialDelFlujo,
+                    idUsuarioWorkflowFlujoTrabajo,
+                    estadoActividaModuloRad: 1,
+                    estadoModuloRadicado: tipoDocEntrante.activo_modulo_respuesta,
+                    estadoRecuperacionFlujoTrabajo: 0,
+                    workflowValidation.Relaciones,
+                    fechaOperativa,
+                    defaultDbAliasWorkflow, diagnostico);
+                diagnostico.ThrowIfFailed();
+                if (!resultado.success)
+                {
+                    diagnostico.Capture("register-wf-task",null);
+                    return ErroresAltaRadicacion.CrearFalloWorkflowRadicacion<RegistroTareaWorkflowResultDto>(
+                        "registrar-tarea-workflow",_httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"),diagnostico);
+                }
+                return resultado;
             }
             catch (Exception ex)
             {
-                return new AppResponses<RegistroTareaWorkflowResultDto>
-                {
-                    success = false,
-                    message = "Error al registrar tarea workflow interna",
-                    errors =
-                    [
-                        new AppError
-                        {
-                            Field = "RegistrarTareaWorkflowInternaAsync",
-                            Message = ex.Message,
-                            Type = "Exception"
-                        }
-                    ],
-                    data = null
-                };
+                if (!diagnostico.Failed) diagnostico.Capture("register-wf-task",ex);
+                return ErroresAltaRadicacion.CrearFalloWorkflowRadicacion<RegistroTareaWorkflowResultDto>(
+                    "registrar-tarea-workflow",_httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"),diagnostico);
             }
         }
 
-        private async Task<AppResponses<bool>> ActualizaEstadoModuloRadicacionAsync(
+        /// <summary>Confirma en DA el vínculo del alta con la tarea nueva y su marcador, sin finalizar la etapa de Radicación.</summary>
+        /// <param name="registroResult">Resultado confirmado del alta DA con consecutivo e identificador de estado.</param>
+        /// <param name="registroTareaWorkflowResult">Tarea confirmada por la persistencia Workflow.</param>
+        /// <param name="workflowValidation">Ruta backend cuya identidad debe conservar el vínculo.</param>
+        /// <returns>Confirmación del vínculo o fallo funcional con diagnóstico seguro cuando está disponible.</returns>
+        private async Task<AppResponses<bool>> ConfirmarVinculoInicialRadicacionWorkflowAsync(
             RegistrarRadicacionEntranteResponseDto registroResult,
             RegistroTareaWorkflowResultDto registroTareaWorkflowResult,
             ValidaPreRegistroWorkflowResultDto workflowValidation)
         {
+            var diagnostico = new DatabaseOperationDiagnostics();
             try
             {
                 if (_raRadEstadosModuloRadicacionRepository == null)
@@ -1343,6 +1649,19 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     };
                 }
 
+                if (_raRadEstadosModuloRadicacionRepository is IConfirmacionVinculoRadicacionConDiagnostico confirmacion)
+                {
+                    var resultado = await confirmacion.ConfirmarVinculoWorkflowRadicacionAsync(defaultDbAlias,idEstadoRadicado,
+                        radicado,0,idRutaWorkflow,registroTareaWorkflowResult.idTareaWorkflow,diagnostico);
+                    diagnostico.ThrowIfFailed();
+                    if(!resultado.success)
+                    {
+                        diagnostico.Capture("bind-radicacion-workflow",null);
+                        return ErroresAltaRadicacion.CrearFalloWorkflowRadicacion<bool>("confirmar-vinculo-radicacion",
+                            _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"),diagnostico);
+                    }
+                    return resultado;
+                }
                 return await _raRadEstadosModuloRadicacionRepository.ActualizaVinculosWorkflowRadicacion(
                     defaultDbAlias,
                     idEstadoRadicado,
@@ -1353,21 +1672,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
             catch (Exception ex)
             {
-                return new AppResponses<bool>
-                {
-                    success = false,
-                    message = "Error al actualizar estado del modulo de radicacion",
-                    errors =
-                    [
-                        new AppError
-                        {
-                            Field = "ActualizaEstadoModuloRadicacionAsync",
-                            Message = ex.Message,
-                            Type = "Exception"
-                        }
-                    ],
-                    data = false
-                };
+                if(!diagnostico.Failed)diagnostico.Capture("bind-radicacion-workflow",ex);
+                return ErroresAltaRadicacion.CrearFalloWorkflowRadicacion<bool>("confirmar-vinculo-radicacion",
+                    _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"),diagnostico);
             }
         }
 
@@ -1616,7 +1923,10 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             return string.Equals(environmentName, "Development", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static RegistrarRadicacionEntranteRequestDto CanonicalizarRequest(RegistrarRadicacionEntranteRequestDto request)
+        /// <summary>Copia y normaliza el formulario sin modificar el original; conserva referencias incompletas no vacías para validarlas antes del alta.</summary>
+        /// <param name="request">Solicitud pública cuyos textos, campos y referencias se copian al contexto canónico.</param>
+        /// <returns>Copia normalizada con listas no nulas y valores que posteriormente contrastan las validaciones backend.</returns>
+        private static RegistrarRadicacionEntranteRequestDto CanonicalizarSolicitudRadicacion(RegistrarRadicacionEntranteRequestDto request)
         {
             var campos = request.Campos
                 .Where(c => c != null && !string.IsNullOrWhiteSpace(c.NombreCampo))
@@ -1668,11 +1978,11 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 tipoPlantillaRadicado = campoTipoPlantillaTexto?.Valor?.Trim() ?? string.Empty;
             }
 
-            var radicadoRelacionados = request.radicadoRelacionados
+            var radicadoRelacionados = (request.radicadoRelacionados ?? [])
                 .Where(r => r != null
                     && (!string.IsNullOrWhiteSpace(r.consecutivoRelacionadohijo)
-                        || r.idregistroradicadohijo > 0
-                        || r.idplantillahijo > 0))
+                        || r.idregistroradicadohijo != 0
+                        || r.idplantillahijo != 0))
                 .Select(r => new RadicadoRelacionadoDto
                 {
                     consecutivoRelacionadohijo = r.consecutivoRelacionadohijo?.Trim() ?? string.Empty,

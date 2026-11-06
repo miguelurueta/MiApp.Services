@@ -31,6 +31,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
     public interface ITomarRadicadoPendienteWorkflowProvisioner
     {
+        /// <summary>Obtiene la tarea persistida o prepara una tarea inicial nueva con la configuración del pendiente y el actor autenticado.</summary>
+        /// <param name="registro">Configuración persistida del pendiente, incluida la modalidad que determina su gestión en Radicación.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado cuya relación Workflow se consulta en servidor.</param>
+        /// <param name="defaultDbAlias">Alias DA para consultar la identidad de Gestión.</param>
+        /// <param name="defaultDbAliasWorkflow">Alias Workflow requerido si debe crearse una tarea.</param>
+        /// <param name="request">Solicitud compatible; su identificador de tarea no reemplaza el vínculo persistido.</param>
+        /// <param name="requestId">Correlación de la respuesta y el diagnóstico seguro.</param>
+        /// <returns>Identificador de la tarea existente o creada, o un fallo controlado de preparación.</returns>
         Task<AppResponses<long>> ObtieneOTomaTareaWorkflow(
             TomarRadicadoPendienteRegistroRow registro,
             int idUsuarioGestion,
@@ -64,6 +72,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _logger = logger ?? NullLogger<TomarRadicadoPendienteService>.Instance;
         }
 
+        /// <summary>Coordina la toma validada del pendiente y registra su resultado con correlación y diagnóstico seguro.</summary>
+        /// <param name="idEstadoRadicado">Estado DA pendiente que solicita activar el actor.</param>
+        /// <param name="idUsuarioGestion">Actor Gestión autenticado cuya relación radicadora se valida.</param>
+        /// <param name="defaultDbAlias">Alias DA obtenido de la sesión autenticada.</param>
+        /// <param name="defaultDbAliasWorkflow">Alias Workflow utilizado cuando la modalidad exige tarea.</param>
+        /// <param name="request">Contexto opcional de la tarea que acompaña la toma.</param>
+        /// <param name="requestId">Identificador de la solicitud compartido entre respuesta y log.</param>
+        /// <returns>Resultado funcional de activación o fallo compatible con metadata técnica segura.</returns>
         public async Task<AppResponses<TomarRadicadoPendienteResponseDto>> TomaPendiente(
             long idEstadoRadicado,
             int idUsuarioGestion,
@@ -74,7 +90,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
         {
             requestId = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("N") : requestId;
             var duration = Stopwatch.StartNew();
-            var result = await TomaPendienteCore(idEstadoRadicado, idUsuarioGestion, defaultDbAlias,
+            var result = await TomarRadicadoPendienteConValidacionesAsync(idEstadoRadicado, idUsuarioGestion, defaultDbAlias,
                 defaultDbAliasWorkflow, request, requestId);
             var metadata = result.meta?.Metadata;
             _logger.LogInformation("Take pending RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId} IdEstadoRadicado {IdEstadoRadicado} HasWorkflowTask {HasWorkflowTask} WorkflowFueCreado {WorkflowFueCreado}",
@@ -87,7 +103,15 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             return result;
         }
 
-        private async Task<AppResponses<TomarRadicadoPendienteResponseDto>> TomaPendienteCore(
+        /// <summary>Valida propietario, modalidad y tarea del pendiente antes de activar su estado bajo exclusión DA.</summary>
+        /// <param name="idEstadoRadicado">Identificador del estado pendiente que se intenta tomar.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado cuya relación radicadora debe conservarse.</param>
+        /// <param name="defaultDbAlias">Alias DA del contexto autenticado.</param>
+        /// <param name="defaultDbAliasWorkflow">Alias Workflow requerido solo por modalidades que usan tarea.</param>
+        /// <param name="request">Datos opcionales de la tarea y contexto de toma.</param>
+        /// <param name="requestId">Correlación de la respuesta y del evento técnico seguro.</param>
+        /// <returns>Estado activado o fallo funcional compatible con causa técnica sanitizada cuando está disponible.</returns>
+        private async Task<AppResponses<TomarRadicadoPendienteResponseDto>> TomarRadicadoPendienteConValidacionesAsync(
             long idEstadoRadicado,
             int idUsuarioGestion,
             string defaultDbAlias,
@@ -265,7 +289,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 if (!update.success)
                 {
                     return Failure(
-                        "RADICACION_TOMAR_PENDIENTE_REPOSITORY_ERROR",
+                        FirstCode(update.errors, "RADICACION_TOMAR_PENDIENTE_REPOSITORY_ERROR"),
                         "No fue posible actualizar el estado del radicado.",
                         "No fue posible tomar el radicado pendiente.",
                         requestId,
@@ -468,6 +492,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _registroTareaWorkflowRepository = registroTareaWorkflowRepository;
         }
 
+        /// <summary>Crea la tarea inicial de un pendiente sin vínculo; conserva una tarea existente y distingue el nodo del flujo de la actividad del actor.</summary>
+        /// <param name="registro">Configuración persistida del pendiente, incluida la modalidad que determina su gestión en Radicación.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado cuya relación Workflow se consulta en servidor.</param>
+        /// <param name="defaultDbAlias">Alias DA para consultar la identidad de Gestión.</param>
+        /// <param name="defaultDbAliasWorkflow">Alias Workflow requerido si debe crearse una tarea.</param>
+        /// <param name="request">Solicitud compatible; su identificador de tarea no reemplaza el vínculo persistido.</param>
+        /// <param name="requestId">Correlación de la respuesta y el diagnóstico seguro.</param>
+        /// <returns>Identificador de la tarea existente o creada, o un fallo controlado de preparación.</returns>
         public async Task<AppResponses<long>> ObtieneOTomaTareaWorkflow(
             TomarRadicadoPendienteRegistroRow registro,
             int idUsuarioGestion,
@@ -545,7 +577,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 var actividadInicio = await TomarDatabaseCall.Run(diagnostic => _actividadInicioRepository.SolicitaDatosActividadInicioFlujoAsync(
                     registro.IdFlujoTrabajo,
                     defaultDbAliasWorkflow, diagnostic));
-                if (!actividadInicio.success || actividadInicio.data == null || actividadInicio.data.IdActividadFlujoTrabajo <= 0)
+                if (!actividadInicio.success || actividadInicio.data == null || actividadInicio.data.IdRegistroActividadFlujoTrabajo <= 0 || actividadInicio.data.IdActividadFlujoTrabajo <= 0)
                 {
                     return Failure(
                         "RADICACION_TOMAR_PENDIENTE_WORKFLOW_ACTIVITY",
@@ -588,11 +620,11 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     grupo.Data.id_Actividad,
                     usuarioWorkflow.Data.idU_suario,
                     registro.IdFlujoTrabajo,
-                    actividadInicio.data.IdActividadFlujoTrabajo,
+                    actividadInicio.data.IdRegistroActividadFlujoTrabajo,
                     actividadInicio.data.IdUsuarioWorkflowFlujoTrabajo,
-                    0,
-                    registro.ActivoModuloRespuesta,
-                    0,
+                    estadoActividaModuloRad: registro.UtilTipoModuloEnvio == 2 ? 1 : 0,
+                    estadoModuloRadicado: registro.ActivoModuloRespuesta,
+                    estadoRecuperacionFlujoTrabajo: 0,
                     [],
                     DateTime.Now,
                     defaultDbAliasWorkflow, diagnostic));
