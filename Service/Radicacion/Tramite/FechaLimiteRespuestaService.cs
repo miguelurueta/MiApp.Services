@@ -53,6 +53,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _todayProvider = todayProvider;
         }
 
+        /// <summary>
+        /// Calcula la fecha limite de respuesta de un tramite usando dias habiles.
+        /// </summary>
+        /// <param name="idTipoTramite">Identificacion del tipo de tramite.</param>
+        /// <param name="defaultDbAlias">Alias de conexion a la base de datos.</param>
+        /// <param name="fechaBase">Fecha base opcional para calcular desde un radicado existente.</param>
+        /// <returns>Respuesta AppResponses con el DTO de fecha limite.</returns>
         public async Task<AppResponses<FechaLimiteRespuestaDto>> SolicitaFechaLimiteRespuesta(
             int idTipoTramite,
             string defaultDbAlias,
@@ -151,7 +158,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
                 var feriados = BuildHolidaySet(feriadosResult.data ?? []);
                 var startDate = (fechaBase ?? _todayProvider()).Date;
-                var fechaLimite = CalculateBusinessDueDate(startDate, diasResult.data, feriados);
+                var fechaLimite = CalcularFechaVencimientoLaboral(startDate, diasResult.data, feriados);
 
                 var model = new FechaLimiteRespuestaModel
                 {
@@ -203,9 +210,15 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             return holidays;
         }
 
-        private static DateTime CalculateBusinessDueDate(DateTime startDate, int businessDays, HashSet<DateTime> holidays)
+        /// <summary>Normaliza la base no laboral y cuenta los días hábiles siguientes según la regla de Radicación.</summary>
+        /// <param name="startDate">Fecha base documental sin componente de hora.</param>
+        /// <param name="businessDays">Cantidad configurada de días de vencimiento.</param>
+        /// <param name="holidays">Fechas no laborables configuradas por la aplicación.</param>
+        /// <returns>Fecha de vencimiento calculada sin modificar la entrada del registro.</returns>
+        private static DateTime CalcularFechaVencimientoLaboral(DateTime startDate, int businessDays, HashSet<DateTime> holidays)
         {
             var current = startDate.Date;
+            while (!IsBusinessDay(current, holidays)) current = current.AddDays(1);
             var added = 0;
 
             while (added < businessDays)

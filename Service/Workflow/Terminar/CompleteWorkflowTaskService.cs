@@ -176,6 +176,10 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         _currentUser = currentUser;
     }
 
+    /// <summary>Normaliza la correlación y registra el diagnóstico seguro del resultado de terminación.</summary>
+    /// <param name="command">Comando enlazado por el servidor con actor e intención.</param>
+    /// <param name="cancellationToken">Cancelación del recorrido de terminación.</param>
+    /// <returns>Resultado funcional confirmado, repetido o rechazado con causa técnica controlada.</returns>
     public async Task<CompleteWorkflowTaskServiceResult> CompleteAsync(
         CompleteWorkflowTaskCommand command, CancellationToken cancellationToken)
     {
@@ -185,7 +189,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         var progress = new ExecutionProgress();
         using var scope = _logger?.BeginScope(new Dictionary<string, object?> { ["RequestId"] = command.RequestId });
         CompleteWorkflowTaskServiceResult result;
-        try { result = await CompleteCoreAsync(command, progress, cancellationToken).ConfigureAwait(false); }
+        try { result = await CompletarTerminacionWorkflowAsync(command, progress, cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException exception)
         {
             var diagnostic = WorkflowTerminationDiagnostics.FromException(exception, progress.Operation);
@@ -217,7 +221,12 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         public WorkflowFailureOperation Operation { get; set; } = WorkflowFailureOperation.BindRequest;
     }
 
-    private async Task<CompleteWorkflowTaskServiceResult> CompleteCoreAsync(
+    /// <summary>Reconcilia replay, prepara y valida la transición y la ejecuta en la topología atómica antes de notificar.</summary>
+    /// <param name="command">Intención autenticada con versión, selección y clave de idempotencia.</param>
+    /// <param name="progress">Operación en curso que permite conservar diagnóstico si ocurre un fallo.</param>
+    /// <param name="cancellationToken">Cancelación de preparación y confirmación.</param>
+    /// <returns>Resultado confirmado/repetido o rechazo tipado sin ocultar causas disponibles.</returns>
+    private async Task<CompleteWorkflowTaskServiceResult> CompletarTerminacionWorkflowAsync(
         CompleteWorkflowTaskCommand command, ExecutionProgress progress,
         CancellationToken cancellationToken)
     {
@@ -335,7 +344,8 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
                 new TrustedWorkflowTopologyRequest(
                     preparation.WorkflowAlias,
                     preparation.RadicacionAlias,
-                    preparation.RequiresRadicacionUpdate),
+                    preparation.RequiresRadicacionUpdate)
+                { RequiresManualRadicacionContext = preparation.RadicacionTransition?.ContextoInicialManual is not null },
                 cancellationToken)
             .ConfigureAwait(false);
         if (!topologyResult.IsEligible || topologyResult.Topology is null)
@@ -380,7 +390,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
             progress.Operation = WorkflowFailureOperation.Commit;
             var committed = await _unitOfWork.ExecuteAsync(
                     topologyResult.Topology,
-                    (scope, transactionCancellationToken) => ExecuteInTransactionAsync(
+                    (scope, transactionCancellationToken) => EjecutarTerminacionEnTransaccionAsync(
                         effectiveCommand,
                         preparation,
                         connector,
@@ -560,7 +570,15 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         };
     }
 
-    private async Task<CompleteWorkflowTaskServiceResult> ExecuteInTransactionAsync(
+    /// <summary>Revalida el plan autorizado bajo bloqueo y coordina cierre, sucesor, DA, auditoría e intención.</summary>
+    /// <param name="command">Intención autenticada con versión y clave de idempotencia.</param>
+    /// <param name="preparation">Plan backend que distingue actividad efectiva y destino virtual.</param>
+    /// <param name="connector">Conector canónico reconsultado; nulo para destino gestionado.</param>
+    /// <param name="topology">Esquemas y capacidades transaccionales autorizados.</param>
+    /// <param name="scope">Conexión y transacción compartidas del motor.</param>
+    /// <param name="cancellationToken">Cancelación de reservas y escrituras.</param>
+    /// <returns>Resultado canónico preparado para commit o excepción que provoca rollback.</returns>
+    private async Task<CompleteWorkflowTaskServiceResult> EjecutarTerminacionEnTransaccionAsync(
         CompleteWorkflowTaskCommand command,
         TrustedWorkflowTerminationPreparation preparation,
         ResolvedTransitionConnector? connector,
@@ -617,7 +635,7 @@ public sealed class CompleteWorkflowTaskService : ICompleteWorkflowTaskService
         if (!MatchesLockedTask(preparation.ConnectorContext, locked.Task)
             || locked.Task.RouteId != preparation.StateInstruction!.RouteId
             || (connector is not null
-                && preparation.StateInstruction.ActivityId != connector.DestinationActivityId))
+                && !MatchesTrustedSuccessorPlan(preparation, connector)))
         {
             throw new WorkflowTerminationExecutionException(CompleteWorkflowTaskServiceStatus.ConcurrencyConflict);
         }

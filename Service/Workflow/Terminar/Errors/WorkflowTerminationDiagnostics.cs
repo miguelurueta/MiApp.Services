@@ -52,10 +52,18 @@ public static class WorkflowTerminationDiagnostics
         return new(operation, cause, rollback, cleanup);
     }
 
+    /// <summary>Proyecta únicamente descriptores permitidos; conserva la causa principal y separa fallos secundarios.</summary>
+    /// <param name="diagnostic">Operación y causa tipadas que no contienen mensajes del proveedor.</param>
+    /// <returns>Metadata pública sanitizada disponible también en Production.</returns>
     public static Dictionary<string, object?> ToMetadata(WorkflowTerminationDiagnostic diagnostic)
     {
         var (stage, operation, code, detail) = Describe(diagnostic.Operation);
-        if (diagnostic.Operation == WorkflowFailureOperation.EvaluateDocumentRequirements)
+        if (diagnostic.Operation is WorkflowFailureOperation.ReadRadicacion or WorkflowFailureOperation.UpdateRadicacion
+            && diagnostic.Cause is >= WorkflowFailureCause.RadicacionLinkMissing and <= WorkflowFailureCause.RadicacionContextChanged)
+        {
+            (code, detail) = DescribirFalloContextoRadicacion(diagnostic.Cause);
+        }
+        else if (diagnostic.Operation == WorkflowFailureOperation.EvaluateDocumentRequirements)
         {
             (code, detail) = diagnostic.Cause switch
             {
@@ -116,6 +124,21 @@ public static class WorkflowTerminationDiagnostics
         }
         return metadata;
     }
+
+    /// <summary>Traduce motivos del envío inicial a códigos y explicaciones públicas controladas.</summary>
+    /// <param name="causa">Motivo comprobado de vínculo, autorización, configuración o concurrencia.</param>
+    /// <returns>Código técnico específico y detalle seguro sin datos documentales.</returns>
+    private static (string Code, string Detail) DescribirFalloContextoRadicacion(WorkflowFailureCause causa) => causa switch
+    {
+        WorkflowFailureCause.RadicacionLinkMissing => ("WORKFLOW_RADICACION_LINK_MISSING", "No existe un vínculo de Radicación verificable para el envío inicial."),
+        WorkflowFailureCause.RadicacionLinkAmbiguous => ("WORKFLOW_RADICACION_LINK_AMBIGUOUS", "El vínculo o su contexto de Radicación no es único."),
+        WorkflowFailureCause.RadicacionOwnerMismatch => ("WORKFLOW_RADICACION_OWNER_MISMATCH", "El actor no acredita el radicador y el permiso de plantilla requeridos."),
+        WorkflowFailureCause.RadicacionPending => ("WORKFLOW_RADICACION_PENDING", "El radicado está pendiente; debe tomarse antes de realizar el envío inicial."),
+        WorkflowFailureCause.RadicacionInitialContextInvalid => ("WORKFLOW_RADICACION_INITIAL_CONTEXT_INVALID", "El estado actual no acredita un envío inicial coherente de Radicación."),
+        WorkflowFailureCause.RadicacionConfigurationInvalid => ("WORKFLOW_RADICACION_CONFIGURATION_INVALID", "La configuración no autoriza el envío inicial manual de Radicación."),
+        WorkflowFailureCause.RadicacionContextChanged => ("WORKFLOW_RADICACION_CONTEXT_CHANGED", "El contexto autorizado de Radicación cambió antes de confirmar la terminación."),
+        _ => ("WORKFLOW_RADICACION_PREPARATION_QUERY_FAILED", "No fue posible consultar el contexto requerido de Radicación.")
+    };
 
     private static (string Stage, string Operation, string Code, string Detail) Describe(WorkflowFailureOperation operation) => operation switch
     {
