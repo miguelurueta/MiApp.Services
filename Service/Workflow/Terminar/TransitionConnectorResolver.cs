@@ -9,10 +9,16 @@ public interface ITransitionConnectorResolver
     Task<IReadOnlyList<ResolvedTransitionConnector>> ResolveAsync(TransitionResolutionContext context, CancellationToken cancellationToken);
 }
 
+/// <summary>Resuelve conectores autorizados y acredita la separación entre actividad operativa y nodo virtual.</summary>
+/// <param name="repository">Lectura canónica de conectores Ruta/Flujo.</param>
+/// <param name="authorizationService">Identidad y grupo efectivos de la sesión.</param>
+/// <param name="taskRepository">Estado seleccionado y metadatos persistidos del nodo.</param>
+/// <param name="validadorActividadVirtual">Acreditación de discrepancias virtuales; su ausencia mantiene el rechazo seguro.</param>
 public sealed class TransitionConnectorResolver(
     ITransitionConnectorRepository repository,
     IWorkflowPreviewAuthorizationService authorizationService,
-    IWorkflowTaskPreviewRepository taskRepository) : ITransitionConnectorResolver
+    IWorkflowTaskPreviewRepository taskRepository,
+    IValidadorActividadVirtualOrigenWorkflow? validadorActividadVirtual = null) : ITransitionConnectorResolver
 {
     public async Task<IReadOnlyList<ResolvedTransitionConnector>> ResolveAsync(
         TransitionResolutionContext context, CancellationToken cancellationToken)
@@ -26,6 +32,10 @@ public sealed class TransitionConnectorResolver(
         return result.Status == TransitionConnectorSelectionStatus.Success ? result.Connectors : [];
     }
 
+    /// <summary>Valida estado, actor y origen configurado antes de consultar los conectores disponibles.</summary>
+    /// <param name="context">Contexto operativo que será contrastado con datos persistidos.</param>
+    /// <param name="cancellationToken">Cancelación de autorización y consultas.</param>
+    /// <returns>Selección canónica o categoría de rechazo compatible, con diagnóstico tipado si está disponible.</returns>
     public async Task<TransitionConnectorSelectionResult> ResolveSelectionAsync(
         TransitionResolutionContext context, CancellationToken cancellationToken)
     {
@@ -83,6 +93,7 @@ public sealed class TransitionConnectorResolver(
                 task.TaskId, task.RouteName, identity.WorkflowAlias, cancellationToken).ConfigureAwait(false);
             if (sources.Count != 1 || sources[0].FlowId is null or < 0 || sources[0].FlowId != task.FlowId)
                 return Failure(TransitionConnectorSelectionStatus.ConfigurationIncomplete);
+            var actividadConfiguradaOrigen = task.ActivityId;
             if (task.FlowId > 0)
             {
                 if (task.FlowActivityId <= 0)
@@ -90,8 +101,13 @@ public sealed class TransitionConnectorResolver(
                 var activities = await taskRepository.FindFlowActivityAsync(
                     task.FlowActivityId, identity.WorkflowAlias, cancellationToken).ConfigureAwait(false);
                 if (activities.Count != 1 || activities[0].FlowActivityId != task.FlowActivityId
-                    || activities[0].FlowId != task.FlowId || activities[0].ActivityId != task.ActivityId)
+                    || activities[0].FlowId != task.FlowId || activities[0].ActivityId is not > 0)
                     return Failure(TransitionConnectorSelectionStatus.ConfigurationIncomplete);
+                if (activities[0].ActivityId != task.ActivityId
+                    && (validadorActividadVirtual is null || !await validadorActividadVirtual.ValidarOrigenVirtualAsync(
+                        task, activities[0], identity, cancellationToken).ConfigureAwait(false)))
+                    return Failure(TransitionConnectorSelectionStatus.ConfigurationIncomplete);
+                actividadConfiguradaOrigen = activities[0].ActivityId!.Value;
             }
 
             // The effective group comes from the current authenticated relation, never the caller.
@@ -107,7 +123,8 @@ public sealed class TransitionConnectorResolver(
                     return Failure(TransitionConnectorSelectionStatus.ConfigurationIncomplete);
                 var flow = await repository.GetFlowConnectorsAsync(context.WorkflowId!.Value,
                     context.SourceFlowActivityId.Value, context.UserId, context.WorkflowAlias, cancellationToken);
-                if (flow.Any(row => !Valid(row, context)))
+                var contextoConfigurado = context with { SourceActivityId = actividadConfiguradaOrigen };
+                if (flow.Any(row => !Valid(row, contextoConfigurado)))
                     return Failure(TransitionConnectorSelectionStatus.ConfigurationIncomplete);
                 connectors = flow.Select(MapFlow).ToList();
             }
