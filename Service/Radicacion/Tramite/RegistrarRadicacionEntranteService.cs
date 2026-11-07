@@ -448,9 +448,8 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     && requestCanonico.RE_flujo_trabajo?.id_tipo_flujo_workflow > 0
                     && actividadInicioFlujo.data == null)
                 {
-                    return Validation(
-                        "RE_flujo_trabajo.id_tipo_flujo_workflow",
-                        $"No existe actividad inicial configurada para el flujo workflow {requestCanonico.RE_flujo_trabajo.id_tipo_flujo_workflow}");
+                    return CrearValidacionActividadInicialWorkflow(
+                        requestCanonico.RE_flujo_trabajo.id_tipo_flujo_workflow, idUsuarioGestion);
                 }
 
                 var workflowValidation = await ValidarPreRegistroWorkflowAsync(
@@ -730,6 +729,34 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 RegistrarEventoFalloAlta(respuesta, idUsuarioGestion);
                 return respuesta;
             }
+        }
+
+        /// <summary>Rechaza un flujo sin actividad inicial antes del alta, conservando el mensaje compatible y publicando diagnóstico seguro correlacionado.</summary>
+        /// <param name="idFlujoTrabajo">Identidad positiva del flujo solicitado cuya actividad inicial no se pudo resolver.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado ya resuelto, utilizado para correlacionar el rechazo sin registrar datos documentales.</param>
+        /// <returns>Validación con código estable, mensaje funcional y metadata segura; no registra el radicado ni crea tareas.</returns>
+        private AppResponses<RegistrarRadicacionEntranteResponseDto> CrearValidacionActividadInicialWorkflow(
+            int idFlujoTrabajo, int idUsuarioGestion)
+        {
+            const string codigo = "RADICACION_REGISTRO_FLUJO_SIN_INICIO";
+            var requestId = _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
+            var mensaje = $"No existe actividad inicial configurada para el flujo workflow {idFlujoTrabajo}";
+            var respuesta = new AppResponses<RegistrarRadicacionEntranteResponseDto>
+            {
+                success = false, message = mensaje, data = null!,
+                errors = [new AppError { Type = "Validation", Code = codigo, Message = mensaje,
+                    UserMessage = mensaje, Field = "RE_flujo_trabajo.id_tipo_flujo_workflow" }],
+                meta = new AppMeta { Status = "error", RequestId = requestId, Metadata = new Dictionary<string, object?>
+                {
+                    ["Stage"] = "validation", ["Operation"] = "validar-actividad-inicial-workflow",
+                    ["TechnicalCode"] = "WORKFLOW_INITIAL_ACTIVITY_NOT_CONFIGURED",
+                    ["TechnicalDetail"] = "El flujo solicitado no dispone de una actividad inicial utilizable."
+                }}
+            };
+            _logger?.LogWarning("Radicacion RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId}",
+                requestId, "validation", "validar-actividad-inicial-workflow", codigo, respuesta.meta.Status,
+                _relojPreparacion.ElapsedMilliseconds, idUsuarioGestion);
+            return respuesta;
         }
 
         /// <summary>Proyecta el contexto de un alta documental confirmada usando sus hechos persistidos; Workflow directo conserva su recorrido previo.</summary>
