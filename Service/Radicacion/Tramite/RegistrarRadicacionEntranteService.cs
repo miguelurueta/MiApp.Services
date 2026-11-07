@@ -698,6 +698,12 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         estructuraPlantilla.data, workflowValidation.data!, actividadInicioFlujo.data, usuarioWorkflowInterno!, localGruposWorkflow!,
                         idUsuarioRadicacion, defaultDbAlias, fechaOperativa);
 
+                if (registroResult.success && registroResult.data != null)
+                    CompletarContextoDocumentalAltaConfirmada(registroResult.data, citaEstructuraTipoDoEntrante.data.util_tipo_modulo_envio,
+                        localRegistroTareaWorkflowResultDto.idTareaWorkflow > 0
+                            ? localRegistroTareaWorkflowResultDto.idTareaWorkflow : existenciaWorkflowResult.data?.IdTareaWorkflow,
+                        localRegistroTareaWorkflowResultDto.idTareaWorkflow > 0 ? workflowValidation.data?.RutaWorkflow?.id_Ruta : null);
+
                 if (!registroResult.success && registroResult.meta != null)
                 {
                     registroResult.meta.RequestId = _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
@@ -719,22 +725,32 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             }
             catch (Exception ex)
             {
-                return new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                {
-                    success = false,
-                    message = "Error al registrar radicacion entrante",
-                    errors =
-                    [
-                        new AppError
-                        {
-                            Field = "RegistrarRadicacionEntranteAsync",
-                            Message = ex.Message,
-                            Type = "Exception"
-                        }
-                    ],
-                    data = null!
-                };
+                var respuesta = ErroresAltaRadicacion.CrearFalloInesperadoRegistro<RegistrarRadicacionEntranteResponseDto>(
+                    "Error al registrar radicacion entrante", _httpContextAccessor?.HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N"), ex);
+                RegistrarEventoFalloAlta(respuesta, idUsuarioGestion);
+                return respuesta;
             }
+        }
+
+        /// <summary>Proyecta el contexto de un alta documental confirmada usando sus hechos persistidos; Workflow directo conserva su recorrido previo.</summary>
+        /// <param name="alta">Resultado confirmado del repositorio con estado, dirección y contexto capturados dentro de la transacción.</param>
+        /// <param name="modalidadBackend">Modalidad verificada del trámite; únicamente 2 y 3 habilitan gestión documental de Radicación.</param>
+        /// <param name="idTareaConfirmada">Tarea existente o creada y vinculada con éxito; nula cuando no existe Workflow.</param>
+        /// <param name="rutaEfectivaConfirmada">Ruta utilizada para crear y vincular la tarea nueva; no se suplanta con la ruta configurada.</param>
+        private static void CompletarContextoDocumentalAltaConfirmada(RegistrarRadicacionEntranteResponseDto alta,
+            int modalidadBackend, long? idTareaConfirmada, int? rutaEfectivaConfirmada)
+        {
+            if (modalidadBackend is not (2 or 3) || alta.EstadoActual != 0
+                || alta.ReturnRegistraRadicacion.IdEstadoRadicado <= 0 || alta.ContextoDocumental == null) return;
+            var contexto = alta.ContextoDocumental;
+            alta.IdTareaWorkflow = modalidadBackend == 2 && idTareaConfirmada > 0 ? idTareaConfirmada : null;
+            alta.IdRutaWorkflow = alta.IdTareaWorkflow > 0 && rutaEfectivaConfirmada > 0 ? rutaEfectivaConfirmada : null;
+            alta.ContextoDocumental = ContextoDocumentalRadicacionMapper.CrearContextoDocumental(
+                contexto.IdTipoTramite, alta.TipoPlantillaId, contexto.IdGabinete, contexto.NombreGabinete,
+                contexto.NombreTramite, contexto.UtilEstadoPendienteRad, alta.IdRutaWorkflow, contexto.IdRutaWorkflowConfigurada);
+            alta.RequiereGestionDocumental = true;
+            alta.TieneTramiteDocumentalActivoEstado0 = true;
+            alta.DestinoPostRegistro = "documentos";
         }
 
         /// <summary>Exige expediente según el trámite backend y confirma cualquier identidad informada antes de preparar escrituras; resuelve el código canónico sin modificar la entrada original.</summary>

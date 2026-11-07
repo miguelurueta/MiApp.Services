@@ -9,6 +9,25 @@ namespace MiApp.Services.Service.Radicacion.Tramite.Errors;
 /// <summary>Proyecta los fallos transaccionales del alta usando el diagnóstico controlado existente.</summary>
 public static class ErroresAltaRadicacion
 {
+    /// <summary>Proyecta un fallo inesperado del registro con el clasificador existente y textos permitidos, sin serializar la excepción.</summary>
+    /// <param name="mensaje">Mensaje funcional fijo de la frontera existente cuyo significado se conserva.</param>
+    /// <param name="requestId">Correlación de la solicitud HTTP y el evento seguro.</param>
+    /// <param name="causa">Excepción disponible para clasificación interna; su texto no se publica.</param>
+    /// <returns>Fallo con código estable, mensaje funcional y diagnóstico controlado disponible en Production.</returns>
+    public static AppResponses<T> CrearFalloInesperadoRegistro<T>(string mensaje, string requestId, Exception causa)
+    {
+        const string codigo = "RADICACION_REGISTRO_UNEXPECTED";
+        var metadata = WorkflowTerminationDiagnostics.ToMetadata(WorkflowTerminationDiagnostics.FromException(causa));
+        metadata["Stage"] = "execution";
+        metadata["Operation"] = "registrar-entrante";
+        return new AppResponses<T>
+        {
+            success = false, message = mensaje, data = default!,
+            errors = [new AppError { Code = codigo, Message = mensaje, UserMessage = "No fue posible completar la operación de registro.", Type = "Exception", Field = "RegistrarRadicacionEntranteAsync" }],
+            meta = new AppMeta { Status = "ERROR", RequestId = requestId, ResponseVersion = "1.0", Metadata = metadata }
+        };
+    }
+
     /// <summary>Proyecta un fallo de creación o confirmación Workflow conservando la causa interna disponible.</summary>
     /// <param name="operacion">Operación permitida de registro de tarea o confirmación del vínculo DA.</param>
     /// <param name="requestId">Identificador de la solicitud HTTP usado por el evento seguro.</param>
