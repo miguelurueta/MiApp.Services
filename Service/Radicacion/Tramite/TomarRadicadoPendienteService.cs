@@ -311,7 +311,7 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
 
                 stopwatch.Stop();
-                return Success(
+                return CrearRespuestaTomaConfirmada(
                     registro.data,
                     idTareaWorkflow,
                     workflowFueCreado,
@@ -371,7 +371,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             };
         }
 
-        private static AppResponses<TomarRadicadoPendienteResponseDto> Success(
+        /// <summary>Construye la respuesta documental tras confirmar la transición del pendiente, conservando clave concreta y dirección persistida.</summary>
+        /// <param name="row">Estado autorizado que se tomó; su clasificación interna no identifica el trámite documental.</param>
+        /// <param name="idTareaWorkflow">Tarea acreditada de la modalidad o nula en soporte documental.</param>
+        /// <param name="workflowFueCreado">Indica si la operación creó la tarea.</param>
+        /// <param name="durationMs">Duración observada de la toma.</param>
+        /// <param name="requestId">Correlación de la respuesta y el registro operativo.</param>
+        /// <returns>Respuesta compatible con estado 0 y contexto documental confirmado.</returns>
+        private static AppResponses<TomarRadicadoPendienteResponseDto> CrearRespuestaTomaConfirmada(
             TomarRadicadoPendienteRegistroRow row,
             long? idTareaWorkflow,
             bool workflowFueCreado,
@@ -393,14 +400,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                     RequiereGestionDocumental = true,
                     TieneTramiteDocumentalActivoEstado0 = true,
                     DestinoPostRegistro = "documentos",
-                    ContextoDocumental = new RadicacionPendienteContextoDocumentalDto
-                    {
-                        IdGabinete = row.IdGabinete,
-                        NombreGabinete = row.NombreGabinete,
-                        IdTipoTramite = row.IdTipoTramite,
-                        NombreTramite = row.NombreTramite,
-                        UtilEstadoPendienteRad = row.UtilEstadoPendienteRad == 1
-                    },
+                    ContextoDocumental = ContextoDocumentalRadicacionMapper.CrearContextoDocumental(
+                        row.IdTipoDocEntrante, row.TipoPlantillaRadicado, row.IdGabinete, row.NombreGabinete,
+                        row.NombreTramite, row.UtilEstadoPendienteRad == 1, rutaConfigurada: row.IdRutaWorkflow),
                     MetadataOperativa = new TomarRadicadoPendienteMetadataOperativaDto
                     {
                         WorkflowFueCreado = workflowFueCreado,
