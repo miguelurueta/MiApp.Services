@@ -90,6 +90,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             _logger = logger;
         }
 
+        /// <summary>Ejecuta el almacenamiento documental y convierte los fallos al contrato público correlacionado.</summary>
+        /// <param name="request">Solicitud y documentos que se almacenarán.</param>
+        /// <param name="defaultDbAlias">Alias de base de datos de la operación.</param>
+        /// <param name="usuario">Nombre del usuario de la operación.</param>
+        /// <param name="usuarioId">Identificador del usuario autenticado.</param>
+        /// <param name="ipTrans">Dirección de origen opcional de la transacción.</param>
+        /// <returns>Envelope con el resultado de almacenamiento o los errores de la operación.</returns>
         public async Task<AppResponses<AlmacenarDocumentoResponse?>> ExecuteAsync(
             AlmacenarDocumentoRequest request,
             string defaultDbAlias,
@@ -180,8 +187,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
             catch (StorageValidationException ex)
             {
-                LogStorageError(
-                    ex,
+                RegistrarErrorDeAlmacenamiento(
                     requestId,
                     usuarioId,
                     request?.NombreGabinete,
@@ -199,24 +205,29 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                 var anexoErrorCode = ResolveAnexoRespuestaErrorCode(ex);
                 if (!string.IsNullOrWhiteSpace(anexoErrorCode) && _anexoRespuestaErrorFactory != null)
                 {
-                    LogStorageError(
-                        ex,
-                        requestId,
-                        usuarioId,
-                        request?.NombreGabinete,
-                        StorageErrorCatalog.TransactionFailed,
+                    var etapa = ex.Data["StorageAnexoRespuestaStage"] as string ?? "transaction";
+                    var detalle = ex.Data["StorageAnexoRespuestaSafeDetail"] as string;
+                    var causa = StorageErrorResponseFactory.KnownCause(ex);
+                    var respuesta = _anexoRespuestaErrorFactory.Build<AlmacenarDocumentoResponse>(
+                        anexoErrorCode, requestId, "anexoRespuesta", detalle);
+                    respuesta.meta!.Metadata = new Dictionary<string, object?>
+                    {
+                        ["Stage"] = etapa,
+                        ["Operation"] = "StoreDocument",
+                        ["TechnicalCode"] = causa.Code,
+                        ["TechnicalDetail"] = causa.Detail ?? (string.IsNullOrEmpty(detalle) ? null : detalle),
+                        ["RollbackFailed"] = ex.Data.Contains("StorageRollbackSecondary"),
+                        ["CompensationFailed"] = ex.Data.Contains("StorageCompensationSecondary")
+                            || ex.Data["StorageCompensationStatus"] as string is "Failed" or "FAILED" or "Partial"
+                    };
+                    RegistrarErrorDeAlmacenamiento(
+                        requestId, usuarioId, request?.NombreGabinete, anexoErrorCode,
                         StorageAnexoRespuestaErrorCatalog.Resolve(anexoErrorCode).MetaStatus,
-                        stopwatch.ElapsedMilliseconds);
-
-                    return _anexoRespuestaErrorFactory.Build<AlmacenarDocumentoResponse>(
-                        anexoErrorCode,
-                        requestId,
-                        "anexoRespuesta",
-                        ex.Message);
+                        stopwatch.ElapsedMilliseconds, etapa);
+                    return respuesta;
                 }
 
-                LogStorageError(
-                    ex,
+                RegistrarErrorDeAlmacenamiento(
                     requestId,
                     usuarioId,
                     request?.NombreGabinete,
@@ -231,8 +242,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
                     ?? (IsXmlError(ex.Message)
                     ? StorageErrorCatalog.XmlWriteFailed
                     : StorageErrorCatalog.FileSystemCopyFailed);
-                LogStorageError(
-                    ex,
+                RegistrarErrorDeAlmacenamiento(
                     requestId,
                     usuarioId,
                     request?.NombreGabinete,
@@ -243,8 +253,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             }
             catch (Exception ex)
             {
-                LogStorageError(
-                    ex,
+                RegistrarErrorDeAlmacenamiento(
                     requestId,
                     usuarioId,
                     request?.NombreGabinete,
@@ -531,21 +540,29 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental
             return StorageErrorResponseFactory.Build<AlmacenarDocumentoResponse>(code, requestId, field, details);
         }
 
-        private void LogStorageError(
-            Exception exception,
+        /// <summary>Registra el fallo público del almacenamiento con datos controlados para correlación.</summary>
+        /// <param name="requestId">Identificador de la solicitud.</param>
+        /// <param name="usuarioId">Identificador del usuario autenticado.</param>
+        /// <param name="nombreGabinete">Gabinete de la operación.</param>
+        /// <param name="errorCode">Código público que se devuelve al consumidor.</param>
+        /// <param name="metaStatus">Estado funcional de la respuesta.</param>
+        /// <param name="durationMs">Tiempo de ejecución en milisegundos.</param>
+        /// <param name="etapa">Etapa específica cuando se conoce.</param>
+        private void RegistrarErrorDeAlmacenamiento(
             string requestId,
             int usuarioId,
             string? nombreGabinete,
             string errorCode,
             string metaStatus,
-            long durationMs)
+            long durationMs,
+            string? etapa = null)
         {
             _logger.LogError(
                 "Storage error requestId={RequestId} usuarioId={UsuarioId} nombreGabinete={NombreGabinete} operation=StoreDocument stage={Stage} errorCode={ErrorCode} metaStatus={MetaStatus} durationMs={DurationMs}",
                 requestId,
                 usuarioId,
                 nombreGabinete,
-                StorageErrorCatalog.Resolve(errorCode).Phase,
+                etapa ?? StorageErrorCatalog.Resolve(errorCode).Phase,
                 errorCode,
                 metaStatus,
                 durationMs);
