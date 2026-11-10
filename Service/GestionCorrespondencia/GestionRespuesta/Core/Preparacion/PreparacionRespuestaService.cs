@@ -167,13 +167,13 @@ public sealed class PreparacionRespuestaService(IPreparacionRespuestaRepository 
             ? (null, "ASIGNACION_ACREDITADA") : ("PREPARACION_FORBIDDEN", "ASIGNACION_AJENA");
     }
 
-    /// <summary>Reúne política, aprobación, correo, firmantes y versión documental sin formalizar ni enviar.</summary>
+    /// <summary>Reúne la preparación y calcula su huella conservando el propietario con el valor del responsable, sin formalizar ni enviar.</summary>
     /// <param name="contexto">Respuesta y tarea cuya responsabilidad y asignación ya fueron autorizadas.</param>
     /// <param name="identidad">Identidad Gestión habilitada del responsable.</param>
     /// <param name="actor">Empresa y alias del actor autenticado para las lecturas.</param>
     /// <param name="requestId">Correlación de la respuesta HTTP.</param>
     /// <param name="ct">Cancelación de las lecturas.</param>
-    /// <returns>Preparación con referencia y bloqueos funcionales; los fallos de lectura se propagan al llamador.</returns>
+    /// <returns>Preparación con referencia v1 cuyo propietario procede del responsable y bloqueos funcionales; los fallos de lectura se propagan al llamador.</returns>
     private async Task<AppResponses<PreparacionRespuestaDto?>> ComponerPreparacionAsync(ContextoPreparacionRow contexto,
         IdentidadPreparacionRow identidad, ActorPreparacion actor, string requestId, CancellationToken ct)
     {
@@ -237,8 +237,16 @@ public sealed class PreparacionRespuestaService(IPreparacionRespuestaRepository 
             x.DocumentId, x.UpdatedAt, x.TemplateId, x.TemplateVersion, x.StatusCode,
             ContentHash = Hash(x.DocumentHtml)
         }).ToArray();
+        // Conserva la estructura v1 y toma el propietario del responsable operativo, sin mutar el contexto leído.
+        var contextoReferencia = new
+        {
+            contexto.IdRespuesta, contexto.IdTarea, contexto.IdRuta, contexto.IdResponsable,
+            IdPropietario = (int?)contexto.IdResponsable,
+            contexto.IdArea, contexto.IdPlantilla, contexto.IdDestinatario, contexto.Radicado,
+            contexto.Destinatario, contexto.FechaVence, contexto.IdDocumento, contexto.Actualizado
+        };
         var reference = "v1:" + Hash(JsonSerializer.Serialize(new { actor.EmpresaId, actor.UsuarioId,
-            contexto, fuente, solicitudes, email, signers, selected, catalog, documents = documentReferences }));
+            contexto = contextoReferencia, fuente, solicitudes, email, signers, selected, catalog, documents = documentReferences }));
         return new()
         {
             success = true, message = "OK", errors = [],
