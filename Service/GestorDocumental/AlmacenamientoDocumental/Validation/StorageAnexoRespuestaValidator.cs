@@ -33,6 +33,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             string? nombreGabinete,
             string? nombreArchivo);
 
+        /// <summary>Valida existencia e identificador del padre y sus restricciones de estado sin impedir anexos durante preparación.</summary>
+        /// <param name="parent">Padre leído y bloqueado en la transacción; null indica que no existe.</param>
+        /// <returns>Error compatible si falta el padre, su identificador no es positivo o alguno de sus estados es negativo; null cuando admite el anexo.</returns>
         StorageError? ValidateParent(StorageAnexoRespuestaParentValidationRow? parent);
 
         IReadOnlyList<StorageError> ValidateSourceOfTruth(IReadOnlyList<StorageAnexoRespuestaSchemaColumnRow>? columns);
@@ -91,6 +94,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             return errors;
         }
 
+        /// <summary>Comprueba la elegibilidad del padre sin modificarlo ni exigir formalización para el estado inicial cero.</summary>
+        /// <param name="parent">Respuesta leída dentro de la transacción; sus estados null conservan la compatibilidad existente.</param>
+        /// <returns>NOT_FOUND si el padre no existe; INACTIVE si el ID no es positivo o hay estado o aprobación negativos; null en los demás casos.</returns>
         public StorageError? ValidateParent(StorageAnexoRespuestaParentValidationRow? parent)
         {
             if (parent == null)
@@ -101,12 +107,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             }
 
             if (parent.IdRespuestaRadicado <= 0
-                || parent.EstadoRespuesta is <= 0
+                || parent.EstadoRespuesta is < 0
                 || parent.EstadoAprobacion is < 0)
             {
                 return _errorFactory.ToStorageError(
                     StorageAnexoRespuestaErrorCatalog.Inactive,
-                    BuildParentNotEligibleUserDetail(parent));
+                    DescribirRestriccionDelPadre(parent));
             }
 
             return null;
@@ -206,16 +212,19 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Valid
             });
         }
 
-        private static string BuildParentNotEligibleUserDetail(StorageAnexoRespuestaParentValidationRow parent)
+        /// <summary>Describe la restricción efectiva del padre sin equiparar preparación o un estado desconocido con anulación.</summary>
+        /// <param name="parent">Padre ya rechazado por identificador, estado de respuesta o aprobación restrictivos.</param>
+        /// <returns>Detalle controlado de la restricción, sin SQL, datos documentales ni inferencias sobre nombres de estados negativos.</returns>
+        private static string DescribirRestriccionDelPadre(StorageAnexoRespuestaParentValidationRow parent)
         {
             if (parent.IdRespuestaRadicado <= 0)
             {
                 return "No se pudo identificar la respuesta a la que se quiere adjuntar el documento.";
             }
 
-            if (parent.EstadoRespuesta is null or <= 0)
+            if (parent.EstadoRespuesta is < 0)
             {
-                return "La respuesta asociada esta inactiva o anulada. Verifica que la respuesta este activa antes de adjuntar documentos.";
+                return "El estado de la respuesta asociada no permite adjuntar documentos.";
             }
 
             if (parent.EstadoAprobacion < 0)
