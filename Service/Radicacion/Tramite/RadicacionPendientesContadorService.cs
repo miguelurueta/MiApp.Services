@@ -1,3 +1,6 @@
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -31,6 +34,11 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _contadorRepository = contadorRepository;
         }
 
+        /// <summary>Cuenta pendientes propios de la plantilla entrante validada sin cargar las filas del listado.</summary>
+        /// <param name="idUsuarioGestion">Actor autenticado cuya relación resuelve el radicador autorizado.</param>
+        /// <param name="defaultDbAlias">Alias DA de la sesión, que delimita configuración y estados.</param>
+        /// <param name="requestId">Correlación HTTP disponible; se genera cuando está ausente.</param>
+        /// <returns>Total propio, incluido cero legítimo, o fallo compatible con diagnóstico de selección cuando corresponde.</returns>
         public async Task<AppResponses<RadicacionPendientesContadorDto>> SolicitaTotalPendientes(
             int idUsuarioGestion,
             string defaultDbAlias,
@@ -67,15 +75,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "El usuario radicador relacionado al usuario de gestion es null o 0.",
                         requestId);
                 }
-
-                var plantilla = await _plantillaRepository
-                    .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
-                if (!plantilla.success || plantilla.data == null)
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var plantilla = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _plantillaRepository, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
+                if (!plantilla.success || plantilla.data is null)
                 {
-                    return Validation(
-                        "plantilla",
-                        "No fue posible resolver la plantilla default de radicacion.",
-                        requestId);
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<RadicacionPendientesContadorDto>(
+                        plantilla, requestId, "RADICACION_CONTADOR_VALIDATION",
+                        "No fue posible resolver la plantilla default de radicacion.", campo: "plantilla");
                 }
 
                 var contador = await _contadorRepository.SolicitaTotalPendientes(

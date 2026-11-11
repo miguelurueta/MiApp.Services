@@ -1,3 +1,6 @@
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.PlatillaRadicado;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -25,6 +28,10 @@ public sealed class PlantillaRadicacionDefaultService : IPlantillaRadicacionDefa
         _systemPlantillaRadicadoR = systemPlantillaRadicadoR;
     }
 
+    /// <summary>Obtiene la identidad y tabla de la única plantilla entrante activa y marcada, o propaga un rechazo seguro de configuración.</summary>
+    /// <param name="defaultDbAlias">Alias DA obtenido de los claims, nunca de una selección del cliente.</param>
+    /// <param name="requestId">Correlación de la solicitud que se conserva en la respuesta.</param>
+    /// <returns>Datos livianos de la plantilla válida o fallo funcional con diagnóstico técnico separado.</returns>
     public async Task<AppResponses<PlantillaRadicacionDefaultDto>> SolicitarPlantillaDefaultAsync(
         string defaultDbAlias,
         string requestId)
@@ -39,17 +46,19 @@ public sealed class PlantillaRadicacionDefaultService : IPlantillaRadicacionDefa
                     "Validation",
                     requestId);
             }
+            var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+            var result = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                _systemPlantillaRadicadoR, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
 
-            var result = await _systemPlantillaRadicadoR
-                .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
-
-            if (!result.success || result.data == null)
+            if (!result.success || result.data is null)
             {
-                return Error(
-                    NotFoundCode,
-                    "No se pudo encontrar la plantilla de radicacion por defecto.",
-                    "NotFound",
-                    requestId);
+            if (result.meta?.Metadata?.GetValueOrDefault("SelectorThrew") is true)
+                return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<PlantillaRadicacionDefaultDto>(
+                    result, requestId, UnexpectedCode,
+                    "No fue posible consultar la plantilla de radicacion por defecto.", estadoMeta: UnexpectedCode, tipoError: "Technical");
+                return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<PlantillaRadicacionDefaultDto>(
+                    result, requestId, NotFoundCode,
+                "No se pudo encontrar la plantilla de radicacion por defecto.", estadoMeta: NotFoundCode, tipoError: "NotFound");
             }
 
             return new AppResponses<PlantillaRadicacionDefaultDto>

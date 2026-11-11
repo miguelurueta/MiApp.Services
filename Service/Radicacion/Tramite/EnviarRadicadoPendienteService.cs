@@ -1,3 +1,6 @@
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -33,6 +36,13 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             _enviarPendienteRepository = enviarPendienteRepository;
         }
 
+        /// <summary>Envía el activo propio a pendiente tras validar plantilla entrante, propietario y estado, preservando la identidad documental.</summary>
+        /// <param name="idEstadoRadicado">Identidad persistida del estado activo que se intenta enviar.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado cuya relación determina el radicador autorizado.</param>
+        /// <param name="defaultDbAlias">Alias DA de la sesión autenticada.</param>
+        /// <param name="request">Motivo opcional recibido por el contrato vigente.</param>
+        /// <param name="requestId">Correlación HTTP disponible; se genera si falta.</param>
+        /// <returns>Transición 0 a 1 sobre exactamente una fila propia o rechazo compatible sin sustituir plantilla ni documento.</returns>
         public async Task<AppResponses<EnviarRadicadoPendienteResponseDto>> EnviaPendiente(
             long idEstadoRadicado,
             int idUsuarioGestion,
@@ -69,16 +79,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "usuarioGestion",
                         idUsuarioRadicacion.errors);
                 }
-
-                var plantilla = await _plantillaRepository.SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
-                if (!plantilla.success || plantilla.data == null || plantilla.data.id_Plantilla <= 0)
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var plantilla = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _plantillaRepository, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
+                if (!plantilla.success || plantilla.data is null)
                 {
-                    return Failure(
-                        "RADICACION_ENVIAR_PENDIENTE_VALIDATION",
-                        "No fue posible resolver la plantilla default de radicacion.",
-                        "No fue posible validar la plantilla de radicacion.",
-                        requestId,
-                        "plantilla");
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<EnviarRadicadoPendienteResponseDto>(
+                        plantilla, requestId, "RADICACION_ENVIAR_PENDIENTE_VALIDATION",
+                        "No fue posible resolver la plantilla default de radicacion.", campo: "plantilla", mensajeUsuario: "No fue posible validar la plantilla de radicacion.");
                 }
 
                 var registro = await _enviarPendienteRepository.SolicitaRegistro(idEstadoRadicado, defaultDbAlias);

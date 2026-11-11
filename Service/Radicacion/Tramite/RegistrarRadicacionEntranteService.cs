@@ -1,3 +1,5 @@
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using Microsoft.AspNetCore.Http;
 using MiApp.Repository.Repositorio.GestorDocumental.Expedientes;
 using System.Diagnostics;
@@ -346,22 +348,21 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 }
                 var fechaOperativa = fechaOperacion.FechaDateTIME;
                 parametrosBackendResult.data.TipoDocEntrante.ExtraParametros["FechaOperativaRadicacion"] = fechaOperativa;
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var estructuraPlantilla = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _systemPlantillaRadicadoRepository, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
 
-                var estructuraPlantilla = await _systemPlantillaRadicadoRepository
-                    .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
-
-                if (!estructuraPlantilla.success || estructuraPlantilla.data == null)
+                if (!estructuraPlantilla.success || estructuraPlantilla.data is null)
                 {
-                    return new AppResponses<RegistrarRadicacionEntranteResponseDto>
-                    {
-                        success = false,
-                        message = estructuraPlantilla.message,
-                        errors = estructuraPlantilla.errors,
-                        data = null!
-                    };
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<RegistrarRadicacionEntranteResponseDto>(
+                        estructuraPlantilla, _httpContextAccessor?.HttpContext?.TraceIdentifier, "PLANTILLA_RADICACION_DEFAULT_NOT_FOUND",
+                        "No se pudo encontrar la plantilla de radicación por defecto. Por favor, contacte a su administrador.");
                 }
 
                 requestCanonico.IdPlantilla = estructuraPlantilla.data.id_Plantilla;
+                if (citaEstructuraTipoDoEntrante.data.system_plantilla_radicado_id_plantilla != requestCanonico.IdPlantilla)
+                    return ErroresSeleccionPlantilla.RechazarTramiteDeOtraPlantilla<RegistrarRadicacionEntranteResponseDto>(
+                        _httpContextAccessor?.HttpContext?.TraceIdentifier, "tipo_doc_entrante");
 
                 var camposDinamicos = await _detallePlantillaRadicadoRepository
                     .SolicitaCamposDnamicos(requestCanonico.IdPlantilla, defaultDbAlias);
@@ -543,6 +544,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         requestCanonico, idUsuarioRadicacion, idUsuarioGestion, defaultDbAlias, ipUsuario,
                         requestCanonico.tipoModuloRadicacion, moduloRegistro, estructuraPlantilla.data,
                         camposDinamicos.Data, parametrosBackendResult.data, citaEstructuraTipoDoEntrante.data, diagnosticoRegistro);
+                    if (!registroResult.success
+                        && registroResult.meta?.Metadata?.GetValueOrDefault("Operation") as string == "revalidate-da-template")
+                    {
+                        var origenSeleccion = new AppResponses<SystemPlantillaRadicado> { success = false, meta = registroResult.meta };
+                        var rechazo = ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<RegistrarRadicacionEntranteResponseDto>(
+                            origenSeleccion, _httpContextAccessor?.HttpContext?.TraceIdentifier);
+                        return ErroresSeleccionPlantilla.ConservarFallosSecundariosSeleccion(rechazo, diagnosticoRegistro);
+                    }
                     diagnosticoRegistro.ThrowIfFailed();
                 }
                 else registroResult = await _registrarRepository.RegistrarRadicacionEntranteAsync(

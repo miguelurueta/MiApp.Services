@@ -1,4 +1,7 @@
-﻿
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
+
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.General;
 using MiApp.DTOs.DTOs.Radicacion.PlantillaValidacion;
@@ -57,12 +60,9 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
            
         }
 
-        /// <summary>
-        /// @CRDEST -> Tag destinatario     @CREMIT    Tag remitente
-        /// @CESPECIAL --> Tag Campos dinamicos o especializados
-        /// @CLASIFIC   --> Tag campos de clasificacion
-        /// @CRECEPCION --> Tag para camps de recepción
-        /// </summary>
+        /// <summary>Compone controles y metadata de la plantilla entrante validada, conservando las secciones y políticas de campos existentes.</summary>
+        /// <param name="defaultDbAlias">Alias DA autenticado que delimita configuración y catálogos.</param>
+        /// <returns>Estructura de controles y campos de esa plantilla o fallo de configuración/consulta, sin elegir tablas de respaldo.</returns>
         public async Task<AppResponses<List<Class_config_general_service>>> SolicitaEstructuraCamposRadicacion(string defaultDbAlias
         )
         {
@@ -73,26 +73,15 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 // =========================================================
                 // 1) Solicita estructura plantilla radicación
                 // =========================================================
-                var Rest = await _ISystemPlantillaRadicadoR.SolicitaEstructuraPlantillaRadicacionDefault(
-                  defaultDbAlias
-                );
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var Rest = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _ISystemPlantillaRadicadoR, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
 
-                if (Rest.success == false)
+                if (!Rest.success || Rest.data is null)
                 {
-                    return new AppResponses<List<Class_config_general_service>>
-                    {
-                        success = false,
-                        message = Rest.message,
-                        errors = new[] {
-                            new AppError
-                            {
-                                 Field="Estrcutura",
-                                 Message=Rest.message,
-                                 Type="Estructura"
-                            }
-                        } ,
-                        data = null
-                    };
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<List<Class_config_general_service>>(
+                        Rest, null, "PLANTILLA_RADICACION_DEFAULT_NOT_FOUND",
+                        "No se pudo encontrar la plantilla de radicación por defecto. Por favor, contacte a su administrador.", campo: "Estrcutura");
                 }
                 int IdPlantilla = Rest.data.id_Plantilla;
                 // =========================================================
