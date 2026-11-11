@@ -129,6 +129,10 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             _anexoRespuestaMutationReportBuilder = anexoRespuestaMutationReportBuilder;
         }
 
+        /// <summary>Coordina la persistencia documental en la transacción y conserva el fallo primario si el rollback también falla.</summary>
+        /// <param name="context">Contexto y comando de almacenamiento.</param>
+        /// <param name="reservation">Identidad ya reservada para el documento.</param>
+        /// <returns>Resultado de las mutaciones confirmadas.</returns>
         public async Task<StorageTransactionResult> ExecuteAsync(
             StorageContext context,
             StorageIdentityReservationResult reservation)
@@ -263,7 +267,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     _logger,
                     "transaction.anexoRespuesta",
                     perfContext,
-                    () => TryInsertAnexoRespuestaAsync(context, reservation, connection, transaction));
+                    () => RegistrarAnexoDeRespuestaAsync(context, reservation, connection, transaction));
 
                 if (_processingAdmission != null)
                     await _processingAdmission.EnlistAsync(context, connection, transaction);
@@ -310,11 +314,12 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                             "transaction.rollback",
                             perfContext,
                             transaction.Rollback);
-                        LogAnexoRespuestaRollback(context, reservation, ex, anexoRespuestaMutationReport, stopwatch.ElapsedMilliseconds);
+                        RegistrarRollbackDeAnexo(context, reservation, ex, anexoRespuestaMutationReport, stopwatch.ElapsedMilliseconds);
                     }
                 }
                 catch (Exception rollbackEx)
                 {
+                    ex.Data["StorageRollbackSecondary"] = rollbackEx;
                     _logger.LogWarning(
                         "Rollback fallo requestId={RequestId}",
                         context.RequestId);
@@ -352,7 +357,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
         }
 
-        private async Task<StorageAnexoRespuestaMutationReport?> TryInsertAnexoRespuestaAsync(
+        /// <summary>Valida y registra la relación del anexo dentro de la transacción documental.</summary>
+        /// <param name="context">Contexto con el comando de anexo opcional.</param>
+        /// <param name="reservation">Identidad reservada del documento.</param>
+        /// <param name="connection">Conexión abierta de la transacción documental.</param>
+        /// <param name="transaction">Transacción usada por el documento y su relación.</param>
+        /// <returns>Reporte de la relación registrada o null si no se solicitó anexo.</returns>
+        private async Task<StorageAnexoRespuestaMutationReport?> RegistrarAnexoDeRespuestaAsync(
             StorageContext context,
             StorageIdentityReservationResult reservation,
             IDbConnection connection,
@@ -366,7 +377,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
             var anexoStopwatch = Stopwatch.StartNew();
             var idAlmacen = reservation.Identity.IdAlmacen;
-            var nombreArchivo = ResolveAnexoRespuestaNombreArchivo(context);
+            var nombreArchivo = ResolverNombreDeArchivoDelAnexo(context);
             var nombreArchivoOriginal = anexoRespuesta.NombreArchivo?.Trim();
             if (!string.IsNullOrWhiteSpace(nombreArchivoOriginal)
                 && nombreArchivoOriginal.Length > MaxAnexoRespuestaNombreArchivoLength)
@@ -383,12 +394,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
 
             _logger.LogInformation(
-                "anexo respuesta detectado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} usuarioId={UsuarioId} mutationStep={MutationStep}",
+                "anexo respuesta detectado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} usuarioId={UsuarioId} mutationStep={MutationStep}",
                 context.RequestId,
                 idAlmacen,
                 context.NombreGabinete,
                 anexoRespuesta.IdRespuestaRadicado,
-                nombreArchivo,
                 context.UsuarioId,
                 "detected");
 
@@ -397,8 +407,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 || _anexoRespuestaErrorFactory == null
                 || _anexoRespuestaMutationReportBuilder == null)
             {
-                throw BuildAnexoRespuestaException(
+                throw CrearFalloDeAnexo(
                     StorageAnexoRespuestaErrorCatalog.Unexpected,
+                    "dependencies",
                     "Dependencias de anexo respuesta no configuradas");
             }
 
@@ -419,7 +430,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     StorageAnexoRespuestaErrorCatalog.Invalid,
                     detail,
                     "payload_validation");
-                throw BuildAnexoRespuestaException(StorageAnexoRespuestaErrorCatalog.Invalid, detail);
+                throw CrearFalloDeAnexo(StorageAnexoRespuestaErrorCatalog.Invalid, "payload_validation", detail);
             }
 
             var sourceColumns = await _respuestaRadicadoAnexoWriteRepository.ValidateSourceOfTruthAsync(connection, transaction);
@@ -436,7 +447,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     StorageAnexoRespuestaErrorCatalog.Invalid,
                     detail,
                     "source_of_truth_validation");
-                throw BuildAnexoRespuestaException(StorageAnexoRespuestaErrorCatalog.Invalid, detail);
+                throw CrearFalloDeAnexo(StorageAnexoRespuestaErrorCatalog.Invalid, "source_of_truth_validation", detail);
             }
 
             var parent = await _respuestaRadicadoAnexoWriteRepository.ValidateRespuestaRadicadoAsync(
@@ -454,16 +465,15 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     anexoRespuesta.IdRespuestaRadicado,
                     parentError.Code,
                     "parent_validation");
-                throw BuildAnexoRespuestaException(parentError.Code, parentError.Message);
+                throw CrearFalloDeAnexo(parentError.Code, "parent_validation", parentError.Message);
             }
 
             _logger.LogInformation(
-                "anexo respuesta validacion OK requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} usuarioId={UsuarioId} mutationStep={MutationStep}",
+                "anexo respuesta validacion OK requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} usuarioId={UsuarioId} mutationStep={MutationStep}",
                 context.RequestId,
                 idAlmacen,
                 context.NombreGabinete,
                 anexoRespuesta.IdRespuestaRadicado,
-                nombreArchivo,
                 context.UsuarioId,
                 "validation_ok");
 
@@ -490,29 +500,28 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     durationMs: anexoStopwatch.ElapsedMilliseconds);
 
                 _logger.LogWarning(
-                    "anexo respuesta duplicado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} duplicateId={DuplicateId} anexoRelationDuplicated={AnexoRelationDuplicated} durationMs={DurationMs} mutationStep={MutationStep}",
+                    "anexo respuesta duplicado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} duplicateId={DuplicateId} anexoRelationDuplicated={AnexoRelationDuplicated} durationMs={DurationMs} mutationStep={MutationStep}",
                     duplicateReport.RequestId,
                     duplicateReport.IdAlmacen,
                     duplicateReport.NombreGabinete,
                     duplicateReport.IdRespuestaRadicado,
-                    duplicateReport.NombreArchivo,
                     existing.IdAnexoRespuesta,
                     duplicateReport.DuplicateDetected,
                     duplicateReport.DurationMs,
                     duplicateReport.MutationStep);
-                throw BuildAnexoRespuestaException(
+                throw CrearFalloDeAnexo(
                     StorageAnexoRespuestaErrorCatalog.Duplicated,
+                    "duplicate",
                     "Relacion ya existente para respuesta, almacenamiento y gabinete",
                     duplicateReport);
             }
 
             _logger.LogInformation(
-                "anexo respuesta insert iniciado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} usuarioId={UsuarioId} mutationStep={MutationStep}",
+                "anexo respuesta insert iniciado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} usuarioId={UsuarioId} mutationStep={MutationStep}",
                 context.RequestId,
                 idAlmacen,
                 context.NombreGabinete,
                 anexoRespuesta.IdRespuestaRadicado,
-                nombreArchivo,
                 context.UsuarioId,
                 "insert_start");
 
@@ -542,19 +551,19 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
 
                 if (!report.AnexoRespuestaCreated)
                 {
-                    throw BuildAnexoRespuestaException(
+                    throw CrearFalloDeAnexo(
                         StorageAnexoRespuestaErrorCatalog.InsertFailed,
+                        "insert",
                         "Insert no retorno id_anexo_respuesta valido",
                         report);
                 }
 
                 _logger.LogInformation(
-                    "anexo respuesta insert completado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} rowsAffected={RowsAffected} anexoRelationCreated={AnexoRelationCreated} durationMs={DurationMs} mutationStep={MutationStep}",
+                    "anexo respuesta insert completado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} rowsAffected={RowsAffected} anexoRelationCreated={AnexoRelationCreated} durationMs={DurationMs} mutationStep={MutationStep}",
                     report.RequestId,
                     report.IdAlmacen,
                     report.NombreGabinete,
                     report.IdRespuestaRadicado,
-                    report.NombreArchivo,
                     report.RowsAffected,
                     report.AnexoRespuestaCreated,
                     report.DurationMs,
@@ -568,25 +577,28 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
             catch (Exception ex)
             {
-                var errorCode = IsForeignKeyError(ex)
+                var errorCode = EsFalloDeClaveForanea(ex)
                     ? StorageAnexoRespuestaErrorCatalog.FkInvalid
                     : StorageAnexoRespuestaErrorCatalog.InsertFailed;
 
                 _logger.LogError(
-                    "anexo respuesta insert fallo requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} errorCode={ErrorCode} durationMs={DurationMs} mutationStep={MutationStep}",
+                    "anexo respuesta insert fallo requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} errorCode={ErrorCode} durationMs={DurationMs} mutationStep={MutationStep}",
                     context.RequestId,
                     idAlmacen,
                     context.NombreGabinete,
                     anexoRespuesta.IdRespuestaRadicado,
-                    nombreArchivo,
                     errorCode,
                     anexoStopwatch.ElapsedMilliseconds,
                     "insert_failed");
-                throw BuildAnexoRespuestaException(errorCode, ex.Message, innerException: ex);
+                throw CrearFalloDeAnexo(errorCode, "insert", innerException: ex);
             }
         }
 
-        private static string ResolveAnexoRespuestaNombreArchivo(StorageContext context)
+        /// <summary>Normaliza el nombre de archivo que se guardará en la relación de anexo.</summary>
+        /// <param name="context">Contexto que contiene el nombre enviado en el comando de anexo.</param>
+        /// <returns>Nombre recortado a la longitud de almacenamiento.</returns>
+        /// <exception cref="StorageTransactionException">Falta el nombre de archivo del anexo.</exception>
+        private static string ResolverNombreDeArchivoDelAnexo(StorageContext context)
         {
             var requestName = context.Command?.StorageAnexoRespuesta?.NombreArchivo;
             if (!string.IsNullOrWhiteSpace(requestName))
@@ -597,12 +609,19 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                     : normalized.Substring(0, MaxAnexoRespuestaNombreArchivoLength);
             }
 
-            throw BuildAnexoRespuestaException(
+            throw CrearFalloDeAnexo(
                 StorageAnexoRespuestaErrorCatalog.Invalid,
+                "payload_validation",
                 "AnexoRespuesta.NombreArchivo es requerido y debe venir desde el frontend");
         }
 
-        private void LogAnexoRespuestaRollback(
+        /// <summary>Registra la reversión de un anexo con identificadores y códigos controlados.</summary>
+        /// <param name="context">Contexto del almacenamiento y su identificador de correlación.</param>
+        /// <param name="reservation">Identidad del documento reservado.</param>
+        /// <param name="exception">Fallo principal consultado solo para resolver el código.</param>
+        /// <param name="report">Reporte disponible de la mutación.</param>
+        /// <param name="durationMs">Tiempo transcurrido de la transacción en milisegundos.</param>
+        private void RegistrarRollbackDeAnexo(
             StorageContext context,
             StorageIdentityReservationResult reservation,
             Exception exception,
@@ -616,13 +635,11 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             }
 
             _logger.LogError(
-                exception,
-                "anexo respuesta rollback ejecutado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} nombreArchivo={NombreArchivo} errorCode={ErrorCode} rollbackExecuted={RollbackExecuted} anexoRelationCreated={AnexoRelationCreated} anexoRelationDuplicated={AnexoRelationDuplicated} durationMs={DurationMs} mutationStep={MutationStep}",
+                "anexo respuesta rollback ejecutado requestId={RequestId} idAlmacen={IdAlmacen} nombreGabinete={NombreGabinete} idRespuestaRadicado={IdRespuestaRadicado} errorCode={ErrorCode} rollbackExecuted={RollbackExecuted} anexoRelationCreated={AnexoRelationCreated} anexoRelationDuplicated={AnexoRelationDuplicated} durationMs={DurationMs} mutationStep={MutationStep}",
                 context.RequestId,
                 reservation.Identity.IdAlmacen,
                 context.NombreGabinete,
                 context.Command?.StorageAnexoRespuesta?.IdRespuestaRadicado,
-                report?.NombreArchivo ?? context.Command?.StorageAnexoRespuesta?.NombreArchivo,
                 errorCode,
                 true,
                 report?.AnexoRespuestaCreated ?? false,
@@ -631,9 +648,17 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 "rollback");
         }
 
-        private static StorageTransactionException BuildAnexoRespuestaException(
+        /// <summary>Crea un fallo de anexo con detalle controlado y mantiene la causa del proveedor solo en memoria.</summary>
+        /// <param name="code">Código público estable del catálogo de anexos.</param>
+        /// <param name="etapa">Etapa conocida del almacenamiento del anexo.</param>
+        /// <param name="detail">Detalle controlado producido por las validaciones del almacenamiento.</param>
+        /// <param name="report">Reporte opcional de mutación.</param>
+        /// <param name="innerException">Causa interna del proveedor, cuando está disponible.</param>
+        /// <returns>Excepción transaccional con el código y etapa del anexo.</returns>
+        private static StorageTransactionException CrearFalloDeAnexo(
             string code,
-            string detail,
+            string etapa,
+            string? detail = null,
             StorageAnexoRespuestaMutationReport? report = null,
             Exception? innerException = null)
         {
@@ -648,6 +673,8 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
                 ? new StorageTransactionException(message)
                 : new StorageTransactionException(message, innerException);
             exception.Data["StorageAnexoRespuestaErrorCode"] = code;
+            exception.Data["StorageAnexoRespuestaStage"] = etapa;
+            exception.Data["StorageAnexoRespuestaSafeDetail"] = sanitizedDetail;
             if (report != null)
             {
                 exception.Data["StorageAnexoRespuestaMutationReport"] = report;
@@ -673,12 +700,23 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Trans
             return null;
         }
 
-        private static bool IsForeignKeyError(Exception exception)
+        /// <summary>Reconoce la restricción de clave foránea y conserva la clasificación histórica del anexo.</summary>
+        /// <param name="exception">Fallo de persistencia que se inspecciona en memoria.</param>
+        /// <returns>True cuando la causa coincide con una restricción reconocida.</returns>
+        private static bool EsFalloDeClaveForanea(Exception exception)
         {
-            var message = exception.ToString();
-            return message.Contains("foreign key", StringComparison.OrdinalIgnoreCase)
-                || message.Contains("constraint", StringComparison.OrdinalIgnoreCase)
-                || message.Contains("1452", StringComparison.OrdinalIgnoreCase);
+            for (Exception? causa = exception; causa != null; causa = causa.InnerException)
+            {
+                if (StorageErrorResponseFactory.KnownCause(causa).Code == "MYSQL_1452"
+                    || causa.Message.Contains("foreign key", StringComparison.OrdinalIgnoreCase)
+                    || causa.Message.Contains("constraint", StringComparison.OrdinalIgnoreCase)
+                    || causa.Message.Contains("1452", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private async Task InsertGabineteDinamicoAsync(

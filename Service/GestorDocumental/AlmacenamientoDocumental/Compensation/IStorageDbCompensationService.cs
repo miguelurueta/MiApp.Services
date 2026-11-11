@@ -4,6 +4,7 @@ using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Inventario;
 using System.Data;
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
+using MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Errors;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.AnexosRespuesta;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Compensation;
 using MiApp.Models.Models.GestorDocumental.AlmacenamientoDocumental.Core;
@@ -53,6 +54,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
             _logger = logger;
         }
 
+        /// <summary>Ejecuta las reversiones del almacenamiento y registra los fallos con códigos controlados.</summary>
+        /// <param name="plan">Acciones de reversión y solicitud que las originó.</param>
+        /// <returns>Estado de la compensación, acciones aplicadas y diagnóstico controlado.</returns>
         public async Task<StorageCompensationDbResult> ExecuteAsync(StorageCompensationDbPlan plan)
         {
             ValidatePlan(plan);
@@ -60,37 +64,44 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
             var stopwatch = Stopwatch.StartNew();
             var errors = new List<string>();
 
-            var diskReverted = await ExecuteStepAsync(
+            var diskReverted = await EjecutarPasoDeCompensacionAsync(
+                plan.RequestId,
                 "DISK_USAGE_REVERT",
                 () => RevertDiskUsageAsync(plan),
                 errors);
 
-            var expedienteReverted = await ExecuteStepAsync(
+            var expedienteReverted = await EjecutarPasoDeCompensacionAsync(
+                plan.RequestId,
                 "EXPEDIENTE_REVERT",
                 () => RevertExpedienteFoliosAsync(plan),
                 errors);
 
-            var unidadReverted = await ExecuteStepAsync(
+            var unidadReverted = await EjecutarPasoDeCompensacionAsync(
+                plan.RequestId,
                 "UNIDAD_REVERT",
                 () => RevertUnidadFoliosAsync(plan),
                 errors);
 
-            var inventarioAnnulled = await ExecuteStepAsync(
+            var inventarioAnnulled = await EjecutarPasoDeCompensacionAsync(
+                plan.RequestId,
                 "INVENTARIO_ANNUL",
                 () => AnnulInventarioAsync(plan),
                 errors);
 
-            var indiceElectronicoDeleted = await ExecuteStepAsync(
+            var indiceElectronicoDeleted = await EjecutarPasoDeCompensacionAsync(
+                plan.RequestId,
                 "INDICE_ELECTRONICO_DELETE",
                 () => DeleteIndiceElectronicoAsync(plan),
                 errors);
 
-            var workflowLogDeleted = await ExecuteStepAsync(
+            var workflowLogDeleted = await EjecutarPasoDeCompensacionAsync(
+                plan.RequestId,
                 "WORKFLOW_LOG_DELETE",
                 () => DeleteWorkflowLogAsync(plan),
                 errors);
 
-            var gabineteDeleted = await ExecuteStepAsync(
+            var gabineteDeleted = await EjecutarPasoDeCompensacionAsync(
+                plan.RequestId,
                 "GABINETE_DELETE",
                 () => DeleteGabineteAsync(plan),
                 errors);
@@ -126,7 +137,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
                 DuracionMs = stopwatch.ElapsedMilliseconds
             };
 
-            var auditWritten = await TryWriteAuditAsync(plan, provisionalResult);
+            var auditWritten = await RegistrarAuditoriaDeCompensacionAsync(plan, provisionalResult);
             var finalResult = new StorageCompensationDbResult
             {
                 Estado = provisionalResult.Estado,
@@ -314,8 +325,13 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
                 });
         }
 
-        private async Task<bool> TryWriteAuditAsync(StorageCompensationDbPlan plan, StorageCompensationDbResult result)
+        /// <summary>Intenta guardar el resultado de compensación y correlaciona cualquier fallo de auditoría.</summary>
+        /// <param name="plan">Identificadores de la reversión y solicitud.</param>
+        /// <param name="result">Resultado controlado de los pasos de compensación.</param>
+        /// <returns>True cuando se registró la auditoría.</returns>
+        private async Task<bool> RegistrarAuditoriaDeCompensacionAsync(StorageCompensationDbPlan plan, StorageCompensationDbResult result)
         {
+            var reloj = Stopwatch.StartNew();
             try
             {
                 return await ExecuteInTransactionAsync(
@@ -328,19 +344,28 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
             catch (Exception ex)
             {
                 _logger.LogWarning(
-                    ex,
-                    "auditoria compensacion no disponible requestId={RequestId} idAlmacen={IdAlmacen}",
+                    "Compensacion DB requestId={RequestId} stage={Stage} operation=CompensateStorage errorCode={ErrorCode} metaStatus=error durationMs={DurationMs}",
                     plan.RequestId,
-                    plan.IdAlmacen);
+                    "audit",
+                    StorageErrorResponseFactory.KnownCause(ex).Code ?? "AUDIT_FAILED",
+                    reloj.ElapsedMilliseconds);
                 return false;
             }
         }
 
-        private async Task<bool> ExecuteStepAsync(
+        /// <summary>Ejecuta un paso de reversión y conserva únicamente su diagnóstico controlado en auditoría y logs.</summary>
+        /// <param name="requestId">Identificador de la solicitud original.</param>
+        /// <param name="stepName">Código estable del paso de reversión.</param>
+        /// <param name="action">Acción que devuelve si aplicó una reversión.</param>
+        /// <param name="errors">Colección de fallos controlados del plan.</param>
+        /// <returns>True si el paso aplicó una reversión.</returns>
+        private async Task<bool> EjecutarPasoDeCompensacionAsync(
+            string requestId,
             string stepName,
             Func<Task<bool>> action,
             List<string> errors)
         {
+            var reloj = Stopwatch.StartNew();
             try
             {
                 var ok = await action();
@@ -352,11 +377,14 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Compe
             }
             catch (Exception ex)
             {
-                errors.Add($"{stepName}:{ex.Message}");
+                var codigo = StorageErrorResponseFactory.KnownCause(ex).Code ?? "COMPENSATION_STEP_FAILED";
+                errors.Add($"{stepName}:{codigo}");
                 _logger.LogWarning(
-                    ex,
-                    "compensacion db step fallo step={Step}",
-                    stepName);
+                    "Compensacion DB requestId={RequestId} stage={Stage} operation=CompensateStorage errorCode={ErrorCode} metaStatus=error durationMs={DurationMs}",
+                    requestId,
+                    stepName,
+                    codigo,
+                    reloj.ElapsedMilliseconds);
                 return false;
             }
         }

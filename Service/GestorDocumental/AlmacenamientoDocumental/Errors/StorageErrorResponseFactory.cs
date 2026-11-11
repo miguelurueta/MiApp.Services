@@ -111,6 +111,9 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
             response.meta!.Metadata = metadata;
             return response;
         }
+        /// <summary>Resuelve el código y detalle controlado de una causa reconocida en la cadena interna.</summary>
+        /// <param name="exception">Fallo principal con sus causas internas.</param>
+        /// <returns>Código y detalle seguros. Ambos son nulos cuando la causa no se reconoce.</returns>
         public static (string? Code, string? Detail) KnownCause(Exception exception)
         {
             for (Exception? current = exception; current is not null; current = current.InnerException) {
@@ -133,6 +136,7 @@ namespace MiApp.Services.Service.GestorDocumental.AlmacenamientoDocumental.Error
                         1146 => "No existe una tabla requerida por la operación.",
                         1205 => "Se agotó el tiempo de espera por un bloqueo en la base de datos.",
                         1213 => "La base de datos detectó un conflicto de bloqueos.",
+                        1452 => "La base de datos rechazó una referencia de clave foránea.",
                         _ => null
                     } : null;
                     if (detail is not null) return ("MYSQL_" + number, detail);
