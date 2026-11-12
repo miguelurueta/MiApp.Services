@@ -1,4 +1,7 @@
-﻿using AutoMapper;
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
+using AutoMapper;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -105,33 +108,34 @@ namespace MiApp.Services.Service.Radicacion.Tramite
 
             try
             {
-                var plantillaResult = await _plantillaRepository.SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
-                if (!plantillaResult.success || plantillaResult.data == null)
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var plantillaResult = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _plantillaRepository, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
+                if (!plantillaResult.success || plantillaResult.data is null)
                 {
-                    return new AppResponses<FechaLimiteRespuestaDto>
-                    {
-                        success = true,
-                        message = "Sin resultados",
-                        errors = [],
-                        data = null!
-                    };
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<FechaLimiteRespuestaDto>(
+                        plantillaResult, null, "PLANTILLA_RADICACION_DEFAULT_NOT_FOUND",
+                        "No fue posible validar la plantilla de radicación.");
                 }
 
                 var idPlantilla = plantillaResult.data.id_Plantilla;
 
-                var diasResult = await _diasVencimientoRepository
-                    .SolicitaTotalDiasVencimientoTramite(idPlantilla, idTipoTramite, defaultDbAlias);
+                var diagnosticoTramite = new DatabaseOperationDiagnostics();
+                var diasResult = _diasVencimientoRepository is ITotalDiasVencimientoTramiteConDiagnostico consultaTramite
+                    ? await consultaTramite.ConsultarDiasVencimientoConDiagnosticoAsync(idPlantilla, idTipoTramite, defaultDbAlias, diagnosticoTramite)
+                    : await _diasVencimientoRepository.SolicitaTotalDiasVencimientoTramite(idPlantilla, idTipoTramite, defaultDbAlias);
 
                 if (!diasResult.success)
                 {
-                    return new AppResponses<FechaLimiteRespuestaDto>
-                    {
-                        success = false,
-                        message = diasResult.message,
-                        errors = diasResult.errors,
-                        data = null!
-                    };
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<FechaLimiteRespuestaDto>(
+                        new AppResponses<SystemPlantillaRadicado> { success = false, meta = new AppMeta
+                        { Metadata = new Dictionary<string, object?> { ["Operation"] = "read-da-procedure",
+                            ["TechnicalCode"] = diasResult.meta?.Metadata?.GetValueOrDefault("TechnicalCode") ?? "TRAMITE_CONSULTA_SIN_CAUSA_TECNICA" } } }, null,
+                        "RADICACION_FECHA_TRAMITE_REPOSITORY_ERROR", "Error consultando dias vencidos del tramite", campo: "IdTipoTramite");
                 }
+
+                if (diasResult.meta?.Metadata?.GetValueOrDefault("TramitePertenecePlantilla") is false)
+                    return ErroresSeleccionPlantilla.RechazarTramiteDeOtraPlantilla<FechaLimiteRespuestaDto>(null);
 
                 if (diasResult.data <= 0)
                 {

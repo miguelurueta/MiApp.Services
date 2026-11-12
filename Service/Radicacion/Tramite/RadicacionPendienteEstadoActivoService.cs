@@ -1,3 +1,5 @@
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -95,15 +97,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "El usuario radicador relacionado al usuario de gestion es null o 0.",
                         requestId);
                 }
-
-                var plantilla = await TomarDatabaseCall.Run(diagnostico => _plantillaRepository
-                    .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias, diagnostico));
-                if (!plantilla.success || plantilla.data == null)
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var plantilla = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _plantillaRepository, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
+                if (!plantilla.success || plantilla.data is null)
                 {
-                    return CrearValidacionEstadoActivo(
-                        "plantilla",
-                        "No fue posible resolver la plantilla default de radicacion.",
-                        requestId);
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<RadicacionPendienteEstadoActivoDto>(
+                        plantilla, requestId, "RADICACION_ACTIVO_VALIDATION",
+                        "No fue posible resolver la plantilla default de radicacion.", campo: "plantilla");
                 }
 
                 var diagnosticoEstado = new DatabaseOperationDiagnostics();

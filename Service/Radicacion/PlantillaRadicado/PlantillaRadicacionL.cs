@@ -1,4 +1,7 @@
-﻿
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
+
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.General;
 using MiApp.DTOs.DTOs.Radicacion.PlantillaValidacion;
@@ -57,12 +60,9 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
            
         }
 
-        /// <summary>
-        /// @CRDEST -> Tag destinatario     @CREMIT    Tag remitente
-        /// @CESPECIAL --> Tag Campos dinamicos o especializados
-        /// @CLASIFIC   --> Tag campos de clasificacion
-        /// @CRECEPCION --> Tag para camps de recepción
-        /// </summary>
+        /// <summary>Compone controles y metadata de la plantilla entrante validada, conservando las secciones y políticas de campos existentes.</summary>
+        /// <param name="defaultDbAlias">Alias DA autenticado que delimita configuración y catálogos.</param>
+        /// <returns>Estructura de controles y campos de esa plantilla o fallo de configuración/consulta, sin elegir tablas de respaldo.</returns>
         public async Task<AppResponses<List<Class_config_general_service>>> SolicitaEstructuraCamposRadicacion(string defaultDbAlias
         )
         {
@@ -73,26 +73,15 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 // =========================================================
                 // 1) Solicita estructura plantilla radicación
                 // =========================================================
-                var Rest = await _ISystemPlantillaRadicadoR.SolicitaEstructuraPlantillaRadicacionDefault(
-                  defaultDbAlias
-                );
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var Rest = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _ISystemPlantillaRadicadoR, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
 
-                if (Rest.success == false)
+                if (!Rest.success || Rest.data is null)
                 {
-                    return new AppResponses<List<Class_config_general_service>>
-                    {
-                        success = false,
-                        message = Rest.message,
-                        errors = new[] {
-                            new AppError
-                            {
-                                 Field="Estrcutura",
-                                 Message=Rest.message,
-                                 Type="Estructura"
-                            }
-                        } ,
-                        data = null
-                    };
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<List<Class_config_general_service>>(
+                        Rest, null, "PLANTILLA_RADICACION_DEFAULT_NOT_FOUND",
+                        "No se pudo encontrar la plantilla de radicación por defecto. Por favor, contacte a su administrador.", campo: "Estrcutura");
                 }
                 int IdPlantilla = Rest.data.id_Plantilla;
                 // =========================================================
@@ -177,7 +166,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     }
                 }
 
-                var destinosValidacionDinamica = await ConstruirMetadataDestinosValidacionDinamica(
+                var destinosValidacionDinamica = await ConstruirMetadataDestinosValidacionDinamicaAsync(
                     CamposPlantillaValidacion,
                     defaultDbAlias);
 
@@ -856,7 +845,14 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             }
         }
 
-        private async Task<Dictionary<string, (string CampoOrigen, int IdScript)>> ConstruirMetadataDestinosValidacionDinamica(
+        /// <summary>
+        /// Vincula cada destino configurado al campo origen y al script activo que lo completa,
+        /// aunque los nombres de origen y destino sean distintos. Omite destinos vacíos y consultas sin relaciones disponibles.
+        /// </summary>
+        /// <param name="scriptsValidacion">Scripts de la plantilla; solo se consultan los activos con identificador positivo.</param>
+        /// <param name="defaultDbAlias">Alias autenticado de la base donde se consultan las relaciones de cada script.</param>
+        /// <returns>Destinos indexados sin distinguir mayúsculas, con su origen e identificador de script; vacío si no hay relaciones utilizables.</returns>
+        private async Task<Dictionary<string, (string CampoOrigen, int IdScript)>> ConstruirMetadataDestinosValidacionDinamicaAsync(
             List<validacion_plantilla>? scriptsValidacion,
             string defaultDbAlias)
         {
@@ -881,14 +877,6 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 foreach (var relacion in relaciones.Data)
                 {
                     if (string.IsNullOrWhiteSpace(relacion.Campo_Destino_Plan_Radic))
-                    {
-                        continue;
-                    }
-
-                    if (!string.Equals(
-                            relacion.Campo_Destino_Plan_Radic,
-                            script.Campo_Plantilla,
-                            StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }

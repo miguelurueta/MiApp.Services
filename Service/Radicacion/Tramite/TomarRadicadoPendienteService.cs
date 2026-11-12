@@ -1,3 +1,5 @@
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MiApp.Repository.Repositorio.DataAccess;
@@ -93,6 +95,9 @@ namespace MiApp.Services.Service.Radicacion.Tramite
             var result = await TomarRadicadoPendienteConValidacionesAsync(idEstadoRadicado, idUsuarioGestion, defaultDbAlias,
                 defaultDbAliasWorkflow, request, requestId);
             var metadata = result.meta?.Metadata;
+            // La frontera HTTP registra estos rechazos sin incluir identidades documentales.
+            if (metadata?.GetValueOrDefault("Operation") is "read-da-template" or "revalidate-da-template" or "validate-da-procedure-template" or "read-da-procedure")
+                return result;
             _logger.LogInformation("Take pending RequestId {RequestId} Stage {Stage} Operation {Operation} ErrorCode {ErrorCode} TechnicalCode {TechnicalCode} TechnicalDetail {TechnicalDetail} MetaStatus {MetaStatus} DurationMs {DurationMs} UsuarioId {UsuarioId} IdEstadoRadicado {IdEstadoRadicado} HasWorkflowTask {HasWorkflowTask} WorkflowFueCreado {WorkflowFueCreado}",
                 requestId, metadata?.GetValueOrDefault("Stage") ?? "completed",
                 metadata?.GetValueOrDefault("Operation") ?? "take-pending",
@@ -149,16 +154,14 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "usuarioGestion",
                         idUsuarioRadicacion.errors);
                 }
-
-                var plantilla = await TomarDatabaseCall.Run(diagnostic => _plantillaRepository.SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias, diagnostic));
-                if (!plantilla.success || plantilla.data == null || plantilla.data.id_Plantilla <= 0)
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var plantilla = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _plantillaRepository, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
+                if (!plantilla.success || plantilla.data is null)
                 {
-                    return Failure(
-                        "RADICACION_TOMAR_PENDIENTE_VALIDATION",
-                        "No fue posible resolver la plantilla default de radicacion.",
-                        "No fue posible validar la plantilla de radicacion.",
-                        requestId,
-                        "plantilla");
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<TomarRadicadoPendienteResponseDto>(
+                        plantilla, requestId, "RADICACION_TOMAR_PENDIENTE_VALIDATION",
+                        "No fue posible validar la plantilla de radicacion.", campo: "plantilla");
                 }
 
                 var registro = await _tomarPendienteRepository.SolicitaRegistro(idEstadoRadicado, defaultDbAlias);

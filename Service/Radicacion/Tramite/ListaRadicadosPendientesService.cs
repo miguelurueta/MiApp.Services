@@ -1,3 +1,6 @@
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using AutoMapper;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Tramite;
@@ -69,6 +72,11 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                 });
         }
 
+        /// <summary>Lista pendientes propios de la plantilla entrante validada conservando paginación, búsqueda, orden y vacío legítimo.</summary>
+        /// <param name="idUsuarioGestion">Actor de Gestión autenticado que determina el usuario radicador.</param>
+        /// <param name="defaultDbAlias">Alias DA procedente de los claims; reemplaza cualquier alias aportado en el body.</param>
+        /// <param name="request">Paginación, búsqueda y orden del contrato existente de tabla dinámica.</param>
+        /// <returns>Tabla del ámbito autorizado, ausencia legítima o fallo explícito del selector/dependencias.</returns>
         public async Task<AppResponses<DynamicUiTableDto>> SolicitaListaRadicadosPendientes(
             int idUsuarioGestion,
             string defaultDbAlias,
@@ -102,13 +110,15 @@ namespace MiApp.Services.Service.Radicacion.Tramite
                         "usuarioGestion.data.Relacion_Id_Usuario_Radicacion",
                         "El usuario radicador relacionado al usuario de gestión es null o 0");
                 }
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var plantilla = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _plantillaRepository, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
 
-                var plantilla = await _plantillaRepository
-                    .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
-
-                if (!plantilla.success || plantilla.data == null)
+                if (!plantilla.success || plantilla.data is null)
                 {
-                    return SuccessNoResults();
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<DynamicUiTableDto>(
+                        plantilla, null, "PLANTILLA_RADICACION_DEFAULT_NOT_FOUND",
+                        "No fue posible validar la plantilla de radicación.");
                 }
 
                 var lista = await _radicadosPendientesRepository.SolicitaListaRadicadosPendientes(

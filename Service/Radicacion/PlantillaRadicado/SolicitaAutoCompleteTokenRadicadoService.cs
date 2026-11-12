@@ -1,3 +1,6 @@
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.PlantillaRadicado.Errors;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.General;
 using MiApp.DTOs.DTOs.Utilidades;
@@ -31,7 +34,10 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             _solicitaAutoCompleteTokenRadicadoRepository = solicitaAutoCompleteTokenRadicadoRepository;
         }
 
-        /// <inheritdoc />
+        /// <summary>Consulta coincidencias del consecutivo en la tabla entrante validada y distingue ausencia legítima de fallo del selector.</summary>
+        /// <param name="parameterAutoComplete">Texto y límites actuales del autocomplete; no determinan la tabla de documentos.</param>
+        /// <param name="defaultDbAlias">Alias DA resuelto por el contexto autenticado.</param>
+        /// <returns>Lista compatible de tokens, incluida la lista vacía válida, o rechazo seguro con diagnóstico cuando falla la selección.</returns>
         public async Task<AppResponses<List<rowTomSelect>>> ServiceSolicitaAutoCompleteTokenRadicadoAsync(
             ParameterAutoComplete parameterAutoComplete,
             string defaultDbAlias)
@@ -47,19 +53,15 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 {
                     return Validation("defaultDbAlias", "DefaultDbAlias requerido");
                 }
+                var diagnosticoPlantilla = new DatabaseOperationDiagnostics();
+                var plantillaDefaultResult = await ErroresSeleccionPlantilla.ConsultarPlantillaConDiagnosticoAsync(
+                    _systemPlantillaRadicadoR, defaultDbAlias, DireccionPlantillaRadicacion.Entrante, diagnosticoPlantilla);
 
-                var plantillaDefaultResult = await _systemPlantillaRadicadoR
-                    .SolicitaEstructuraPlantillaRadicacionDefault(defaultDbAlias);
-
-                if (!plantillaDefaultResult.success || plantillaDefaultResult.data == null)
+                if (!plantillaDefaultResult.success || plantillaDefaultResult.data is null)
                 {
-                    return new AppResponses<List<rowTomSelect>>
-                    {
-                        success = true,
-                        message = "Sin resultados",
-                        data = null!,
-                        errors = []
-                    };
+                    return ErroresSeleccionPlantilla.PropagarFalloSeleccionPlantilla<List<rowTomSelect>>(
+                        plantillaDefaultResult, null, "PLANTILLA_RADICACION_DEFAULT_NOT_FOUND",
+                        "No fue posible validar la plantilla de radicación.");
                 }
 
                 var nombrePlantilla = plantillaDefaultResult.data.Nombre_Plantilla_Radicado;
