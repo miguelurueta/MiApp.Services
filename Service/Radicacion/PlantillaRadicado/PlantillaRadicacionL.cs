@@ -166,7 +166,7 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                     }
                 }
 
-                var destinosValidacionDinamica = await ConstruirMetadataDestinosValidacionDinamica(
+                var destinosValidacionDinamica = await ConstruirMetadataDestinosValidacionDinamicaAsync(
                     CamposPlantillaValidacion,
                     defaultDbAlias);
 
@@ -845,7 +845,14 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
             }
         }
 
-        private async Task<Dictionary<string, (string CampoOrigen, int IdScript)>> ConstruirMetadataDestinosValidacionDinamica(
+        /// <summary>
+        /// Vincula cada destino configurado al campo origen y al script activo que lo completa,
+        /// aunque los nombres de origen y destino sean distintos. Omite destinos vacíos y consultas sin relaciones disponibles.
+        /// </summary>
+        /// <param name="scriptsValidacion">Scripts de la plantilla; solo se consultan los activos con identificador positivo.</param>
+        /// <param name="defaultDbAlias">Alias autenticado de la base donde se consultan las relaciones de cada script.</param>
+        /// <returns>Destinos indexados sin distinguir mayúsculas, con su origen e identificador de script; vacío si no hay relaciones utilizables.</returns>
+        private async Task<Dictionary<string, (string CampoOrigen, int IdScript)>> ConstruirMetadataDestinosValidacionDinamicaAsync(
             List<validacion_plantilla>? scriptsValidacion,
             string defaultDbAlias)
         {
@@ -870,14 +877,6 @@ namespace MiApp.Services.Service.Radicacion.PlantillaRadicado
                 foreach (var relacion in relaciones.Data)
                 {
                     if (string.IsNullOrWhiteSpace(relacion.Campo_Destino_Plan_Radic))
-                    {
-                        continue;
-                    }
-
-                    if (!string.Equals(
-                            relacion.Campo_Destino_Plan_Radic,
-                            script.Campo_Plantilla,
-                            StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
