@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MiApp.Services.Service.Radicacion.ConsultaPrevia.Fields;
 using Microsoft.Extensions.Logging;
 using MiApp.Models.Models.Radicacion.PlantillaRadicado;
 using MiApp.Repository.Repositorio.DataAccess;
@@ -38,6 +39,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
                 ["IDENTIFICACION_REMITENTE"] = "identificacionRemitente",
                 ["CITARADICADO"] = "citaRadicado",
                 ["FECHALIMITERESPUESTA"] = "fechaLimiteRespuesta",
+                ["GRUPOSOCIAL"] = "tipoPoblacion",
+                ["MEDIORECEPCION"] = "tipoRecepcion",
                 ["Tipo_de_Poblacion"] = "tipoPoblacion",
                 ["Tipo de Poblacion"] = "tipoPoblacion",
                 ["Tipo_de_Recepcion"] = "tipoRecepcion",
@@ -61,6 +64,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
             FixedCampo("DESCRIPCION_TRAMITE", "DESCRIPCION TRAMITE", "descripcionTramite", "text", 9)
         ];
 
+        private readonly ISeleccionConsultaPreviaService? _seleccion;
         private readonly IConsultaPreviaRadicadoEstructuraRepository _repository;
         private readonly ConsultaPreviaRadicadoErrorResponseFactory _errorFactory;
         private readonly IConsultaPreviaRadicadoAutocompleteCatalog? _autocompleteCatalog;
@@ -73,13 +77,16 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
         /// <param name="autocompleteCatalog">Catálogo opcional de estrategias por campo.</param>
         /// <param name="autocompleteProviders">Proveedores disponibles que determinan habilitación real.</param>
         /// <param name="logger">Registro estructurado seguro de fallos de estructura.</param>
+        /// <param name="seleccion">Catálogo y equivalencias acreditados de las selecciones soportadas.</param>
         public ConsultaPreviaRadicadoEstructuraService(
             IConsultaPreviaRadicadoEstructuraRepository repository,
             ConsultaPreviaRadicadoErrorResponseFactory errorFactory,
             IConsultaPreviaRadicadoAutocompleteCatalog? autocompleteCatalog = null,
             IEnumerable<IConsultaPreviaRadicadoAutocompleteProvider>? autocompleteProviders = null,
-            ILogger<ConsultaPreviaRadicadoEstructuraService>? logger = null)
+            ILogger<ConsultaPreviaRadicadoEstructuraService>? logger = null,
+            ISeleccionConsultaPreviaService? seleccion = null)
         {
+            _seleccion = seleccion;
             _repository = repository;
             _errorFactory = errorFactory;
             _logger = logger;
@@ -131,7 +138,9 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
                     return BuildEmptyOrNotConfiguredResponse(idPlantilla, normalizedTipo, requestId);
                 }
 
-                return CrearEstructuraConsultaPrevia(idPlantilla, normalizedTipo, campos, requestId);
+                var respuesta = CrearEstructuraConsultaPrevia(idPlantilla, normalizedTipo, campos, requestId);
+                await CompletarControlesSeleccionConsultaPreviaAsync(respuesta.data.Campos, idPlantilla, defaultDbAlias, cancellationToken);
+                return respuesta;
             }
             catch (OperationCanceledException)
             {
@@ -144,6 +153,30 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura
             catch (Exception ex)
             {
                 return _errorFactory.CrearFalloLecturaConsultaPrevia<ConsultaPreviaRadicadoEstructuraDto>(ex is DatabaseOperationDiagnosticException ? ConsultaPreviaRadicadoErrorCatalog.RepositoryError : ConsultaPreviaRadicadoErrorCatalog.Unexpected, "estructura", requestId, "estructura", ex, logger: _logger, usuarioId: usuarioId, duracionMs: elapsed.ElapsedMilliseconds);
+            }
+        }
+
+        /// <summary>Completa sólo las selecciones configuradas con opciones del catálogo autenticado.</summary>
+        /// <param name="campos">Campos visibles ya normalizados para la estructura.</param>
+        /// <param name="idPlantilla">ID de la plantilla de esas opciones.</param>
+        /// <param name="alias">Alias autenticado compartido con la metadata.</param>
+        /// <param name="cancellationToken">Cancelación antes y después de cada lectura.</param>
+        /// <returns>Tarea completada con select/equals/opciones; fallos de catálogo se propagan al manejo de estructura.</returns>
+        private async Task CompletarControlesSeleccionConsultaPreviaAsync(IReadOnlyList<ConsultaPreviaRadicadoCampoDto> campos,
+            long idPlantilla, string alias, CancellationToken cancellationToken)
+        {
+            foreach (var campo in campos.Where(c => !c.EsFijo && c.Visible && c.CampoSistema == 0
+                && SeleccionConsultaPreviaService.EsCampoSeleccionConsultaPrevia(c.NombreCampo, c.ComportamientoCampo)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_seleccion is null) throw new InvalidOperationException("Falta la composición de selección de Consulta Previa.");
+                var opciones = await _seleccion.ConsultarOpcionesSeleccionConsultaPreviaAsync(idPlantilla,
+                    campo.NombreCampo.ToUpperInvariant(), alias, cancellationToken);
+                campo.Control = "select";
+                campo.Operador = "equals";
+                campo.Autocomplete = null;
+                campo.Opciones = opciones.Select(o => new ConsultaPreviaRadicadoSelectOptionDto
+                    { Value = o.Valor, Label = o.Etiqueta }).ToArray();
             }
         }
 

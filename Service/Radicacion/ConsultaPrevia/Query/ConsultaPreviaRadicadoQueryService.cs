@@ -20,6 +20,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
     {
         private const int DefaultPageSize = 25;
         private const int MaxPageSize = 100;
+        private readonly ISeleccionConsultaPreviaService? _seleccion;
         private readonly IConsultaPreviaRadicadoEstructuraService _estructuraService;
         private readonly IConsultaPreviaRadicadoRepository _repository;
         private readonly ConsultaPreviaRadicadoErrorResponseFactory _errorFactory;
@@ -34,14 +35,17 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
         /// <param name="fieldResolver">Whitelist compartida para columnas y alias canónicos.</param>
         /// <param name="resolucion">Capacidad compartida de SCRUM-491 registrada en la composición real.</param>
         /// <param name="logger">Registro de eventos de fallo correlacionados sin datos documentales.</param>
+        /// <param name="seleccion">Opciones y representaciones históricas acreditadas para filtros de selección.</param>
         public ConsultaPreviaRadicadoQueryService(
             IConsultaPreviaRadicadoEstructuraService estructuraService,
             IConsultaPreviaRadicadoRepository repository,
             ConsultaPreviaRadicadoErrorResponseFactory errorFactory,
             IConsultaPreviaRadicadoFieldResolver fieldResolver,
             IResolucionDocumentoRadicacionService? resolucion = null,
-            ILogger<ConsultaPreviaRadicadoQueryService>? logger = null)
+            ILogger<ConsultaPreviaRadicadoQueryService>? logger = null,
+            ISeleccionConsultaPreviaService? seleccion = null)
         {
+            _seleccion = seleccion;
             _estructuraService = estructuraService;
             _repository = repository;
             _errorFactory = errorFactory;
@@ -88,7 +92,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                     defaultDbAlias, usuarioId, requestId, cancellationToken);
                 if (!estructura.success) return PropagarFalloEstructuraConsultaPrevia(estructura, requestId, usuarioId, elapsed.ElapsedMilliseconds);
                 var campos = _fieldResolver.ResolveAllowedFields(estructura.data.Campos);
-                var filtros = NormalizeFiltros(request.Filtros, campos, requestId);
+                var filtros = await NormalizarFiltrosConsultaPreviaAsync(request.Filtros, campos, requestId,
+                    request.IdPlantilla, defaultDbAlias, cancellationToken);
                 if (!filtros.success) return Failure<DynamicUiTableDto>(FirstErrorCode(filtros), "filtros", requestId);
                 var sort = NormalizeSort(request, campos, requestId);
                 if (!sort.success) return Failure<DynamicUiTableDto>(FirstErrorCode(sort), "sort", requestId);
@@ -166,10 +171,18 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
             return null;
         }
 
-        private AppResponses<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>> NormalizeFiltros(
+        /// <summary>Normaliza filtros permitidos y acredita equivalencias de selección antes de consultar documentos.</summary>
+        /// <param name="filtros">Filtros HTTP con nombres canónicos, sin columnas físicas.</param>
+        /// <param name="campos">Whitelist construida desde metadata backend.</param>
+        /// <param name="requestId">Correlación normalizada para validaciones.</param>
+        /// <param name="idPlantilla">Plantilla explícita de las opciones consultadas.</param>
+        /// <param name="alias">Alias autenticado compartido con la metadata.</param>
+        /// <param name="cancellationToken">Cancelación de las lecturas nuevas del catálogo.</param>
+        /// <returns>Filtros internos acreditados o validación existente; fallos técnicos conservan su causa.</returns>
+        private async Task<AppResponses<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>> NormalizarFiltrosConsultaPreviaAsync(
             IReadOnlyList<ConsultaPreviaRadicadoFiltroDto>? filtros,
             IReadOnlyList<ConsultaPreviaRadicadoCampoPermitido> campos,
-            string requestId)
+            string requestId, long idPlantilla, string alias, CancellationToken cancellationToken)
         {
             var result = new List<ConsultaPreviaRadicadoFiltroNormalizado>();
             foreach (var filtro in filtros ?? [])
@@ -189,6 +202,26 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                 if (operador is not ("contains" or "equals" or "range"))
                 {
                     return Failure<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>(ConsultaPreviaRadicadoErrorCatalog.QueryOperadorInvalido, filtro.NombreCanonico, requestId);
+                }
+
+                if (field.EsSeleccion)
+                {
+                    if (operador != "equals")
+                        return Failure<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>(ConsultaPreviaRadicadoErrorCatalog.QueryOperadorInvalido, field.NombreCanonico, requestId);
+                    var valor = Convert.ToString(filtro.Valor, CultureInfo.InvariantCulture)?.Trim();
+                    if (string.IsNullOrEmpty(valor)) continue;
+                    if (_seleccion is null) throw new InvalidOperationException("Falta la composición de selección de Consulta Previa.");
+                    var opciones = await _seleccion.ConsultarOpcionesSeleccionConsultaPreviaAsync(idPlantilla,
+                        field.NombreCampo.ToUpperInvariant(), alias, cancellationToken);
+                    var coincidencias = opciones.Where(o => o.Equivalencias.Any(e => string.Equals(e.Trim(), valor, StringComparison.OrdinalIgnoreCase))).ToArray();
+                    if (coincidencias.Length != 1)
+                        return Failure<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>(ConsultaPreviaRadicadoErrorCatalog.QueryRequestInvalido, field.NombreCanonico, requestId);
+                    result.Add(new ConsultaPreviaRadicadoFiltroNormalizado
+                    {
+                        NombreCanonico = field.NombreCanonico, Columna = field.Columna, Operador = "equals",
+                        Valor = coincidencias[0].Valor, ValoresEquivalentes = coincidencias[0].Equivalencias
+                    });
+                    continue;
                 }
 
                 if (operador == "range")
