@@ -1,6 +1,8 @@
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.ResolucionDocumental;
+using MiApp.Services.Service.Radicacion.ResolucionDocumental.Errors;
 using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using MiApp.DTOs.DTOs.Radicacion.ConsultaPrevia;
@@ -48,158 +50,102 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle
         private readonly IConsultaPreviaRadicadoRepository _repository;
         private readonly ConsultaPreviaRadicadoErrorResponseFactory _errorFactory;
         private readonly ILogger<ConsultaPreviaRadicadoDetalleService>? _logger;
+        private readonly IResolucionDocumentoRadicacionService? _resolucion;
 
+        /// <summary>Compone detalle histórico con resolución de identidad, estructura y errores seguros.</summary>
+        /// <param name="estructuraService">Metadata de campos visibles del detalle.</param>
+        /// <param name="repository">Proyección de la identidad documental ya acreditada.</param>
+        /// <param name="errorFactory">Catálogo existente y diagnóstico controlado.</param>
+        /// <param name="logger">Destino de eventos correlacionados sin causa cruda.</param>
+        /// <param name="resolucion">Capacidad compartida que contrasta índice, configuración y documento.</param>
         public ConsultaPreviaRadicadoDetalleService(
             IConsultaPreviaRadicadoEstructuraService estructuraService,
             IConsultaPreviaRadicadoRepository repository,
             ConsultaPreviaRadicadoErrorResponseFactory errorFactory,
-            ILogger<ConsultaPreviaRadicadoDetalleService>? logger = null)
+            ILogger<ConsultaPreviaRadicadoDetalleService>? logger = null,
+            IResolucionDocumentoRadicacionService? resolucion = null)
         {
             _estructuraService = estructuraService;
             _repository = repository;
             _errorFactory = errorFactory;
             _logger = logger;
+            _resolucion = resolucion;
         }
 
+        /// <summary>Obtiene detalle de la identidad persistida sin depender de una consulta de listado previa.</summary>
+        /// <param name="radicado">Consecutivo completo dentro del límite público de 60 caracteres.</param>
+        /// <param name="idPlantilla">Plantilla explícita que debe concordar con la identidad obtenida.</param>
+        /// <param name="tipo">Dirección entrante o saliente que debe concordar con la configuración.</param>
+        /// <param name="defaultDbAlias">Alias autenticado del documento.</param>
+        /// <param name="usuarioId">Actor positivo representable por el resolvedor.</param>
+        /// <param name="requestId">Correlación HTTP que se normaliza antes de propagarla.</param>
+        /// <param name="cancellationToken">Cancelación observable entre etapas de lectura.</param>
+        /// <returns>Detalle PascalCase visible o error compatible; ausencia/identidad ajena no se confunden con fallo técnico.</returns>
         public async Task<AppResponses<ConsultaPreviaRadicadoDetalleDto>> GetDetalleAsync(
-            string radicado,
-            long idPlantilla,
-            string tipo,
-            string defaultDbAlias,
-            long usuarioId,
-            string requestId,
-            CancellationToken cancellationToken)
+            string radicado, long idPlantilla, string tipo, string defaultDbAlias, long usuarioId,
+            string requestId, CancellationToken cancellationToken)
         {
+            requestId = ErroresResolucionDocumental.NormalizarCorrelacionDocumental(requestId);
             var normalizedRadicado = NormalizeRadicado(radicado);
             var normalizedTipo = NormalizeTipo(tipo);
-            var validation = ValidateDetalleRequest(normalizedRadicado, idPlantilla, normalizedTipo, defaultDbAlias, usuarioId, requestId);
-            if (validation != null)
-            {
-                _logger?.LogWarning(
-                    "ConsultaPrevia detalle radicado request invalido. requestId={RequestId} idPlantilla={IdPlantilla} tipo={Tipo} usuarioId={UsuarioId} radicadoHash={RadicadoHash}",
-                    requestId,
-                    idPlantilla,
-                    normalizedTipo,
-                    usuarioId,
-                    HashRadicado(normalizedRadicado));
-
-                return validation;
-            }
-
+            var validation = ValidarSolicitudDetalleConsultaPrevia(normalizedRadicado, idPlantilla, normalizedTipo, defaultDbAlias, usuarioId, requestId);
+            if (validation is not null) return validation;
             var elapsed = Stopwatch.StartNew();
             try
             {
-                _logger?.LogInformation(
-                    "ConsultaPrevia detalle radicado iniciado. requestId={RequestId} idPlantilla={IdPlantilla} tipo={Tipo} usuarioId={UsuarioId} defaultAlias={DefaultAlias} radicadoHash={RadicadoHash}",
-                    requestId,
-                    idPlantilla,
-                    normalizedTipo,
-                    usuarioId,
-                    defaultDbAlias,
-                    HashRadicado(normalizedRadicado));
-
-                var estructura = await _estructuraService.GetEstructuraAsync(
-                    idPlantilla,
-                    normalizedTipo,
-                    defaultDbAlias,
-                    usuarioId,
-                    requestId,
-                    cancellationToken);
-
-                if (!estructura.success)
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_resolucion is null) throw new InvalidOperationException("Falta la composición documental de Consulta Previa.");
+                var diagnostico = new DatabaseOperationDiagnostics();
+                var identidad = await _resolucion.ResolverIdentidadDocumentoRadicacionAsync(normalizedRadicado, defaultDbAlias,
+                    (int)usuarioId, requestId, cancellationToken: cancellationToken, diagnostico: diagnostico);
+                if (!identidad.success || identidad.data is null)
                 {
-                    _logger?.LogWarning(
-                        "ConsultaPrevia detalle radicado estructura rechazada. requestId={RequestId} idPlantilla={IdPlantilla} tipo={Tipo} elapsedMs={ElapsedMs}",
-                        requestId,
-                        idPlantilla,
-                        normalizedTipo,
-                        elapsed.ElapsedMilliseconds);
-
-                    return FromFailure(estructura, requestId);
+                    var codigoInterno = identidad.errors?.OfType<MiApp.DTOs.DTOs.Errors.AppError>().FirstOrDefault()?.Code;
+                    return _errorFactory.CrearFalloLecturaConsultaPrevia<ConsultaPreviaRadicadoDetalleDto>(
+                        _errorFactory.ResolverCodigoFalloDocumentalConsultaPrevia("detalle", codigoInterno), "radicado", requestId,
+                        "detalle", diagnostico.Failed ? new DatabaseOperationDiagnosticException(diagnostico) : null,
+                        identidad.meta, _logger, usuarioId, elapsed.ElapsedMilliseconds);
                 }
-
-                var campos = BuildAllowedFields(estructura.data.Campos);
+                if (identidad.data.IdPlantilla != idPlantilla || identidad.data.Direccion !=
+                    (normalizedTipo == "saliente" ? DireccionPlantillaRadicacion.Saliente : DireccionPlantillaRadicacion.Entrante))
+                    return _errorFactory.CrearFalloLecturaConsultaPrevia<ConsultaPreviaRadicadoDetalleDto>(
+                        ConsultaPreviaRadicadoErrorCatalog.DetalleNotFound, "radicado", requestId, "detalle",
+                        logger: _logger, usuarioId: usuarioId, duracionMs: elapsed.ElapsedMilliseconds);
+                var estructura = await _estructuraService.GetEstructuraAsync(idPlantilla, normalizedTipo, defaultDbAlias,
+                    usuarioId, requestId, cancellationToken);
+                if (!estructura.success) return PropagarFalloEstructuraConsultaPrevia(estructura, requestId, usuarioId, elapsed.ElapsedMilliseconds);
                 var query = new ConsultaPreviaRadicadoDetalleQuery
                 {
-                    Radicado = normalizedRadicado,
-                    IdPlantilla = idPlantilla,
-                    Tipo = normalizedTipo,
-                    CamposPermitidos = campos
+                    Radicado = normalizedRadicado, IdPlantilla = idPlantilla, Tipo = normalizedTipo,
+                    IdentidadResuelta = identidad.data, AliasResuelto = defaultDbAlias,
+                    CamposPermitidos = BuildAllowedFields(estructura.data.Campos)
                 };
-
                 var result = await _repository.GetDetalleRadicadoAsync(query, defaultDbAlias, requestId, cancellationToken);
-                if (!result.Found)
-                {
-                    _logger?.LogWarning(
-                        "ConsultaPrevia detalle radicado no encontrado. requestId={RequestId} idPlantilla={IdPlantilla} tipo={Tipo} radicadoHash={RadicadoHash} camposPermitidos={CamposPermitidos} elapsedMs={ElapsedMs}",
-                        requestId,
-                        idPlantilla,
-                        normalizedTipo,
-                        HashRadicado(normalizedRadicado),
-                        campos.Count,
-                        elapsed.ElapsedMilliseconds);
-
-                    return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoDetalleDto>(
-                        ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.DetalleNotFound),
-                        "radicado",
-                        requestId,
-                        "not-found");
-                }
-
-                var dto = MapDetalleToDto(result, estructura.data.NombrePlantilla, requestId);
-                _logger?.LogInformation(
-                    "ConsultaPrevia detalle radicado exitoso. requestId={RequestId} idPlantilla={IdPlantilla} tipo={Tipo} idRadicado={IdRadicado} campos={Campos} destacados={Destacados} elapsedMs={ElapsedMs}",
-                    requestId,
-                    idPlantilla,
-                    normalizedTipo,
-                    dto.IdRadicado,
-                    dto.Campos.Count,
-                    dto.Campos.Count(c => c.Destacado),
-                    elapsed.ElapsedMilliseconds);
-
-                return Success(dto, requestId);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!result.Found) return _errorFactory.CrearFalloLecturaConsultaPrevia<ConsultaPreviaRadicadoDetalleDto>(
+                    ConsultaPreviaRadicadoErrorCatalog.DetalleNotFound, "radicado", requestId, "detalle", logger: _logger,
+                    usuarioId: usuarioId, duracionMs: elapsed.ElapsedMilliseconds);
+                return Success(MapDetalleToDto(result, estructura.data.NombrePlantilla, requestId), requestId);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) { throw; }
+            catch (Exception causa)
             {
-                throw;
-            }
-            catch (InvalidOperationException ex)
-            {
-                _logger?.LogError(
-                    ex,
-                    "ConsultaPrevia detalle radicado error repositorio. requestId={RequestId} idPlantilla={IdPlantilla} tipo={Tipo} radicadoHash={RadicadoHash} elapsedMs={ElapsedMs}",
-                    requestId,
-                    idPlantilla,
-                    normalizedTipo,
-                    HashRadicado(normalizedRadicado),
-                    elapsed.ElapsedMilliseconds);
-
-                return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoDetalleDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.DetalleRepositoryError),
-                    "repository",
-                    requestId,
-                    ex.Message);
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(
-                    ex,
-                    "ConsultaPrevia detalle radicado error inesperado. requestId={RequestId} idPlantilla={IdPlantilla} tipo={Tipo} radicadoHash={RadicadoHash} elapsedMs={ElapsedMs}",
-                    requestId,
-                    idPlantilla,
-                    normalizedTipo,
-                    HashRadicado(normalizedRadicado),
-                    elapsed.ElapsedMilliseconds);
-
-                return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoDetalleDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.DetalleUnexpected),
-                    "unexpected",
-                    requestId,
-                    ex.Message);
+                var codigo = causa is DatabaseOperationDiagnosticException or InvalidOperationException
+                    ? ConsultaPreviaRadicadoErrorCatalog.DetalleRepositoryError : ConsultaPreviaRadicadoErrorCatalog.DetalleUnexpected;
+                return _errorFactory.CrearFalloLecturaConsultaPrevia<ConsultaPreviaRadicadoDetalleDto>(codigo, "repository", requestId,
+                    "detalle", causa, logger: _logger, usuarioId: usuarioId, duracionMs: elapsed.ElapsedMilliseconds);
             }
         }
 
-        private AppResponses<ConsultaPreviaRadicadoDetalleDto>? ValidateDetalleRequest(
+        /// <summary>Valida contrato público y rangos internos sin truncar el consecutivo.</summary>
+        /// <param name="radicado">Consecutivo ya normalizado, máximo 60 caracteres.</param>
+        /// <param name="idPlantilla">ID de plantilla positivo dentro de int.</param>
+        /// <param name="tipo">Dirección normalizada de la solicitud.</param>
+        /// <param name="defaultDbAlias">Alias autenticado requerido.</param>
+        /// <param name="usuarioId">Actor positivo dentro de int.</param>
+        /// <param name="requestId">Correlación normalizada del resultado de validación.</param>
+        /// <returns>Nulo para entrada válida o error de validación del catálogo existente.</returns>
+        private AppResponses<ConsultaPreviaRadicadoDetalleDto>? ValidarSolicitudDetalleConsultaPrevia(
             string radicado,
             long idPlantilla,
             string tipo,
@@ -215,7 +161,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle
                     requestId);
             }
 
-            if (idPlantilla <= 0)
+            if (idPlantilla is <= 0 or > int.MaxValue)
             {
                 return _errorFactory.Validation<ConsultaPreviaRadicadoDetalleDto>(
                     ConsultaPreviaRadicadoErrorCatalog.DetalleIdPlantillaInvalido,
@@ -231,7 +177,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle
                     requestId);
             }
 
-            if (string.IsNullOrWhiteSpace(defaultDbAlias) || usuarioId <= 0)
+            if (string.IsNullOrWhiteSpace(defaultDbAlias) || usuarioId is <= 0 or > int.MaxValue)
             {
                 return _errorFactory.Validation<ConsultaPreviaRadicadoDetalleDto>(
                     ConsultaPreviaRadicadoErrorCatalog.DetalleClaimRequired,
@@ -322,7 +268,13 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle
             };
         }
 
-        private AppResponses<ConsultaPreviaRadicadoDetalleDto> FromFailure<T>(AppResponses<T> source, string requestId)
+        /// <summary>Conserva el diagnóstico de estructura al adaptar su código al contrato de detalle.</summary>
+        /// <param name="source">Fallo de estructura cuya causa segura debe propagarse.</param>
+        /// <param name="requestId">Correlación del detalle actual.</param>
+        /// <param name="usuarioId">Actor autenticado del recorrido.</param>
+        /// <param name="duracionMs">Duración observada antes de propagar el fallo.</param>
+        /// <returns>Fallo de detalle compatible con metadata técnica preservada.</returns>
+        private AppResponses<ConsultaPreviaRadicadoDetalleDto> PropagarFalloEstructuraConsultaPrevia<T>(AppResponses<T> source, string requestId, long usuarioId, long duracionMs)
         {
             var code = source.errors?
                 .OfType<MiApp.DTOs.DTOs.Errors.AppError>()
@@ -334,7 +286,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle
                 ? code.Replace("_ESTRUCTURA_", "_DETALLE_", StringComparison.OrdinalIgnoreCase)
                 : code;
 
-            return _errorFactory.Validation<ConsultaPreviaRadicadoDetalleDto>(detalleCode, "estructura", requestId);
+            return _errorFactory.CrearFalloLecturaConsultaPrevia<ConsultaPreviaRadicadoDetalleDto>(detalleCode, "estructura", requestId, "detalle",
+                _errorFactory.ObtenerDiagnosticoLecturaConsultaPrevia(source), metaOrigen: source.meta, logger: _logger, usuarioId: usuarioId, duracionMs: duracionMs);
         }
 
         private static AppResponses<ConsultaPreviaRadicadoDetalleDto> Success(
@@ -377,15 +330,6 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle
             return value is "date" or "number" or "boolean" ? value : "text";
         }
 
-        private static string HashRadicado(string radicado)
-        {
-            if (string.IsNullOrWhiteSpace(radicado))
-            {
-                return string.Empty;
-            }
 
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(radicado.Trim()));
-            return Convert.ToHexString(hash)[..12].ToLowerInvariant();
-        }
     }
 }
