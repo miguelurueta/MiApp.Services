@@ -1,3 +1,9 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
+using MiApp.Models.Models.Radicacion.PlantillaRadicado;
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Services.Service.Radicacion.ResolucionDocumental;
+using MiApp.Services.Service.Radicacion.ResolucionDocumental.Errors;
 using System.Globalization;
 using MiApp.DTOs.DTOs.Radicacion.ConsultaPrevia;
 using MiApp.DTOs.DTOs.UI.MuiTable;
@@ -14,121 +20,118 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
     {
         private const int DefaultPageSize = 25;
         private const int MaxPageSize = 100;
+        private readonly ISeleccionConsultaPreviaService? _seleccion;
         private readonly IConsultaPreviaRadicadoEstructuraService _estructuraService;
         private readonly IConsultaPreviaRadicadoRepository _repository;
         private readonly ConsultaPreviaRadicadoErrorResponseFactory _errorFactory;
         private readonly IConsultaPreviaRadicadoFieldResolver _fieldResolver;
+        private readonly IResolucionDocumentoRadicacionService? _resolucion;
+        private readonly ILogger<ConsultaPreviaRadicadoQueryService>? _logger;
 
+        /// <summary>Compone la consulta con estructura, resolución documental y errores compatibles.</summary>
+        /// <param name="estructuraService">Metadata y visibilidad de campos de la plantilla.</param>
+        /// <param name="repository">Lecturas de documentos en la tabla acreditada.</param>
+        /// <param name="errorFactory">Catálogo y proyección segura de errores existentes.</param>
+        /// <param name="fieldResolver">Whitelist compartida para columnas y alias canónicos.</param>
+        /// <param name="resolucion">Capacidad compartida de SCRUM-491 registrada en la composición real.</param>
+        /// <param name="logger">Registro de eventos de fallo correlacionados sin datos documentales.</param>
+        /// <param name="seleccion">Opciones y representaciones históricas acreditadas para filtros de selección.</param>
         public ConsultaPreviaRadicadoQueryService(
             IConsultaPreviaRadicadoEstructuraService estructuraService,
             IConsultaPreviaRadicadoRepository repository,
             ConsultaPreviaRadicadoErrorResponseFactory errorFactory,
-            IConsultaPreviaRadicadoFieldResolver fieldResolver)
+            IConsultaPreviaRadicadoFieldResolver fieldResolver,
+            IResolucionDocumentoRadicacionService? resolucion = null,
+            ILogger<ConsultaPreviaRadicadoQueryService>? logger = null,
+            ISeleccionConsultaPreviaService? seleccion = null)
         {
+            _seleccion = seleccion;
             _estructuraService = estructuraService;
             _repository = repository;
             _errorFactory = errorFactory;
             _fieldResolver = fieldResolver;
+            _resolucion = resolucion;
+            _logger = logger;
         }
 
+        /// <summary>Consulta documentos y total usando tabla/dirección acreditadas, conservando el contrato AppTable.</summary>
+        /// <param name="request">Filtros, búsqueda y paginación de la API existente.</param>
+        /// <param name="defaultDbAlias">Alias autenticado que delimita la fuente documental.</param>
+        /// <param name="usuarioId">Actor positivo representable por la resolución interna.</param>
+        /// <param name="requestId">Correlación HTTP normalizada sin sustituir identificadores válidos.</param>
+        /// <param name="cancellationToken">Cancelación observable entre etapas y lecturas compatibles.</param>
+        /// <returns>Respuesta AppTable o error catalogado con diagnóstico seguro; cancelación se propaga.</returns>
         public async Task<AppResponses<DynamicUiTableDto>> QueryAsync(
-            ConsultaPreviaRadicadoQueryRequestDto request,
-            string defaultDbAlias,
-            long usuarioId,
-            string requestId,
-            CancellationToken cancellationToken)
+            ConsultaPreviaRadicadoQueryRequestDto request, string defaultDbAlias, long usuarioId,
+            string requestId, CancellationToken cancellationToken)
         {
-            var validation = ValidateQueryRequest(request, defaultDbAlias, usuarioId, requestId);
-            if (validation != null)
-            {
-                return validation;
-            }
-
-            var normalizedTipo = NormalizeTipo(request.Tipo);
-            var estructura = await _estructuraService.GetEstructuraAsync(
-                request.IdPlantilla,
-                normalizedTipo,
-                defaultDbAlias,
-                usuarioId,
-                requestId,
-                cancellationToken);
-
-            if (!estructura.success)
-            {
-                return FromFailure(estructura, requestId);
-            }
-
-            var campos = _fieldResolver.ResolveAllowedFields(estructura.data.Campos);
-            var filtros = NormalizeFiltros(request.Filtros, campos, requestId);
-            if (!filtros.success)
-            {
-                return Failure<DynamicUiTableDto>(FirstErrorCode(filtros), "filtros", requestId);
-            }
-
-            var sort = NormalizeSort(request, campos, requestId);
-            if (!sort.success)
-            {
-                return Failure<DynamicUiTableDto>(FirstErrorCode(sort), "sort", requestId);
-            }
-
+            requestId = ErroresResolucionDocumental.NormalizarCorrelacionDocumental(requestId);
+            var validation = ValidarSolicitudConsultaPrevia(request, defaultDbAlias, usuarioId, requestId);
+            if (validation is not null) return validation;
+            var elapsed = Stopwatch.StartNew();
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_resolucion is null) throw new InvalidOperationException("Falta la composición documental de Consulta Previa.");
+                var diagnostico = new DatabaseOperationDiagnostics();
+                var tabla = await _resolucion.ResolverTablaPlantillaRadicacionAsync((int)request.IdPlantilla,
+                    defaultDbAlias, (int)usuarioId, requestId, cancellationToken: cancellationToken, diagnostico: diagnostico);
+                if (!tabla.success || tabla.data is null)
+                {
+                    var codigoInterno = tabla.errors?.OfType<MiApp.DTOs.DTOs.Errors.AppError>().FirstOrDefault()?.Code;
+                    return _errorFactory.CrearFalloLecturaConsultaPrevia<DynamicUiTableDto>(
+                        _errorFactory.ResolverCodigoFalloDocumentalConsultaPrevia("query", codigoInterno), "plantilla", requestId,
+                        "query", diagnostico.Failed ? new DatabaseOperationDiagnosticException(diagnostico) : null,
+                        tabla.meta, _logger, usuarioId, elapsed.ElapsedMilliseconds);
+                }
+                var normalizedTipo = NormalizeTipo(request.Tipo);
+                if (tabla.data.Direccion != (normalizedTipo == "saliente" ? DireccionPlantillaRadicacion.Saliente : DireccionPlantillaRadicacion.Entrante))
+                    return _errorFactory.CrearFalloLecturaConsultaPrevia<DynamicUiTableDto>(ConsultaPreviaRadicadoErrorCatalog.QueryTipoInvalido,
+                        "tipo", requestId, "query", logger: _logger, usuarioId: usuarioId, duracionMs: elapsed.ElapsedMilliseconds);
+                var estructura = await _estructuraService.GetEstructuraAsync(request.IdPlantilla, normalizedTipo,
+                    defaultDbAlias, usuarioId, requestId, cancellationToken);
+                if (!estructura.success) return PropagarFalloEstructuraConsultaPrevia(estructura, requestId, usuarioId, elapsed.ElapsedMilliseconds);
+                var campos = _fieldResolver.ResolveAllowedFields(estructura.data.Campos);
+                var filtros = await NormalizarFiltrosConsultaPreviaAsync(request.Filtros, campos, requestId,
+                    request.IdPlantilla, defaultDbAlias, cancellationToken);
+                if (!filtros.success) return Failure<DynamicUiTableDto>(FirstErrorCode(filtros), "filtros", requestId);
+                var sort = NormalizeSort(request, campos, requestId);
+                if (!sort.success) return Failure<DynamicUiTableDto>(FirstErrorCode(sort), "sort", requestId);
                 var query = new ConsultaPreviaRadicadoQuery
                 {
-                    IdPlantilla = request.IdPlantilla,
-                    Tipo = normalizedTipo,
-                    Page = request.Page,
+                    IdPlantilla = request.IdPlantilla, Tipo = normalizedTipo, PlantillaResuelta = tabla.data,
+                    AliasResuelto = defaultDbAlias, Page = request.Page,
                     PageSize = request.PageSize == 0 ? DefaultPageSize : request.PageSize,
-                    Search = NormalizeSearch(request.Search),
-                    Sort = sort.data,
-                    Filtros = filtros.data,
-                    SearchFields = BuildGeneralSearchPlan(campos),
-                    CamposPermitidos = campos
+                    Search = NormalizeSearch(request.Search), Sort = sort.data, Filtros = filtros.data,
+                    SearchFields = BuildGeneralSearchPlan(campos), CamposPermitidos = campos
                 };
-
                 var result = await _repository.QueryRadicadosAsync(query, defaultDbAlias, requestId, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 var table = BuildDynamicTable(query, campos, result, usuarioId);
-
                 return new AppResponses<DynamicUiTableDto>
                 {
-                    success = true,
-                    message = result.Rows.Count == 0 ? "Sin resultados" : "OK",
-                    data = table,
-                    errors = [],
-                    meta = new AppMeta
-                    {
-                        Status = result.Rows.Count == 0 ? "empty" : "ok",
-                        RequestId = requestId,
-                        Total = result.Total,
-                        Page = query.Page,
-                        PageSize = query.PageSize,
-                        ResponseVersion = "1.0"
-                    }
+                    success = true, message = result.Rows.Count == 0 ? "Sin resultados" : "OK", data = table, errors = [],
+                    meta = new AppMeta { Status = result.Rows.Count == 0 ? "empty" : "ok", RequestId = requestId,
+                        Total = result.Total, Page = query.Page, PageSize = query.PageSize, ResponseVersion = "1.0" }
                 };
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) { throw; }
+            catch (Exception causa)
             {
-                throw;
-            }
-            catch (InvalidOperationException ex)
-            {
-                return _errorFactory.FromDescriptor<DynamicUiTableDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.QueryRepositoryError),
-                    "repository",
-                    requestId,
-                    ex.Message);
-            }
-            catch (Exception ex)
-            {
-                return _errorFactory.FromDescriptor<DynamicUiTableDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.QueryUnexpected),
-                    "unexpected",
-                    requestId,
-                    ex.Message);
+                var codigo = causa is DatabaseOperationDiagnosticException or InvalidOperationException
+                    ? ConsultaPreviaRadicadoErrorCatalog.QueryRepositoryError : ConsultaPreviaRadicadoErrorCatalog.QueryUnexpected;
+                return _errorFactory.CrearFalloLecturaConsultaPrevia<DynamicUiTableDto>(codigo, "repository", requestId,
+                    "query", causa, logger: _logger, usuarioId: usuarioId, duracionMs: elapsed.ElapsedMilliseconds);
             }
         }
 
-        private AppResponses<DynamicUiTableDto>? ValidateQueryRequest(
+        /// <summary>Valida límites y rangos antes de convertir identidades al contrato interno.</summary>
+        /// <param name="request">Solicitud recibida o nula.</param>
+        /// <param name="defaultDbAlias">Alias autenticado requerido.</param>
+        /// <param name="usuarioId">Actor positivo dentro del rango admitido por el resolvedor.</param>
+        /// <param name="requestId">Correlación ya normalizada para errores de entrada.</param>
+        /// <returns>Nulo para entrada válida o error de validación compatible.</returns>
+        private AppResponses<DynamicUiTableDto>? ValidarSolicitudConsultaPrevia(
             ConsultaPreviaRadicadoQueryRequestDto? request,
             string defaultDbAlias,
             long usuarioId,
@@ -139,7 +142,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                 return Validation(ConsultaPreviaRadicadoErrorCatalog.QueryRequestInvalido, "request", requestId);
             }
 
-            if (request.IdPlantilla <= 0)
+            if (request.IdPlantilla is <= 0 or > int.MaxValue)
             {
                 return Validation(ConsultaPreviaRadicadoErrorCatalog.QueryIdPlantillaInvalido, "idPlantilla", requestId);
             }
@@ -160,7 +163,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                 return Validation(ConsultaPreviaRadicadoErrorCatalog.QueryPageSizeInvalido, "pageSize", requestId);
             }
 
-            if (string.IsNullOrWhiteSpace(defaultDbAlias) || usuarioId <= 0)
+            if (string.IsNullOrWhiteSpace(defaultDbAlias) || usuarioId is <= 0 or > int.MaxValue)
             {
                 return Validation(ConsultaPreviaRadicadoErrorCatalog.QueryClaimRequired, "claims", requestId);
             }
@@ -168,10 +171,18 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
             return null;
         }
 
-        private AppResponses<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>> NormalizeFiltros(
+        /// <summary>Normaliza filtros permitidos y acredita equivalencias de selección antes de consultar documentos.</summary>
+        /// <param name="filtros">Filtros HTTP con nombres canónicos, sin columnas físicas.</param>
+        /// <param name="campos">Whitelist construida desde metadata backend.</param>
+        /// <param name="requestId">Correlación normalizada para validaciones.</param>
+        /// <param name="idPlantilla">Plantilla explícita de las opciones consultadas.</param>
+        /// <param name="alias">Alias autenticado compartido con la metadata.</param>
+        /// <param name="cancellationToken">Cancelación de las lecturas nuevas del catálogo.</param>
+        /// <returns>Filtros internos acreditados o validación existente; fallos técnicos conservan su causa.</returns>
+        private async Task<AppResponses<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>> NormalizarFiltrosConsultaPreviaAsync(
             IReadOnlyList<ConsultaPreviaRadicadoFiltroDto>? filtros,
             IReadOnlyList<ConsultaPreviaRadicadoCampoPermitido> campos,
-            string requestId)
+            string requestId, long idPlantilla, string alias, CancellationToken cancellationToken)
         {
             var result = new List<ConsultaPreviaRadicadoFiltroNormalizado>();
             foreach (var filtro in filtros ?? [])
@@ -191,6 +202,26 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                 if (operador is not ("contains" or "equals" or "range"))
                 {
                     return Failure<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>(ConsultaPreviaRadicadoErrorCatalog.QueryOperadorInvalido, filtro.NombreCanonico, requestId);
+                }
+
+                if (field.EsSeleccion)
+                {
+                    if (operador != "equals")
+                        return Failure<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>(ConsultaPreviaRadicadoErrorCatalog.QueryOperadorInvalido, field.NombreCanonico, requestId);
+                    var valor = Convert.ToString(filtro.Valor, CultureInfo.InvariantCulture)?.Trim();
+                    if (string.IsNullOrEmpty(valor)) continue;
+                    if (_seleccion is null) throw new InvalidOperationException("Falta la composición de selección de Consulta Previa.");
+                    var opciones = await _seleccion.ConsultarOpcionesSeleccionConsultaPreviaAsync(idPlantilla,
+                        field.NombreCampo.ToUpperInvariant(), alias, cancellationToken);
+                    var coincidencias = opciones.Where(o => o.Equivalencias.Any(e => string.Equals(e.Trim(), valor, StringComparison.OrdinalIgnoreCase))).ToArray();
+                    if (coincidencias.Length != 1)
+                        return Failure<IReadOnlyList<ConsultaPreviaRadicadoFiltroNormalizado>>(ConsultaPreviaRadicadoErrorCatalog.QueryRequestInvalido, field.NombreCanonico, requestId);
+                    result.Add(new ConsultaPreviaRadicadoFiltroNormalizado
+                    {
+                        NombreCanonico = field.NombreCanonico, Columna = field.Columna, Operador = "equals",
+                        Valor = coincidencias[0].Valor, ValoresEquivalentes = coincidencias[0].Equivalencias
+                    });
+                    continue;
                 }
 
                 if (operador == "range")
@@ -426,7 +457,13 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
             return _errorFactory.Validation<DynamicUiTableDto>(code, field, requestId);
         }
 
-        private AppResponses<DynamicUiTableDto> FromFailure<T>(AppResponses<T> source, string requestId)
+        /// <summary>Adapta el catálogo de estructura a query conservando su diagnóstico seguro.</summary>
+        /// <param name="source">Respuesta fallida de la dependencia de estructura.</param>
+        /// <param name="requestId">Correlación del recorrido actual.</param>
+        /// <param name="usuarioId">Actor autenticado del recorrido.</param>
+        /// <param name="duracionMs">Duración observada antes de propagar el fallo.</param>
+        /// <returns>Error del catálogo de query con causa técnica disponible en metadata.</returns>
+        private AppResponses<DynamicUiTableDto> PropagarFalloEstructuraConsultaPrevia<T>(AppResponses<T> source, string requestId, long usuarioId, long duracionMs)
         {
             var code = source.errors?
                 .OfType<MiApp.DTOs.DTOs.Errors.AppError>()
@@ -438,7 +475,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Query
                 ? code.Replace("_ESTRUCTURA_", "_QUERY_", StringComparison.OrdinalIgnoreCase)
                 : code;
 
-            return _errorFactory.Validation<DynamicUiTableDto>(queryCode, "estructura", requestId);
+            return _errorFactory.CrearFalloLecturaConsultaPrevia<DynamicUiTableDto>(queryCode, "estructura", requestId, "query",
+                _errorFactory.ObtenerDiagnosticoLecturaConsultaPrevia(source), metaOrigen: source.meta, logger: _logger, usuarioId: usuarioId, duracionMs: duracionMs);
         }
 
         private AppResponses<T> Failure<T>(string code, string field, string requestId)

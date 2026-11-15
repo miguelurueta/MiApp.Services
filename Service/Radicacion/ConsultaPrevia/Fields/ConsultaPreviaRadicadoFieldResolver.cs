@@ -6,6 +6,9 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Fields
 {
     public interface IConsultaPreviaRadicadoFieldResolver
     {
+        /// <summary>Construye la whitelist de campos y columnas desde la metadata autorizada del servidor.</summary>
+        /// <param name="campos">Campos configurados de estructura con visibilidad y comportamiento.</param>
+        /// <returns>Campos permitidos sin columnas arbitrarias ni comportamientos fuera de la política.</returns>
         IReadOnlyList<ConsultaPreviaRadicadoCampoPermitido> ResolveAllowedFields(
             IReadOnlyList<ConsultaPreviaRadicadoCampoDto> campos);
     }
@@ -32,13 +35,16 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Fields
                 ["tipo"] = "r.TipoRadicado"
             };
 
+        /// <summary>Acredita campos fijos, digitación visible y selecciones soportadas sin cambiar el contrato compartido.</summary>
+        /// <param name="campos">Metadata del backend; no se aceptan columnas desde la solicitud HTTP.</param>
+        /// <returns>Whitelist ordenada por metadata, deduplicada por nombre canónico y con columna segura.</returns>
         public IReadOnlyList<ConsultaPreviaRadicadoCampoPermitido> ResolveAllowedFields(
             IReadOnlyList<ConsultaPreviaRadicadoCampoDto> campos)
         {
             ArgumentNullException.ThrowIfNull(campos);
 
             return campos
-                .Select(MapAllowedField)
+                .Select(MapearCampoPermitidoConsultaPrevia)
                 .Where(campo => campo != null)
                 .Cast<ConsultaPreviaRadicadoCampoPermitido>()
                 .GroupBy(campo => campo.NombreCanonico, StringComparer.OrdinalIgnoreCase)
@@ -47,31 +53,42 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Fields
                 .ToArray();
         }
 
-        private static ConsultaPreviaRadicadoCampoPermitido? MapAllowedField(
+        /// <summary>Acredita campos dinámicos visibles de digitación o las selecciones configuradas y soportadas.</summary>
+        /// <param name="campo">Metadata backend con nombre físico, control y visibilidad.</param>
+        /// <returns>Campo permitido con columna segura o nulo para campos fuera de la política.</returns>
+        private static ConsultaPreviaRadicadoCampoPermitido? MapearCampoPermitidoConsultaPrevia(
             ConsultaPreviaRadicadoCampoDto campo)
         {
             if (FixedColumns.TryGetValue(campo.NombreCanonico, out var fixedColumn))
             {
-                return Map(campo, fixedColumn);
+                return ProyectarCampoPermitidoConsultaPrevia(campo, fixedColumn);
             }
 
             var isAuthorizedDynamicField = !campo.EsFijo
                 && campo.Visible
                 && campo.CampoSistema == 0
-                && string.Equals(campo.ComportamientoCampo, "DIGITACION", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(campo.ComportamientoCampo, "DIGITACION", StringComparison.OrdinalIgnoreCase)
+                    || SeleccionConsultaPreviaService.EsCampoSeleccionConsultaPrevia(campo.NombreCampo, campo.ComportamientoCampo)
+                        && string.Equals(campo.Control, "select", StringComparison.OrdinalIgnoreCase))
                 && SafeColumnRegex.IsMatch(campo.NombreCampo?.Trim() ?? string.Empty);
 
             return isAuthorizedDynamicField
-                ? Map(campo, $"r.{campo.NombreCampo.Trim()}")
+                ? ProyectarCampoPermitidoConsultaPrevia(campo, $"r.{campo.NombreCampo.Trim()}")
                 : null;
         }
 
-        private static ConsultaPreviaRadicadoCampoPermitido Map(
+        /// <summary>Proyecta la autorización del campo sin aceptar nombres físicos de la solicitud HTTP.</summary>
+        /// <param name="campo">Metadata configurada y validada.</param>
+        /// <param name="column">Columna fija o identificador seguro con alias r.</param>
+        /// <returns>Plan interno que conserva visibilidad y distingue selección de digitación.</returns>
+        private static ConsultaPreviaRadicadoCampoPermitido ProyectarCampoPermitidoConsultaPrevia(
             ConsultaPreviaRadicadoCampoDto campo,
             string column)
         {
             return new ConsultaPreviaRadicadoCampoPermitido
             {
+                EsSeleccion = SeleccionConsultaPreviaService.EsCampoSeleccionConsultaPrevia(campo.NombreCampo, campo.ComportamientoCampo)
+                    && string.Equals(campo.Control, "select", StringComparison.OrdinalIgnoreCase),
                 NombreCampo = campo.NombreCampo,
                 NombreCanonico = campo.NombreCanonico,
                 Columna = column,
