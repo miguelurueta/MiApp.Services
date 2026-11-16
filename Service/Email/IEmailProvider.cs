@@ -8,7 +8,10 @@ public interface IEmailProvider
     Task<EmailProviderResult> SendAsync(RaEmailOutbox outbox, CancellationToken ct);
 }
 
-public sealed record EmailProviderResult(bool Success, string? ProviderMessageId = null, string? ErrorCode = null, string? ErrorMessage = null);
+public sealed record EmailProviderResult(bool Success, string? ProviderMessageId = null, string? ErrorCode = null, string? ErrorMessage = null)
+{
+    public bool PermanentFailure { get; init; }
+}
 
 public interface IEmailProviderResolver
 {

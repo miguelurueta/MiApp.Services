@@ -41,6 +41,16 @@ public sealed class EmailOutboxRecoveryService
             // Copy before mutation: callers and competing readers retain their observed version.
             var claimed = System.Text.Json.JsonSerializer.Deserialize<MiApp.Models.Models.Email.RaEmailOutbox>(
                 System.Text.Json.JsonSerializer.Serialize(outbox))!;
+            if (previousState == "REINTENTO" && previousAttempt >= options.EffectiveMaxProcessingAttempts)
+            {
+                claimed.EstadoEnvio = "FALLIDO";
+                claimed.ErrorCode = "EMAIL_RETRY_BUDGET_EXHAUSTED";
+                claimed.ErrorMessage = "Se agoto el presupuesto de procesamiento; requiere revision.";
+                claimed.FailedAt = DateTime.UtcNow;
+                await repository.ActualizarEstadoOutboxCondicionalAsync(claimed, previousState, previousAttempt, defaultDbAlias, ct);
+                continue;
+            }
+            if (previousAttempt == int.MaxValue) continue;
             var providerOutcomeUnknown = previousState == "ENVIANDO";
             claimed.EstadoEnvio = providerOutcomeUnknown ? "ENVIO_INCIERTO" : "PUBLICANDO";
             claimed.Intento = checked(previousAttempt + 1);
