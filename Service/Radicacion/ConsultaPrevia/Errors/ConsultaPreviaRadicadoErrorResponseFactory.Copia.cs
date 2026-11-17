@@ -32,6 +32,12 @@ public sealed partial class ConsultaPreviaRadicadoErrorResponseFactory
             diagnostico.Capture("consulta-previa-copia-frontera", causa);
         var metadata = ProyectarDiagnosticoLecturaConsultaPrevia(diagnostico, metaOrigen, correlacion, "copiar-datos");
         metadata["Operation"] = "consulta-previa.copiar-datos";
+        if (diagnostico.Operation == "consulta-previa-copia-frontera")
+        {
+            metadata["Stage"] = "preparation";
+            metadata["TechnicalDetail"] = "No fue posible preparar la copia por una causa técnica en la frontera de la operación.";
+        }
+
         if (causa is null && metaOrigen?.Metadata is null && descriptor.Type is "Validation" or "Business" or "Security")
         {
             metadata["Stage"] = "validation";
