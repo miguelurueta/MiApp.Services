@@ -8,6 +8,8 @@ using MiApp.DTOs.DTOs.Radicacion.ConsultaPrevia;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.ConsultaPrevia;
 using MiApp.Repository.Repositorio.Radicador.ConsultaPrevia.Acciones;
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Models.Models.Radicacion.ResolucionDocumental;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Detalle;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors;
 using MiApp.Services.Service.Radicacion.ConsultaPrevia.Estructura;
@@ -171,6 +173,14 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             }
         }
 
+        /// <summary>Anexa el expediente entre documentos acreditados conservando la confirmación explícita.</summary>
+        /// <param name="request">Solicitud pública existente; no admite nombres de tabla ni alias físicos.</param>
+        /// <param name="defaultDbAlias">Alias autenticado para preparar y confirmar ambas identidades.</param>
+        /// <param name="usuarioId">Actor positivo del contexto autenticado.</param>
+        /// <param name="permisos">Claims vigentes de la acción o permiso compatible de edición.</param>
+        /// <param name="requestId">Correlación de respuesta y diagnóstico seguro.</param>
+        /// <param name="cancellationToken">Cancelación de preparación y persistencia.</param>
+        /// <returns>DTO compatible de preview/confirmación o fallo con causa interna y diagnóstico público seguro.</returns>
         public async Task<AppResponses<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>> AnexarExpedienteAsync(
             ConsultaPreviaRadicadoAnexarExpedienteRequestDto request,
             string defaultDbAlias,
@@ -217,17 +227,15 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                 }
 
                 var destinoRadicado = string.IsNullOrWhiteSpace(command.RadicadoDestino) ? command.RadicadoOrigen : command.RadicadoDestino!;
-                if (!string.Equals(destinoRadicado, command.RadicadoOrigen, StringComparison.OrdinalIgnoreCase))
-                {
-                    var destinoExists = await _actionRepository.RadicadoExistsAsync(destinoRadicado, defaultDbAlias, requestId, cancellationToken);
-                    if (!destinoExists)
-                    {
-                        return _errorFactory.Validation<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>(
-                            ConsultaPreviaRadicadoErrorCatalog.RelacionDestinoInvalido,
-                            "radicadoDestino",
-                            requestId);
-                    }
-                }
+                var destino = string.Equals(destinoRadicado, command.RadicadoOrigen, StringComparison.OrdinalIgnoreCase)
+                    ? origen : await _actionRepository.GetRadicadoAsync(destinoRadicado, defaultDbAlias, requestId, cancellationToken);
+                if (destino is null)
+                    return _errorFactory.Validation<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>(
+                        ConsultaPreviaRadicadoErrorCatalog.RelacionDestinoInvalido, "radicadoDestino", requestId);
+                AcreditarPreparacionAccion(origen, destino, defaultDbAlias);
+                command.IdentidadOrigen = origen.IdentidadDocumental;
+                command.IdentidadDestino = destino.IdentidadDocumental;
+                command.AliasDa = defaultDbAlias;
 
                 if (origen.IdExpediente.GetValueOrDefault() <= 0 || string.IsNullOrWhiteSpace(origen.CodigoExpediente))
                 {
@@ -250,18 +258,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                 command.CodigoExpediente = origen.CodigoExpediente!;
                 var result = await _actionRepository.AnexarExpedienteAsync(command, defaultDbAlias, requestId, cancellationToken);
 
-                _logger?.LogInformation(
-                    "ConsultaPrevia anexar expediente finalizado. requestId={RequestId} usuarioId={UsuarioId} defaultAlias={DefaultAlias} radicadoOrigenHash={RadicadoOrigenHash} radicadoDestinoHash={RadicadoDestinoHash} modo={Modo} aplicado={Aplicado} elapsedMs={ElapsedMs}",
-                    requestId,
-                    usuarioId,
-                    defaultDbAlias,
-                    HashRadicado(command.RadicadoOrigen),
-                    HashRadicado(destinoRadicado),
-                    command.Modo,
-                    result.Aplicado,
-                    elapsed.ElapsedMilliseconds);
-
-                return Success(new ConsultaPreviaRadicadoAnexarExpedienteResponseDto
+                var respuesta = Success(new ConsultaPreviaRadicadoAnexarExpedienteResponseDto
                 {
                     RadicadoOrigen = command.RadicadoOrigen,
                     RadicadoDestino = string.IsNullOrWhiteSpace(command.RadicadoDestino) ? null : command.RadicadoDestino,
@@ -273,22 +270,31 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                     TotalExpedientesRelacionados = result.TotalRelaciones,
                     RequestId = requestId
                 }, requestId);
+                return _errorFactory.CompletarDiagnosticoAccionConsultaPrevia(respuesta, requestId, "anexar-expediente", _logger, usuarioId, elapsed.ElapsedMilliseconds);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException cancelada)
             {
+                _ = _errorFactory.CrearFalloAccionConsultaPrevia<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>(
+                    ConsultaPreviaRadicadoErrorCatalog.RelacionRepositoryError, "repository", requestId,
+                    "anexar-expediente", cancelada, _logger, usuarioId, elapsed.ElapsedMilliseconds);
                 throw;
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "ConsultaPrevia anexar expediente fallo. requestId={RequestId} elapsedMs={ElapsedMs}", requestId, elapsed.ElapsedMilliseconds);
-                return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.RelacionRepositoryError),
-                    "repository",
-                    requestId,
-                    ex.Message);
+                return _errorFactory.CrearFalloAccionConsultaPrevia<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>(
+                    ConsultaPreviaRadicadoErrorCatalog.RelacionRepositoryError, "repository", requestId,
+                    "anexar-expediente", ex, _logger, usuarioId, elapsed.ElapsedMilliseconds);
             }
         }
 
+        /// <summary>Relaciona dos identidades documentales acreditadas sin cambiar contrato, modos o permisos.</summary>
+        /// <param name="request">Solicitud pública existente; no admite nombres de tabla ni alias físicos.</param>
+        /// <param name="defaultDbAlias">Alias autenticado para preparar y confirmar ambas identidades.</param>
+        /// <param name="usuarioId">Actor positivo del contexto autenticado.</param>
+        /// <param name="permisos">Claims vigentes de la acción o permiso compatible de edición.</param>
+        /// <param name="requestId">Correlación de respuesta y diagnóstico seguro.</param>
+        /// <param name="cancellationToken">Cancelación de preparación y persistencia.</param>
+        /// <returns>DTO compatible de preview/confirmación o fallo con causa interna y diagnóstico público seguro.</returns>
         public async Task<AppResponses<ConsultaPreviaRadicadoRelacionResponseDto>> RelacionarAsync(
             ConsultaPreviaRadicadoRelacionRequestDto request,
             string defaultDbAlias,
@@ -325,8 +331,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             var elapsed = Stopwatch.StartNew();
             try
             {
-                var origen = await _actionRepository.RadicadoExistsAsync(command.RadicadoOrigen, defaultDbAlias, requestId, cancellationToken);
-                if (!origen)
+                var origen = await _actionRepository.GetRadicadoAsync(command.RadicadoOrigen, defaultDbAlias, requestId, cancellationToken);
+                if (origen is null)
                 {
                     return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoRelacionResponseDto>(
                         ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.RelacionRadicadoOrigenNotFound),
@@ -334,7 +340,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                         requestId);
                 }
 
-                if (!await _actionRepository.RadicadoExistsAsync(command.RadicadoDestino!, defaultDbAlias, requestId, cancellationToken))
+                var destino = await _actionRepository.GetRadicadoAsync(command.RadicadoDestino!, defaultDbAlias, requestId, cancellationToken);
+                if (destino is null)
                 {
                     return _errorFactory.Validation<ConsultaPreviaRadicadoRelacionResponseDto>(
                         ConsultaPreviaRadicadoErrorCatalog.RelacionDestinoInvalido,
@@ -342,22 +349,13 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                         requestId);
                 }
 
+                AcreditarPreparacionAccion(origen, destino, defaultDbAlias);
+                command.IdentidadOrigen = origen.IdentidadDocumental;
+                command.IdentidadDestino = destino.IdentidadDocumental;
+                command.AliasDa = defaultDbAlias;
                 var result = await _actionRepository.RelacionarRadicadosAsync(command, defaultDbAlias, requestId, cancellationToken);
 
-                _logger?.LogInformation(
-                    "ConsultaPrevia relacionar finalizado. requestId={RequestId} usuarioId={UsuarioId} defaultAlias={DefaultAlias} radicadoOrigenHash={RadicadoOrigenHash} radicadoDestinoHash={RadicadoDestinoHash} modo={Modo} tipoRelacion={TipoRelacion} aplicado={Aplicado} duplicadoEvitado={DuplicadoEvitado} elapsedMs={ElapsedMs}",
-                    requestId,
-                    usuarioId,
-                    defaultDbAlias,
-                    HashRadicado(command.RadicadoOrigen),
-                    HashRadicado(command.RadicadoDestino!),
-                    command.Modo,
-                    command.TipoRelacion,
-                    result.Aplicado,
-                    result.DuplicadoEvitado,
-                    elapsed.ElapsedMilliseconds);
-
-                return Success(new ConsultaPreviaRadicadoRelacionResponseDto
+                var respuesta = Success(new ConsultaPreviaRadicadoRelacionResponseDto
                 {
                     RadicadoOrigen = command.RadicadoOrigen,
                     RadicadoDestino = command.RadicadoDestino,
@@ -369,19 +367,38 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                     DuplicadoEvitado = result.DuplicadoEvitado,
                     RequestId = requestId
                 }, requestId);
+                return _errorFactory.CompletarDiagnosticoAccionConsultaPrevia(respuesta, requestId, "relacionar", _logger, usuarioId, elapsed.ElapsedMilliseconds);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException cancelada)
             {
+                _ = _errorFactory.CrearFalloAccionConsultaPrevia<ConsultaPreviaRadicadoRelacionResponseDto>(
+                    ConsultaPreviaRadicadoErrorCatalog.RelacionRepositoryError, "repository", requestId,
+                    "relacionar", cancelada, _logger, usuarioId, elapsed.ElapsedMilliseconds);
                 throw;
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "ConsultaPrevia relacionar fallo. requestId={RequestId} elapsedMs={ElapsedMs}", requestId, elapsed.ElapsedMilliseconds);
-                return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoRelacionResponseDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.RelacionRepositoryError),
-                    "repository",
-                    requestId,
-                    ex.Message);
+                return _errorFactory.CrearFalloAccionConsultaPrevia<ConsultaPreviaRadicadoRelacionResponseDto>(
+                    ConsultaPreviaRadicadoErrorCatalog.RelacionRepositoryError, "repository", requestId,
+                    "relacionar", ex, _logger, usuarioId, elapsed.ElapsedMilliseconds);
+            }
+        }
+
+        /// <summary>Exige que la preparación conserve identidades completas del alias autenticado antes de delegar la escritura.</summary>
+        /// <param name="origen">Documento origen acreditado por el repositorio de acciones.</param>
+        /// <param name="destino">Documento destino acreditado, independiente de la tabla del origen.</param>
+        /// <param name="alias">Alias autenticado que debe coincidir en ambos contextos preparados.</param>
+        private static void AcreditarPreparacionAccion(ConsultaPreviaRadicadoRelacionRadicadoModel origen,
+            ConsultaPreviaRadicadoRelacionRadicadoModel destino, string alias)
+        {
+            if (new[] { origen, destino }.Any(d => d.IdentidadDocumental is null
+                || !string.Equals(d.AliasDa, alias, StringComparison.OrdinalIgnoreCase)
+                || d.IdentidadDocumental.IdDocumento != d.IdRadicado || d.IdentidadDocumental.IdPlantilla != d.IdPlantilla
+                || d.IdentidadDocumental.Consecutivo != d.Radicado))
+            {
+                var diagnostico = new DatabaseOperationDiagnostics();
+                diagnostico.Capture("consulta-previa-accion-documental-ContextoInvalido", null);
+                throw new DatabaseOperationDiagnosticException(diagnostico);
             }
         }
 
