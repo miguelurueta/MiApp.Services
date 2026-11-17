@@ -54,6 +54,32 @@ public sealed partial class ConsultaPreviaRadicadoErrorResponseFactory
             etapa = "validation"; proyeccion["TechnicalCode"] = "VALIDACION_" + descriptor.Code;
             proyeccion["TechnicalDetail"] = descriptor.TechnicalMessage;
         }
+        if (motivo == MotivoResolucionDocumental.FalloConsulta)
+        {
+            if (!Equals(proyeccion["TechnicalCode"], "DOCUMENTAL_CONSULTA_TIMEOUT"))
+            {
+                var actual = diagnostico.Cause;
+                for (var profundidad = 0; actual is not null && profundidad < 8; profundidad++, actual = actual.InnerException)
+                {
+                    if (actual is MySql.Data.MySqlClient.MySqlException proveedor)
+                    {
+                        proyeccion["TechnicalCode"] = "MYSQL_" + proveedor.Number;
+                        break;
+                    }
+                }
+            }
+            proyeccion["TechnicalDetail"] = etapa switch
+            {
+                "persistence" => diagnostico.Cause is null
+                    ? "La escritura falló sin una causa técnica disponible."
+                    : "El proveedor no pudo completar la escritura documental.",
+                "commit" => "No se pudo acreditar el resultado del commit; comprobar el estado persistido antes de reintentar.",
+                "cleanup" when diagnostico.CommitConfirmed => "La transacción se confirmó, pero no se completó la liberación de recursos.",
+                "cleanup" => "No se completó la liberación de los recursos de la operación.",
+                "cancellation" => "La solicitud se canceló antes de acreditar una confirmación de la operación.",
+                _ => proyeccion["TechnicalDetail"]
+            };
+        }
         var respuesta = FromDescriptor<T>(descriptor,
             campo is "request" or "claims" or "radicadoOrigen" or "radicadoDestino" or "idRadicacionTemporal" or "expedienteOrigen"
                 or "modo" or "tipoRelacion" or "defaulalias" or "usuarioid" or "permisos" or "repository" or "unexpected" ? campo : "request", correlacion);
