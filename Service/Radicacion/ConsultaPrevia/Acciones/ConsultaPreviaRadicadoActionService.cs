@@ -190,7 +190,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             CancellationToken cancellationToken)
         {
             var command = BuildAnexarCommand(request, usuarioId);
-            var validation = ValidateAnexarExpedienteRequest(command, defaultDbAlias, requestId);
+            var validation = ValidarSolicitudAnexoExpediente(command, defaultDbAlias, requestId);
             if (validation != null)
             {
                 return validation;
@@ -304,7 +304,7 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             CancellationToken cancellationToken)
         {
             var command = BuildRelacionCommand(request, usuarioId);
-            var validation = ValidateRelacionRequest(command, defaultDbAlias, requestId);
+            var validation = ValidarSolicitudRelacionRadicados(command, defaultDbAlias, requestId);
             if (validation != null)
             {
                 return validation;
@@ -491,7 +491,12 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             return null;
         }
 
-        private AppResponses<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>? ValidateAnexarExpedienteRequest(
+        /// <summary>Valida el contrato existente de la acción y rechaza destinos que exceden la capacidad del resolvedor antes de consultar.</summary>
+        /// <param name="command">Comando normalizado con origen, destino real, modo y actor.</param>
+        /// <param name="defaultDbAlias">Alias autenticado requerido para consultar y confirmar.</param>
+        /// <param name="requestId">Correlación del rechazo de validación.</param>
+        /// <returns>Fallo 400 del catálogo vigente o nulo cuando la solicitud puede continuar.</returns>
+        private AppResponses<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>? ValidarSolicitudAnexoExpediente(
             ConsultaPreviaRadicadoAnexarExpedienteCommand command,
             string defaultDbAlias,
             string requestId)
@@ -499,6 +504,11 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             if (string.IsNullOrWhiteSpace(command.RadicadoOrigen) || command.RadicadoOrigen.Length > 60)
             {
                 return _errorFactory.Validation<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>(ConsultaPreviaRadicadoErrorCatalog.RelacionRadicadoOrigenInvalido, "radicadoOrigen", requestId);
+            }
+
+            if (command.RadicadoDestino?.Length > 120)
+            {
+                return _errorFactory.Validation<ConsultaPreviaRadicadoAnexarExpedienteResponseDto>(ConsultaPreviaRadicadoErrorCatalog.RelacionDestinoInvalido, "radicadoDestino", requestId);
             }
 
             if (string.IsNullOrWhiteSpace(command.RadicadoDestino) && command.IdRadicacionTemporal.GetValueOrDefault() <= 0)
@@ -527,7 +537,12 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             return null;
         }
 
-        private AppResponses<ConsultaPreviaRadicadoRelacionResponseDto>? ValidateRelacionRequest(
+        /// <summary>Valida el contrato existente de la acción y rechaza destinos que exceden la capacidad del resolvedor antes de consultar.</summary>
+        /// <param name="command">Comando normalizado con origen, destino real, modo y actor.</param>
+        /// <param name="defaultDbAlias">Alias autenticado requerido para consultar y confirmar.</param>
+        /// <param name="requestId">Correlación del rechazo de validación.</param>
+        /// <returns>Fallo 400 del catálogo vigente o nulo cuando la solicitud puede continuar.</returns>
+        private AppResponses<ConsultaPreviaRadicadoRelacionResponseDto>? ValidarSolicitudRelacionRadicados(
             ConsultaPreviaRadicadoRelacionCommand command,
             string defaultDbAlias,
             string requestId)
@@ -535,6 +550,11 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             if (string.IsNullOrWhiteSpace(command.RadicadoOrigen) || command.RadicadoOrigen.Length > 60)
             {
                 return _errorFactory.Validation<ConsultaPreviaRadicadoRelacionResponseDto>(ConsultaPreviaRadicadoErrorCatalog.RelacionRadicadoOrigenInvalido, "radicadoOrigen", requestId);
+            }
+
+            if (command.RadicadoDestino?.Length > 120)
+            {
+                return _errorFactory.Validation<ConsultaPreviaRadicadoRelacionResponseDto>(ConsultaPreviaRadicadoErrorCatalog.RelacionDestinoInvalido, "radicadoDestino", requestId);
             }
 
             if (string.IsNullOrWhiteSpace(command.RadicadoDestino) && command.IdRadicacionTemporal.GetValueOrDefault() <= 0)
