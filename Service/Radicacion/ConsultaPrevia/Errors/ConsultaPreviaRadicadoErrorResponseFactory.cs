@@ -9,7 +9,7 @@ using MiApp.DTOs.DTOs.Utilidades;
 
 namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Errors
 {
-    public sealed class ConsultaPreviaRadicadoErrorResponseFactory
+    public sealed partial class ConsultaPreviaRadicadoErrorResponseFactory
     {
         // Capturas del scope actual, enlazadas a la respuesta por identidad de objeto; nunca a su JSON ni a un ID documental.
         private readonly ConditionalWeakTable<object, DatabaseOperationDiagnostics> _diagnosticosLectura = new();
