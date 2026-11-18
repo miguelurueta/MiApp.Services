@@ -18,7 +18,7 @@ using MiApp.Services.Service.Usuario;
 
 namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
 {
-    public sealed class ConsultaPreviaRadicadoActionService : IConsultaPreviaRadicadoActionService
+    public sealed partial class ConsultaPreviaRadicadoActionService : IConsultaPreviaRadicadoActionService
     {
         private static readonly HashSet<string> CamposOperativosNoCopiables =
             new(StringComparer.OrdinalIgnoreCase)
@@ -58,120 +58,17 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             _remitDestInternoRepository = remitDestInternoRepository;
         }
 
-        public async Task<AppResponses<ConsultaPreviaRadicadoCopiarDatosResponseDto>> CopiarDatosAsync(
-            ConsultaPreviaRadicadoCopiarDatosRequestDto request,
-            string defaultDbAlias,
-            long usuarioId,
-            string requestId,
-            CancellationToken cancellationToken)
-        {
-            var command = BuildCommand(request);
-            var validation = ValidateCopiarDatosRequest(command, defaultDbAlias, usuarioId, requestId);
-            if (validation != null)
-            {
-                _logger?.LogWarning(
-                    "ConsultaPrevia copiar datos request invalido. requestId={RequestId} usuarioId={UsuarioId} idPlantillaOrigen={IdPlantillaOrigen} idPlantillaDestino={IdPlantillaDestino} tipoDestino={TipoDestino} modo={Modo} radicadoOrigenHash={RadicadoOrigenHash}",
-                    requestId,
-                    usuarioId,
-                    command.IdPlantillaOrigen,
-                    command.IdPlantillaDestino,
-                    command.TipoDestino,
-                    command.Modo,
-                    HashRadicado(command.RadicadoOrigen));
-
-                return validation;
-            }
-
-            var elapsed = Stopwatch.StartNew();
-            try
-            {
-                _logger?.LogInformation(
-                    "ConsultaPrevia copiar datos iniciado. requestId={RequestId} usuarioId={UsuarioId} defaultAlias={DefaultAlias} idPlantillaOrigen={IdPlantillaOrigen} idPlantillaDestino={IdPlantillaDestino} tipoDestino={TipoDestino} modo={Modo} radicadoOrigenHash={RadicadoOrigenHash}",
-                    requestId,
-                    usuarioId,
-                    defaultDbAlias,
-                    command.IdPlantillaOrigen,
-                    command.IdPlantillaDestino,
-                    command.TipoDestino,
-                    command.Modo,
-                    HashRadicado(command.RadicadoOrigen));
-
-                var origen = await LoadOrigenDetalle(command, defaultDbAlias, usuarioId, requestId, cancellationToken);
-                if (!origen.success)
-                {
-                    return FromDependencyFailure(
-                        origen,
-                        requestId,
-                        ConsultaPreviaRadicadoErrorCatalog.CopiarRadicadoOrigenNotFound);
-                }
-
-                var destino = await LoadPlantillaDestino(command, defaultDbAlias, usuarioId, requestId, cancellationToken);
-                if (!destino.success)
-                {
-                    return FromDependencyFailure(
-                        destino,
-                        requestId,
-                        ConsultaPreviaRadicadoErrorCatalog.CopiarPlantillaDestinoInvalida);
-                }
-
-                var mapping = BuildCampoMapping(origen.data, destino.data, command);
-                if (mapping.Campos.Count == 0)
-                {
-                    _logger?.LogWarning(
-                        "ConsultaPrevia copiar datos sin campos compatibles. requestId={RequestId} idPlantillaOrigen={IdPlantillaOrigen} idPlantillaDestino={IdPlantillaDestino} camposNoMapeados={CamposNoMapeados} elapsedMs={ElapsedMs}",
-                        requestId,
-                        command.IdPlantillaOrigen,
-                        command.IdPlantillaDestino,
-                        mapping.CamposNoMapeados.Count,
-                        elapsed.ElapsedMilliseconds);
-
-                    return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoCopiarDatosResponseDto>(
-                        ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.CopiarSinCamposCompatibles),
-                        "campos",
-                        requestId,
-                        "sin_campos_compatibles");
-                }
-
-                await EnrichReferenciasEspecialesAsync(mapping.Campos, command, defaultDbAlias, requestId, cancellationToken);
-
-                var dto = BuildCopiarDatosResponse(command, mapping, requestId);
-                _logger?.LogInformation(
-                    "ConsultaPrevia copiar datos exitoso. requestId={RequestId} idPlantillaOrigen={IdPlantillaOrigen} idPlantillaDestino={IdPlantillaDestino} tipoDestino={TipoDestino} modo={Modo} camposMapeadosCount={CamposMapeadosCount} camposNoMapeadosCount={CamposNoMapeadosCount} requiereConfirmacionSobrescritura={RequiereConfirmacionSobrescritura} elapsedMs={ElapsedMs}",
-                    requestId,
-                    command.IdPlantillaOrigen,
-                    command.IdPlantillaDestino,
-                    command.TipoDestino,
-                    command.Modo,
-                    dto.Campos.Count,
-                    dto.CamposNoMapeados.Count,
-                    dto.RequiereConfirmacionSobrescritura,
-                    elapsed.ElapsedMilliseconds);
-
-                return Success(dto, requestId);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (InvalidOperationException ex)
-            {
-                _logger?.LogError(ex, "ConsultaPrevia copiar datos error repositorio. requestId={RequestId} elapsedMs={ElapsedMs}", requestId, elapsed.ElapsedMilliseconds);
-                return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoCopiarDatosResponseDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.CopiarRepositoryError),
-                    "repository",
-                    requestId,
-                    ex.Message);
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(ex, "ConsultaPrevia copiar datos error inesperado. requestId={RequestId} elapsedMs={ElapsedMs}", requestId, elapsed.ElapsedMilliseconds);
-                return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoCopiarDatosResponseDto>(
-                    ConsultaPreviaRadicadoErrorCatalog.Get(ConsultaPreviaRadicadoErrorCatalog.CopiarUnexpected),
-                    "unexpected",
-                    requestId,
-                    ex.Message);
-            }
-        }
+        /// <summary>Prepara una copia de lectura con IDs acreditados y sugerencias seguras; conserva el nombre de la interfaz existente.</summary>
+        /// <param name="request">Solicitud de origen y plantilla destino, sin tablas físicas.</param>
+        /// <param name="defaultDbAlias">Alias autenticado de todas las lecturas.</param>
+        /// <param name="usuarioId">Actor positivo del contexto autenticado.</param>
+        /// <param name="requestId">Correlación HTTP que se valida antes de responder o registrar.</param>
+        /// <param name="cancellationToken">Cancelación propagada por las dependencias.</param>
+        /// <returns>Preview compatible sin persistencia o error seguro del catálogo previo.</returns>
+        public Task<AppResponses<ConsultaPreviaRadicadoCopiarDatosResponseDto>> CopiarDatosAsync(
+            ConsultaPreviaRadicadoCopiarDatosRequestDto request, string defaultDbAlias, long usuarioId,
+            string requestId, CancellationToken cancellationToken)
+            => PrepararCopiaDatosRadicadoAsync(request, defaultDbAlias, usuarioId, requestId, cancellationToken);
 
         /// <summary>Anexa el expediente entre documentos acreditados conservando la confirmación explícita.</summary>
         /// <param name="request">Solicitud pública existente; no admite nombres de tabla ni alias físicos.</param>
@@ -680,80 +577,6 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             };
         }
 
-        private async Task EnrichReferenciasEspecialesAsync(
-            IReadOnlyList<ConsultaPreviaRadicadoCampoCopiableModel> campos,
-            ConsultaPreviaRadicadoCopiarDatosCommand command,
-            string defaultDbAlias,
-            string requestId,
-            CancellationToken cancellationToken)
-        {
-            var remitente = campos.FirstOrDefault(c => c.NombreCanonico.Equals("remitente", StringComparison.OrdinalIgnoreCase));
-            var destinatario = campos.FirstOrDefault(c => c.NombreCanonico.Equals("destinatario", StringComparison.OrdinalIgnoreCase));
-            if (_actionRepository == null || (remitente == null && destinatario == null))
-            {
-                return;
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            var referencias = await _actionRepository.GetReferenciasEspecialesOrigenAsync(
-                command.RadicadoOrigen,
-                command.IdPlantillaOrigen,
-                command.TipoDestino,
-                defaultDbAlias,
-                requestId,
-                cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (referencias == null)
-            {
-                return;
-            }
-
-            if (remitente != null && referencias.IdTerceroExterno is > 0)
-            {
-                var terceroExiste = await _actionRepository.TerceroExternoExistsAsync(
-                    referencias.IdTerceroExterno.Value,
-                    defaultDbAlias,
-                    requestId,
-                    cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (terceroExiste)
-                {
-                    remitente.Referencia = new ConsultaPreviaRadicadoCampoReferenciaModel
-                    {
-                        Rol = "remitente",
-                        Tipo = "tercero_externo",
-                        Id = referencias.IdTerceroExterno.Value,
-                        NombreCampoIdDestino = "Destinatario_Externo_id_Dest_Ext"
-                    };
-                }
-            }
-
-            if (destinatario != null &&
-                referencias.IdRemitenteInterno is > 0 &&
-                referencias.IdRemitenteInterno <= int.MaxValue &&
-                _remitDestInternoRepository != null)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var interno = await _remitDestInternoRepository.SolicitaEstructuraIdUsuarioGestion(
-                    (int)referencias.IdRemitenteInterno.Value,
-                    defaultDbAlias);
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (interno.success && interno.data?.Estado_Usuario == 1)
-                {
-                    destinatario.Referencia = new ConsultaPreviaRadicadoCampoReferenciaModel
-                    {
-                        Rol = "destinatario",
-                        Tipo = "remitente_interno",
-                        Id = referencias.IdRemitenteInterno.Value,
-                        NombreCampoIdDestino = "Remit_Dest_Interno_id_Remit_Dest_Int"
-                    };
-                }
-            }
-        }
-
         private static bool DetectSobrescritura(IReadOnlyDictionary<string, object?> actuales, ConsultaPreviaRadicadoCampoDto destinoCampo, object? nuevoValor)
         {
             if (actuales.Count == 0)
@@ -815,7 +638,15 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
             };
         }
 
-        private AppResponses<ConsultaPreviaRadicadoCopiarDatosResponseDto> FromDependencyFailure<T>(AppResponses<T> source, string requestId, string fallbackCode)
+        /// <summary>Conserva catálogo y causa de una dependencia de copia sin serializar su portador interno.</summary>
+        /// <typeparam name="T">Contrato de detalle o estructura recibido.</typeparam>
+        /// <param name="source">Fallo de dependencia del mismo scope de la fábrica.</param>
+        /// <param name="requestId">Correlación normalizada de la copia.</param>
+        /// <param name="fallbackCode">Código previo cuando no hay un error reconocido.</param>
+        /// <param name="usuarioId">Actor acreditado del recorrido.</param>
+        /// <param name="duracionMs">Duración observada de la preparación.</param>
+        /// <returns>Fallo compatible con causa interna y diagnóstico seguro correlacionado.</returns>
+        private AppResponses<ConsultaPreviaRadicadoCopiarDatosResponseDto> CrearFalloDependenciaCopia<T>(AppResponses<T> source, string requestId, string fallbackCode, long usuarioId, long duracionMs)
         {
             var code = source.errors?.OfType<AppError>().Select(error => error.Code).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
             var mappedCode = code switch
@@ -834,7 +665,8 @@ namespace MiApp.Services.Service.Radicacion.ConsultaPrevia.Acciones
                 _ => fallbackCode
             };
 
-            return _errorFactory.FromDescriptor<ConsultaPreviaRadicadoCopiarDatosResponseDto>(ConsultaPreviaRadicadoErrorCatalog.Get(mappedCode), "dependency", requestId);
+            return _errorFactory.CrearFalloCopiaConsultaPrevia<ConsultaPreviaRadicadoCopiarDatosResponseDto>(mappedCode, "dependency", requestId,
+                _errorFactory.ObtenerDiagnosticoLecturaConsultaPrevia(source), source.meta, _logger, usuarioId, duracionMs);
         }
 
         private static AppResponses<T> Success<T>(T data, string requestId)
