@@ -56,8 +56,15 @@ public sealed class ServicioDespachoCorreo(
             if (idEmpresa <= 0) return Fail("EMAIL_COMPANY_REQUIRED");
             if (!_options.IsValid()) return Fail("EMAIL_OPTIONS_INVALID");
             if (solicitud is null || !Required(defaultDbAlias, 120)) return Fail("EMAIL_REQUEST_INVALID");
-            if (!string.Equals(defaultDbAlias.Trim(), _options.DefaultDbAlias.Trim(), StringComparison.OrdinalIgnoreCase))
+            var sourceDbAlias = defaultDbAlias.Trim();
+
+            var routedSource = !string.Equals(sourceDbAlias, _options.DefaultDbAlias.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            if (routedSource && !_options.AcceptedSourceDbAliases.Contains(sourceDbAlias, StringComparer.OrdinalIgnoreCase))
+
                 return Fail("EMAIL_DATABASE_ALIAS_INVALID");
+
+            if (routedSource) defaultDbAlias = _options.DefaultDbAlias.Trim();
             var validation = Validate(solicitud, out var to, out var cc, out var bcc, out var partial);
             if (validation is not null) return Fail(validation);
             partialSuccess = partial;
@@ -139,7 +146,7 @@ public sealed class ServicioDespachoCorreo(
                     || solicitud.Adjuntos.Distinct(StringComparer.Ordinal).Count() != solicitud.Adjuntos.Count)
                     return Fail("EMAIL_ATTACHMENT_INVALID");
                 if (providerCode != "AZURE_ACS") return Fail("EMAIL_ATTACHMENT_PROVIDER_UNAVAILABLE");
-                var context = attachmentContext.Get(solicitud, defaultDbAlias, idEmpresa);
+                var context = attachmentContext.Get(solicitud, sourceDbAlias, idEmpresa);
                 var files = new List<RaEmailOutboxAdjunto>();
                 foreach (var reference in solicitud.Adjuntos)
                 {
@@ -158,6 +165,8 @@ public sealed class ServicioDespachoCorreo(
             }
             // A shared database and sender must not allow replay across companies.
             var sourceKey = Clean(solicitud.IdempotencyKey) ?? idempotencyFactory.Crear(entity, defaultDbAlias);
+            // Keep existing direct-DA keys unchanged; distinguish routed source modules within the same company.
+            if (routedSource) sourceKey = "source:" + sourceDbAlias.ToUpperInvariant() + "\0" + sourceKey;
             entity.IdempotencyKey = "email:empresa:" + idEmpresa.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sourceKey)));
             stage = "idempotency";
