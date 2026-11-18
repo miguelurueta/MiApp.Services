@@ -10,6 +10,6 @@ public sealed class QueueHealthCheck(IMessageBus bus, IOptions<EmailQueueOptions
         ct.ThrowIfCancellationRequested();
         if (bus is null || options.Value is null || !options.Value.IsValid())
             return Task.FromResult(HealthCheckResult.Unhealthy("Configuración de cola inválida."));
-        return Task.FromResult(HealthCheckResult.Healthy("Cola disponible."));
+        return Task.FromResult(HealthCheckResult.Healthy("Configuracion de cola valida; conectividad del broker no verificada."));
     }
 }

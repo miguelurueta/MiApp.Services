@@ -10,10 +10,13 @@ namespace MiApp.Services.Service.Email;
 public sealed class IdempotencyKeyFactory : IIdempotencyKeyFactory
 {
     public string Crear(RaEmailOutbox correo, string defaultDbAlias) => "email:v1:" + Convert.ToHexString(
-        SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { Alias = defaultDbAlias, Content = Canonical(correo, true) }))));
+        SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { Alias = defaultDbAlias, Content = Canonical(correo, true) })
+            + (correo.CantidadAdjuntos == 0 ? "" : "|attachments:" + correo.CantidadAdjuntos + ":" + correo.HashManifiestoAdjuntos))));
 
     public bool EsEquivalente(RaEmailOutbox original, RaEmailOutbox candidato, bool strict)
-        => Canonical(original, strict) == Canonical(candidato, strict);
+        => original.CantidadAdjuntos == candidato.CantidadAdjuntos
+            && original.HashManifiestoAdjuntos == candidato.HashManifiestoAdjuntos
+            && Canonical(original, strict) == Canonical(candidato, strict);
 
     private static string Canonical(RaEmailOutbox value, bool strict) => JsonSerializer.Serialize(new
     {

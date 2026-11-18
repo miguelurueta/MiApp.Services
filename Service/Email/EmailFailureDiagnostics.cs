@@ -49,6 +49,8 @@ public static class EmailFailureDiagnostics
     {
         for (var depth = 0; cause is not null && depth < 32; depth++)
         {
+            if (cause is Attachments.EmailAttachmentException attachment)
+                return (attachment.Code, "No fue posible validar los adjuntos autorizados del correo.");
             if (cause is DatabaseOperationDiagnosticException database) { cause = database.Diagnostic.Cause; continue; }
             if (cause is TimeoutException) return ("EMAIL_DEPENDENCY_TIMEOUT", "Una dependencia de correo excedio el tiempo disponible.");
             if (cause.GetType().FullName == "MySql.Data.MySqlClient.MySqlException"
