@@ -3,6 +3,8 @@ namespace MiApp.Services.Service.Email;
 public sealed class EmailDispatchOptions
 {
     public string DefaultDbAlias { get; set; } = "DA";
+    // Explicit authenticated source aliases routed to DefaultDbAlias; empty preserves single-alias behavior.
+    public HashSet<string> AcceptedSourceDbAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     // Legacy configuration only; dispatch resolves its sender from the company table.
     public string FromEmail { get; set; } = "sistema@test.local";
     public int MaxRecipients { get; set; } = 100;
@@ -20,6 +22,10 @@ public sealed class EmailDispatchOptions
     public bool EnableStrictIdempotency { get; set; } = true;
 
     public bool IsValid() => !string.IsNullOrWhiteSpace(DefaultDbAlias) && DefaultDbAlias.Length <= 120
+        && AcceptedSourceDbAliases is not null && AcceptedSourceDbAliases.Count <= 20
+        && AcceptedSourceDbAliases.All(alias => !string.IsNullOrWhiteSpace(alias) && alias.Length <= 120
+            && alias.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
+        && AcceptedSourceDbAliases.Distinct(StringComparer.OrdinalIgnoreCase).Count() == AcceptedSourceDbAliases.Count
         && MaxRecipients > 0 && MaxCcRecipients >= 0 && MaxBccRecipients >= 0
         && MaxSubjectLength is > 0 and <= 500 && MaxHtmlBodyLength > 0 && MaxTextBodyLength > 0;
 }

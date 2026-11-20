@@ -10,14 +10,21 @@ using MiApp.Repository.Repositorio.Email;
 using MiApp.Services.Service.Email.Queue;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using MiApp.Services.Service.Email.Attachments;
 
 namespace MiApp.Services.Service.Email;
 
 /// <summary>Valida y persiste el despacho antes de publicar. Nunca envia correos ni accede a SQL.</summary>
 public sealed class ServicioDespachoCorreo(
     IRepositorioCorreo repositorio, IServicioColaCorreo cola, IIdempotencyKeyFactory idempotencyFactory,
-    IOptions<EmailDispatchOptions> options, ILogger<ServicioDespachoCorreo> logger, IEmailRecipientExistenceValidator? recipientExistenceValidator = null) : IServiceDespachoCorreo
+    IOptions<EmailDispatchOptions> options, ILogger<ServicioDespachoCorreo> logger, IEmailRecipientExistenceValidator? recipientExistenceValidator,
+    IEmailAttachmentStore? attachmentStore, IEmailAttachmentContextAccessor? attachmentContext,
+    IOptions<EmailAttachmentOptions>? attachmentOptions) : IServiceDespachoCorreo
 {
+    public ServicioDespachoCorreo(IRepositorioCorreo repositorio, IServicioColaCorreo cola,
+        IIdempotencyKeyFactory idempotencyFactory, IOptions<EmailDispatchOptions> options,
+        ILogger<ServicioDespachoCorreo> logger, IEmailRecipientExistenceValidator? recipientExistenceValidator = null)
+        : this(repositorio, cola, idempotencyFactory, options, logger, recipientExistenceValidator, null, null, null) { }
     private static readonly ActivitySource ActivitySource = new("MiApp.Email.Service");
     private readonly EmailDispatchOptions _options = options.Value;
     private static readonly HashSet<string> Documentary = ["RESPUESTA_CORRESPONDENCIA", "RADICACION_ENTRADA", "RADICACION_SALIDA", "ENVIO_DOCUMENTO_OFICIAL"];
@@ -49,8 +56,15 @@ public sealed class ServicioDespachoCorreo(
             if (idEmpresa <= 0) return Fail("EMAIL_COMPANY_REQUIRED");
             if (!_options.IsValid()) return Fail("EMAIL_OPTIONS_INVALID");
             if (solicitud is null || !Required(defaultDbAlias, 120)) return Fail("EMAIL_REQUEST_INVALID");
-            if (!string.Equals(defaultDbAlias.Trim(), _options.DefaultDbAlias.Trim(), StringComparison.OrdinalIgnoreCase))
+            var sourceDbAlias = defaultDbAlias.Trim();
+
+            var routedSource = !string.Equals(sourceDbAlias, _options.DefaultDbAlias.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            if (routedSource && !_options.AcceptedSourceDbAliases.Contains(sourceDbAlias, StringComparer.OrdinalIgnoreCase))
+
                 return Fail("EMAIL_DATABASE_ALIAS_INVALID");
+
+            if (routedSource) defaultDbAlias = _options.DefaultDbAlias.Trim();
             var validation = Validate(solicitud, out var to, out var cc, out var bcc, out var partial);
             if (validation is not null) return Fail(validation);
             partialSuccess = partial;
@@ -118,8 +132,41 @@ public sealed class ServicioDespachoCorreo(
             };
             if (entity.RequiereCertificado != 0 && provider.data.PermiteCertificado != 1) return Fail("EMAIL_PROVIDER_INVALID");
             if (entity.ReferenciaFuncional?.Length > 150) return Fail("EMAIL_REQUEST_INVALID");
+            IReadOnlyList<RaEmailOutboxAdjunto> preparedAttachments = [];
+            if (solicitud.Adjuntos is null) return Fail("EMAIL_ATTACHMENT_INVALID");
+            if (solicitud.Adjuntos.Count > 0)
+            {
+                stage = "attachments";
+                operation = "ValidateAttachmentPolicy";
+                var policy = attachmentOptions?.Value;
+                if (policy?.Enabled != true || attachmentStore is null || attachmentContext is null)
+                    return Fail("EMAIL_ATTACHMENTS_DISABLED");
+                if (solicitud.Adjuntos.Count > policy.MaxAttachments
+                    || solicitud.Adjuntos.Any(string.IsNullOrWhiteSpace)
+                    || solicitud.Adjuntos.Distinct(StringComparer.Ordinal).Count() != solicitud.Adjuntos.Count)
+                    return Fail("EMAIL_ATTACHMENT_INVALID");
+                if (providerCode != "AZURE_ACS") return Fail("EMAIL_ATTACHMENT_PROVIDER_UNAVAILABLE");
+                var context = attachmentContext.Get(solicitud, sourceDbAlias, idEmpresa);
+                var files = new List<RaEmailOutboxAdjunto>();
+                foreach (var reference in solicitud.Adjuntos)
+                {
+                    operation = "DescribeAsync";
+                    var prepared = await attachmentStore.DescribeAsync(reference, context, ct);
+                    var metadata = JsonSerializer.Deserialize<RaEmailOutboxAdjunto>(JsonSerializer.Serialize(prepared.Metadata))!;
+                    metadata.Orden = files.Count + 1;
+                    files.Add(metadata);
+                }
+                operation = "ValidateAttachmentManifest";
+                EmailAttachmentManifest.Validate(files, policy, entity);
+                preparedAttachments = files;
+                entity.CantidadAdjuntos = files.Count;
+                entity.HashManifiestoAdjuntos = EmailAttachmentManifest.Hash(files);
+                entity.CreatedBy = context.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
             // A shared database and sender must not allow replay across companies.
             var sourceKey = Clean(solicitud.IdempotencyKey) ?? idempotencyFactory.Crear(entity, defaultDbAlias);
+            // Keep existing direct-DA keys unchanged; distinguish routed source modules within the same company.
+            if (routedSource) sourceKey = "source:" + sourceDbAlias.ToUpperInvariant() + "\0" + sourceKey;
             entity.IdempotencyKey = "email:empresa:" + idEmpresa.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sourceKey)));
             stage = "idempotency";
@@ -151,7 +198,9 @@ public sealed class ServicioDespachoCorreo(
             };
             stage = "persistence";
             operation = "RegistrarDespachoAtomicoAsync";
-            var result = await repositorio.RegistrarDespachoAtomicoAsync(entity, reservation, initialState, defaultDbAlias, ct);
+            var result = preparedAttachments.Count == 0
+                ? await repositorio.RegistrarDespachoAtomicoAsync(entity, reservation, initialState, defaultDbAlias, ct)
+                : await repositorio.RegistrarDespachoConAdjuntosAtomicoAsync(entity, reservation, initialState, preparedAttachments, defaultDbAlias, ct);
             if (!result.success)
             {
                 if (result.errors?.OfType<AppError>().Any(e => e.Code == "EMAIL_IDEMPOTENCY_DUPLICATE") == true)
@@ -210,6 +259,7 @@ public sealed class ServicioDespachoCorreo(
             }
             return Success(entity, false, partial, requestId);
         }
+        catch (EmailAttachmentException exception) { return Fail(exception.Code, cause: exception); }
         catch (OperationCanceledException) { code = "EMAIL_CANCELLED"; throw; }
         catch (Exception exception) { return Fail("EMAIL_SERVICE_ERROR", cause: exception); }
         finally

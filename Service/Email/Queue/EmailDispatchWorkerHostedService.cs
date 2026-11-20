@@ -24,9 +24,9 @@ public sealed class EmailDispatchWorkerHostedService : BackgroundService
                 await consumer.ConsumirAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception ex)
+            catch (Exception)
             {
-                _logger.LogError(ex, "Email Dispatch Worker detenido temporalmente; se reintentará iniciar el consumidor.");
+                _logger.LogError("Email worker stage=consumer_start errorCode=EMAIL_CONSUMER_RESTART_REQUIRED");
                 await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
             }
         }
