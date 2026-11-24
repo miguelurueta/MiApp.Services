@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using MiApp.Models.Models.GestorDocumental.usuario;
@@ -9,6 +9,9 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Constructoras
 {
     public sealed class GestionDocumentalClaimsBuilder
     {
+        /// <summary>Construye los permisos del perfil PRODUCCION; solo el flag 1 concede la capacidad de su módulo.</summary>
+        /// <param name="p">Perfil leído por servidor al iniciar o renovar la sesión del módulo.</param>
+        /// <returns>Claims independientes, conservando los permisos históricos y Migración.</returns>
         public IEnumerable<Claim> Build(RemitDestInternoPerfilProduccion p)
         {
             var claims = new List<Claim>();
@@ -124,6 +127,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Constructoras
             Add(p.UTIL_GCOR_CTX_HIST_INDEX_ESTADO, DocuArchiPermissionsGD.GCOR_CTX_HIST_INDEX_ESTADO);
             Add(p.UTIL_GCOR_CTX_HIST_INDEX_REINDEXAR, DocuArchiPermissionsGD.GCOR_CTX_HIST_INDEX_REINDEXAR);
             Add(p.UTIL_GCOR_CTX_HIST_INDEX_OPERAR, DocuArchiPermissionsGD.GCOR_CTX_HIST_INDEX_OPERAR);
+
+            Add(p.UTIL_PR_UPDATE_TIPOLOGIA, DocuArchiPermissionsGD.CAMBIAR_TIPOLOGIA_DOCUMENTAL);
 
             return claims;
         }

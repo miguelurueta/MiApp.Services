@@ -1,4 +1,4 @@
-﻿
+
 using System;
 namespace MiApp.Services.Service.Seguridad.Autorizacion.Claims
 {
@@ -8,6 +8,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Claims
     /// </summary>
     public static class DocuArchiWFClaims
     {
+        public const string CambiarTipologiaDocumental = "wf.documentos.cambiar-tipologia";
+
         // =========================
         // SELECCIÓN / IMAGEN / INTERACCIÓN
         // =========================

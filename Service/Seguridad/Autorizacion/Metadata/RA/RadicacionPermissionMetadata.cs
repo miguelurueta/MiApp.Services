@@ -1,14 +1,18 @@
-﻿using MiApp.DTOs.DTOs.Autenticacion.TestClaim;
+using MiApp.DTOs.DTOs.Autenticacion.TestClaim;
 using System.Collections.Generic;
 
 namespace MiApp.Services.Service.Seguridad.Autorizacion.Metadata.RA
 {
     public static class RadicacionPermissionMetadata
     {
-        private const string Table = "permisos_usuario_radicacion";
+        private const string Table = "perfilar_usuario_radicador";
 
+        /// <summary>Enumera metadatos de permisos RADICACION e identifica el campo persistido de cambio de tipología.</summary>
+        /// <returns>Catálogo compatible con los consumidores de metadatos del módulo.</returns>
         public static IEnumerable<PermissionMetadata> All()
         {
+            yield return P("ra.documentos.cambiar-tipologia", "UTIL_RA_UPDATE_TIPOLOGIA", "Cambiar tipología documental");
+
             // =========================
             // CONSULTAS
             // =========================

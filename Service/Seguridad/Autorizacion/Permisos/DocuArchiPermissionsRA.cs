@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -6,6 +6,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Permisos
 {
     public static class DocuArchiPermissionsRA
     {
+        public const string CAMBIAR_TIPOLOGIA_DOCUMENTAL = "ra.documentos.cambiar-tipologia";
+
         public const string RADICAR = "ra.radicado.crear";
         public const string ADICIONAR_DEST_INTERNO = "ra.destino.interno.adicionar";
         public const string CONSULTAR = "ra.consultar";

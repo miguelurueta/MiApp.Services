@@ -1,4 +1,4 @@
-﻿using MiApp.DTOs.DTOs.Autenticacion.TestClaim;
+using MiApp.DTOs.DTOs.Autenticacion.TestClaim;
 using System.Collections.Generic;
 
 namespace MiApp.Services.Service.Seguridad.Autorizacion.Metadata.WF
@@ -11,8 +11,12 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Metadata.WF
     {
         private const string Table = "permisos_usuario_workflow";
 
+        /// <summary>Enumera metadatos de permisos WORKFLOW e identifica el campo persistido de cambio de tipología.</summary>
+        /// <returns>Catálogo compatible con los consumidores de metadatos del módulo.</returns>
         public static IEnumerable<PermissionMetadata> All()
         {
+            yield return P("wf.documentos.cambiar-tipologia", "UTIL_WF_UPDATE_TIPOLOGIA", "Cambiar tipología documental");
+
             // =========================
             // SELECCIÓN / IMAGEN / INTERACCIÓN
             // =========================

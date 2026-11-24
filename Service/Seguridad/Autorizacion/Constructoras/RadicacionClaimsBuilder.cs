@@ -1,4 +1,4 @@
-﻿using MiApp.Models.Models.Radicacion.Usuario;
+using MiApp.Models.Models.Radicacion.Usuario;
 using MiApp.Services.Service.Seguridad.Autorizacion.Claims;
 using MiApp.Services.Service.Seguridad.Autorizacion.Permisos;
 using System.Security.Claims;
@@ -7,6 +7,9 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Constructoras
 {
     public sealed class RadicacionClaimsBuilder
     {
+        /// <summary>Construye los permisos del perfil RADICACION; solo el flag 1 concede la capacidad de su módulo.</summary>
+        /// <param name="p">Perfil leído por servidor al iniciar o renovar la sesión del módulo.</param>
+        /// <returns>Claims independientes, conservando los permisos históricos y Migración.</returns>
         public IEnumerable<Claim> Build(PerfilarUsuarioRadicador p)
         {
             var claims = new List<Claim>();
@@ -51,6 +54,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Constructoras
             Add(p.PermisoRadicacionInternaConsulta, DocuArchiPermissionsRA.RADICACION_INTERNA_CONSULTA);
 
             Add(p.RaPermisoIprimeRadicado, DocuArchiPermissionsRA.IMPRIME_RADICADO);
+
+            Add(p.UTIL_RA_UPDATE_TIPOLOGIA, DocuArchiPermissionsRA.CAMBIAR_TIPOLOGIA_DOCUMENTAL);
 
             return claims;
         }

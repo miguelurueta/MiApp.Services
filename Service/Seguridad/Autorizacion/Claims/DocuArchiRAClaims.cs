@@ -1,4 +1,4 @@
-﻿namespace MiApp.Services.Service.Seguridad.Autorizacion.Claims
+namespace MiApp.Services.Service.Seguridad.Autorizacion.Claims
 {
     /// <summary>
     /// 📬 Catálogo único de claims RA (Radicación / Correspondencia)
@@ -6,6 +6,8 @@
     /// </summary>
     public static class DocuArchiRAClaims
     {
+        public const string CambiarTipologiaDocumental = "ra.documentos.cambiar-tipologia";
+
         // ---- Consultas ----
         public const string Consultar = "ra.consultar";
 

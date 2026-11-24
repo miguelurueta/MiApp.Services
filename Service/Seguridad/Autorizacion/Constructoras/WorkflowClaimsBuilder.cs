@@ -1,4 +1,4 @@
-﻿using MiApp.Models.Models.Workflow.Usuario;
+using MiApp.Models.Models.Workflow.Usuario;
 using MiApp.Services.Service.Seguridad.Autorizacion.Claims;
 using MiApp.Services.Service.Seguridad.Autorizacion.Permisos;
 using System.Security.Claims;
@@ -7,6 +7,9 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Constructoras
 {
     public sealed class WorkflowClaimsBuilder
     {
+        /// <summary>Construye los permisos del perfil WORKFLOW; solo el flag 1 concede la capacidad de su módulo.</summary>
+        /// <param name="p">Perfil leído por servidor al iniciar o renovar la sesión del módulo.</param>
+        /// <returns>Claims independientes, conservando los permisos históricos y Migración.</returns>
         public IEnumerable<Claim> Build(PermisosUsuarioWorkflow p)
         {
             var claims = new List<Claim>();
@@ -95,6 +98,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Constructoras
 
             Add(p.UTIL_CONSULTA_FJUJOS_TAREA, DocuArchiPermissionsWF.CONSULTA_FLUJOS_TAREA);
             Add(p.UTIL_SII_MODULO_MIGRACION, DocuArchiPermissionsWF.SII_MODULO_MIGRACION);
+
+            Add(p.UTIL_WF_UPDATE_TIPOLOGIA, DocuArchiPermissionsWF.CAMBIAR_TIPOLOGIA_DOCUMENTAL);
 
             return claims;
         }
