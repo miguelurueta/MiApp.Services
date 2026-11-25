@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 namespace MiApp.Services.Service.Seguridad.Autorizacion.Permisos
@@ -6,6 +6,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Permisos
 
     public static class DocuArchiPermissionsGD
     {
+        public const string CAMBIAR_TIPOLOGIA_DOCUMENTAL = "gd.produccion.documentos.cambiar-tipologia";
+
         // Base / Producción
         public const string GA_MANAGER_PRODUCCION = "gd.manager.produccion";
         public const string GA_GENERAR_DOCUMENTO = "gd.doc.generar";

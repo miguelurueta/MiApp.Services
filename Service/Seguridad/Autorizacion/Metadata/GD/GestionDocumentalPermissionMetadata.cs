@@ -1,4 +1,4 @@
-﻿using MiApp.DTOs.DTOs.Autenticacion.TestClaim;
+using MiApp.DTOs.DTOs.Autenticacion.TestClaim;
 using System.Collections.Generic;
 
 namespace MiApp.Services.Service.Seguridad.Autorizacion.Metadata.GD
@@ -7,8 +7,12 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Metadata.GD
     {
         private const string Table = "remit_dest_interno_perfil_produccion";
 
+        /// <summary>Enumera metadatos de permisos PRODUCCION e identifica el campo persistido de cambio de tipología.</summary>
+        /// <returns>Catálogo compatible con los consumidores de metadatos del módulo.</returns>
         public static IEnumerable<PermissionMetadata> All()
         {
+            yield return P("gd.produccion.documentos.cambiar-tipologia", "UTIL_PR_UPDATE_TIPOLOGIA", "Cambiar tipología documental");
+
             // =========================
             // PRODUCCIÓN / DOCUMENTOS
             // =========================
@@ -104,7 +108,7 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Metadata.GD
             yield return P("gd.mig.migra.formato", "UTIL_MIGRA_FORMATO_ARCHIVO", "Migrar formato archivo");
             yield return P("gd.mig.version.reemplazar", "UTIL_MIGRA_REMPLAZA_VERSION_DOCUMENTO", "Reemplazar versión documento");
             yield return P("gd.mig.auto.vincula.doc.exp", "UTIL_MIGRA_FORMATO_ARCHIVO", "Vinculación automática doc-exp");
-            yield return P("gd.mig.update.tipologia", "UTIL_MIGRA_FORMATO_ARCHIVO", "Actualizar tipología");
+            yield return P("gd.mig.update.tipologia", "UTIL_MIGRA_UPDATE_TIPOLOGIA", "Actualizar tipología");
             yield return P("gd.mig.update.indice.batch", "UTIL_MIGRA_FORMATO_ARCHIVO", "Actualizar índice batch");
 
             // =========================

@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json.Serialization;
+using Newtonsoft.Json.Serialization;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -8,6 +8,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Permisos
     
     public static class DocuArchiPermissionsWF
     {
+        public const string CAMBIAR_TIPOLOGIA_DOCUMENTAL = "wf.documentos.cambiar-tipologia";
+
         public const string SELECCION_MANUAL = "wf.seleccion.manual";
         public const string SELECCION_AUTOMATICO = "wf.seleccion.automatico";
         public const string ACTUALIZAR_IMAGEN = "wf.imagen.actualizar";

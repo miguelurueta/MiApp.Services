@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 namespace MiApp.Services.Service.Seguridad.Autorizacion.Claims
@@ -9,6 +9,8 @@ namespace MiApp.Services.Service.Seguridad.Autorizacion.Claims
     /// </summary>
     public static class DocuArchiGDClaims
     {
+        public const string CambiarTipologiaDocumental = "gd.produccion.documentos.cambiar-tipologia";
+
         // ---- Manager ----
         public const string ManagerProduccion = "gd.manager.produccion";
         public const string ManagerConfiguracion = "gd.manager.configuracion";

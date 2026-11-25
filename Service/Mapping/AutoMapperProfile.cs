@@ -13,6 +13,7 @@ namespace MiApp.Services.Service.Mapping
 {
     public class AutoMapperProfile : Profile
     {
+        /// <summary>Registra mapas existentes y la proyección de tipologías comprobadas, sin exponer modelos operativos.</summary>
         public AutoMapperProfile()
         {
             EmpresasMapping.Register(this);
@@ -34,6 +35,7 @@ namespace MiApp.Services.Service.Mapping
             StorageCabinetIndexMapping.Register(this);
             CompleteWorkflowTaskMapping.Register(this);
             WorkflowTransitionPreviewMapping.Register(this);
+            GestorDocumental.TipologiasDocumentales.ActualizacionTipologiaMapping.RegistrarMapeoActualizacionTipologia(this);
         }
     }
 }
