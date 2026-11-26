@@ -59,13 +59,19 @@ public sealed record OperationalDocumentListErrorDescriptor(
 
 public static class OperationalDocumentListErrorResponseFactory
 {
+    /// <summary>Crea un error del catálogo conservando HTTP y mensajes, con diagnóstico controlado disponible en Production.</summary>
+    /// <param name="code">Código estable de la frontera operacional.</param>
+    /// <param name="requestId">Correlación de la petición.</param>
+    /// <param name="field">Campo controlado del rechazo, si aplica.</param>
+    /// <param name="userMessage">Mensaje funcional controlado por el servicio, no texto del proveedor.</param>
+    /// <returns>Estado HTTP y envoltorio del catálogo; Create mantiene su nombre por compatibilidad de consumidores.</returns>
     public static OperationalDocumentListExecutionResult Create(
         string code, string requestId, string? field = null, string? userMessage = null)
     {
         var descriptor = OperationalDocumentListErrorCatalog.Resolve(code);
         var safeRequestId = string.IsNullOrWhiteSpace(requestId) ? "unavailable" : requestId.Trim();
         var safeMessage = string.IsNullOrWhiteSpace(userMessage) ? descriptor.UserMessage : userMessage.Trim();
-        return new(descriptor.HttpStatus, new AppResponses<object>
+        var resultado = new OperationalDocumentListExecutionResult(descriptor.HttpStatus, new AppResponses<object>
         {
             success = false,
             message = safeMessage,
@@ -89,6 +95,9 @@ public static class OperationalDocumentListErrorResponseFactory
                 }
             ]
         });
+        DiagnosticoListadoDocumental.CompletarFallo(resultado.Response, safeRequestId,
+            descriptor.HttpStatus is 400 or 403 or 422 ? "validate" : descriptor.HttpStatus is 404 or 409 ? "context" : "query");
+        return resultado;
     }
 }
 
@@ -99,6 +108,17 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
     ILogger<ListaDocumentosRadicadosOperacionalService> logger)
     : IListaDocumentosRadicadosOperacionalService
 {
+    /// <summary>Consulta documentos operacionales y su menú sin transferir permisos de los módulos ejecutores.</summary>
+    /// <param name="request">Solicitud normalizada de contexto, filtros y versión del menú.</param>
+    /// <param name="usuarioId">Actor de Gestión acreditado desde JWT.</param>
+    /// <param name="defaultDbAlias">Alias documental autenticado.</param>
+    /// <param name="defaultWorkflowDbAlias">Alias Workflow autenticado cuando aplica.</param>
+    /// <param name="usuarioLogin">Login del actor acreditado.</param>
+    /// <param name="usuarioRadicadorId">Identidad RA acreditada cuando aplica.</param>
+    /// <param name="requestId">Correlación recibida de la frontera HTTP.</param>
+    /// <param name="ipAddress">Dirección observada de la petición para la evaluación existente de borrado.</param>
+    /// <param name="cancellationToken">Cancelación de las lecturas y evaluaciones existentes.</param>
+    /// <returns>Estado HTTP y AppResponses compatibles; el nombre QueryAsync se conserva por contrato de interfaz y consumidores.</returns>
     public async Task<OperationalDocumentListExecutionResult> QueryAsync(
         ListaDocumentosRadicadosTreeQueryRequestDto request,
         int usuarioId,
@@ -112,13 +132,19 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
     {
         var stopwatch = Stopwatch.StartNew();
         var safeRequestId = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("N") : requestId.Trim();
+        var etapa = "validate";
         try
         {
-            var validation = ValidateAndNormalize(
+            var validation = ValidarYNormalizarConsultaOperacional(
                 request, usuarioId, defaultDbAlias, usuarioLogin, safeRequestId);
             if (validation is not null) return validation;
 
-            if (!DeleteSourceModuleCatalog.TryNormalizePublicSource(request.SourceModule, out var publicSourceModule))
+            var origenPorDocumento = ReferenciasListadoDocumental.EsOrigenPorDocumento(request.ResolutionSource);
+            var publicSourceModule = origenPorDocumento ? request.ResolutionSource : string.Empty;
+            if (origenPorDocumento && !string.Equals(request.SourceModule, publicSourceModule, StringComparison.OrdinalIgnoreCase))
+                return Error(409, OperationalDocumentListErrorCatalog.ContextConflict,
+                    "SourceModule", "El módulo no corresponde al origen documental solicitado.", safeRequestId);
+            if (!origenPorDocumento && !DeleteSourceModuleCatalog.TryNormalizePublicSource(request.SourceModule, out publicSourceModule))
                 return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
                     "SourceModule", "El módulo operacional no es válido.", safeRequestId);
 
@@ -141,44 +167,64 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
                 publicSourceModule = DeleteSourceModuleCatalog.Radicacion;
             }
 
-            if (!DeleteSourceModuleCatalog.TryNormalize(publicSourceModule, out var effectivePolicySourceModule))
-                return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
-                    "SourceModule", "El módulo operacional no tiene política efectiva.", safeRequestId);
+            // El catálogo DELETE existente no define qué orígenes pueden leerse.
+            // Si el origen carece de política existente, se conserva CanDelete=false.
+            var tienePoliticaEliminacion = DeleteSourceModuleCatalog.TryNormalize(publicSourceModule, out var effectivePolicySourceModule);
 
             var suppliedCabinet = request.NombreGabinete?.Trim();
             var suppliedField = request.CampoRadicado?.Trim();
+            etapa = "context";
             var contextResult = await contextService.ResolveAsync(new ContextoDocumentalRequest(
                 request.Radicado, null, request.ResolutionSource, request.Tipo,
                 request.IdRutaWorkflow, request.IdTareaWorkflow, usuarioId, defaultDbAlias.Trim(),
                 defaultWorkflowDbAlias, safeRequestId, usuarioLogin.Trim(), usuarioRadicadorId,
-                request.WorkflowAccessMode), cancellationToken).ConfigureAwait(false);
+                request.WorkflowAccessMode, ReferenciasListadoDocumental.CrearReferenciaOrigen(request)), cancellationToken).ConfigureAwait(false);
 
             if (!contextResult.Success || contextResult.Data is null)
-                return MapContextError(contextResult, safeRequestId);
+            {
+                var fallo = MapContextError(contextResult, safeRequestId);
+                if (contextResult.Causa is not null)
+                    DiagnosticoListadoDocumental.CompletarFallo(fallo.Response, safeRequestId, "context", contextResult.Causa);
+                DiagnosticoListadoDocumental.RegistrarFallo(logger, fallo.Response, usuarioId, stopwatch.ElapsedMilliseconds,
+                    OperationalDocumentListErrorCatalog.Unexpected);
+                return fallo;
+            }
 
             if ((!string.IsNullOrWhiteSpace(suppliedCabinet) &&
                  !string.Equals(suppliedCabinet, contextResult.Data.NombreGabinete, StringComparison.OrdinalIgnoreCase)) ||
                 (!string.IsNullOrWhiteSpace(suppliedField) &&
-                 !ContextoDocumentalPolicyCatalog.IsDocumentRelationField(suppliedField)))
+                 !ContextoDocumentalPolicyCatalog.IsDocumentRelationField(suppliedField)) ||
+                (origenPorDocumento && !string.IsNullOrWhiteSpace(suppliedField)))
                 return Error(409, OperationalDocumentListErrorCatalog.ContextConflict,
                     "context", "El contexto recibido no coincide con el contexto canónico.", safeRequestId);
 
-            request.NombreGabinete = contextResult.Data.NombreGabinete;
-            request.CampoRadicado = ContextoDocumentalPolicyCatalog.DocumentRelationField;
+            ReferenciasListadoDocumental.AplicarContextoResuelto(request, contextResult.Data);
             request.SourceModule = publicSourceModule;
             request.DocumentRelationScope = ContextoDocumentalPolicyCatalog.DocumentsOnlyScope;
 
+            etapa = "read-rows";
             var repositoryResult = await repository.SolicitaDocumentosRelacionadosAsync(request, defaultDbAlias.Trim())
                 .ConfigureAwait(false);
             if (!repositoryResult.success)
-                return Error(500, OperationalDocumentListErrorCatalog.Unexpected,
+            {
+                var fallo = Error(500, OperationalDocumentListErrorCatalog.Unexpected,
                     "repository", "No fue posible consultar los documentos.", safeRequestId);
+                DiagnosticoListadoDocumental.PropagarFalloRepositorio(fallo.Response, repositoryResult, safeRequestId);
+                DiagnosticoListadoDocumental.RegistrarFallo(logger, fallo.Response, usuarioId, stopwatch.ElapsedMilliseconds,
+                    OperationalDocumentListErrorCatalog.Unexpected);
+                return fallo;
+            }
 
             var sourceRows = repositoryResult.data?.Rows ?? [];
             var capabilities = new Dictionary<long, bool>();
             foreach (var row in sourceRows)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (!tienePoliticaEliminacion)
+                {
+                    capabilities[row.ID] = false;
+                    continue;
+                }
                 var restriction = await deleteRestrictionPipeline.EvaluateAsync(new StorageDeleteRestrictionContext
                 {
                     IdAlmacen = row.ID,
@@ -194,13 +240,12 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
                 capabilities[row.ID] = restriction.CanDelete;
             }
 
-            var rows = ListaDocumentosRadicadoService.MapRows(
-                sourceRows, request.ViewMode, request.NombreGabinete, publicSourceModule, capabilities,
-                includeSourceModuleWhenDenied: string.Equals(
-                    publicSourceModule, DeleteSourceModuleCatalog.Radicacion, StringComparison.Ordinal));
+            var rows = ListaDocumentosRadicadoService.ProyectarFilasDocumentales(
+                sourceRows, request.ViewMode, request.NombreGabinete, publicSourceModule, capabilities);
+            ContratoMenuDocumental.AgregarContextoDocumental(request, rows);
             var total = Math.Max(repositoryResult.data?.TotalRecords ?? 0, rows.Count);
             object payload = request.IncludeConfig
-                ? ListaDocumentosRadicadoService.BuildTable(request, rows, total,
+                ? ListaDocumentosRadicadoService.ConstruirTablaDocumental(request, rows, total,
                     capabilities.Values.Any(x => x), addActionsAvailable: false)
                 : new DynamicUiRowsOnlyDto
                 {
@@ -218,36 +263,40 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
                 safeRequestId, usuarioId, request.ResolutionSource, publicSourceModule, effectivePolicySourceModule, rows.Count,
                 capabilities.Count(x => x.Value), stopwatch.ElapsedMilliseconds);
 
+            var metadata = new AppMeta
+            {
+                Status = "success", Total = total, Page = request.Page, PageSize = request.PageSize
+            };
+            ContratoMenuDocumental.CompletarVersionRespuesta(metadata, request, safeRequestId);
             return new OperationalDocumentListExecutionResult(200, new AppResponses<object>
             {
                 success = true,
                 message = rows.Count == 0 ? "Sin resultados" : "OK",
                 data = payload,
-                meta = new AppMeta
-                {
-                    Status = "success",
-                    RequestId = safeRequestId,
-                    ResponseVersion = "1.0",
-                    Total = total,
-                    Page = request.Page,
-                    PageSize = request.PageSize
-                },
+                meta = metadata,
                 errors = []
             });
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception)
         {
-            logger.LogError(exception,
-                "Operational document list failed requestId={RequestId} usuarioId={UsuarioId} stage={Stage} durationMs={DurationMs} errorCode={ErrorCode}",
-                safeRequestId, usuarioId, "query", stopwatch.ElapsedMilliseconds,
-                OperationalDocumentListErrorCatalog.Unexpected);
-            return Error(500, OperationalDocumentListErrorCatalog.Unexpected,
+            var fallo = Error(500, OperationalDocumentListErrorCatalog.Unexpected,
                 "query", "No fue posible consultar la lista operacional de documentos.", safeRequestId);
+            DiagnosticoListadoDocumental.CompletarFallo(fallo.Response, safeRequestId, etapa, exception);
+            DiagnosticoListadoDocumental.RegistrarFallo(logger, fallo.Response, usuarioId, stopwatch.ElapsedMilliseconds,
+                OperationalDocumentListErrorCatalog.Unexpected);
+            return fallo;
         }
     }
 
-    private static OperationalDocumentListExecutionResult? ValidateAndNormalize(
+    /// <summary>Valida la consulta y su versión antes de resolver acceso o ejecutar lecturas documentales.</summary>
+    /// <param name="request">Petición a normalizar y validar.</param>
+    /// <param name="usuarioId">Identidad autenticada de Gestión.</param>
+    /// <param name="defaultDbAlias">Alias autenticado de la base documental.</param>
+    /// <param name="usuarioLogin">Login acreditado del actor.</param>
+    /// <param name="requestId">Correlación segura de la validación.</param>
+    /// <returns>Error HTTP catalogado o null cuando puede continuar el recorrido.</returns>
+    private static OperationalDocumentListExecutionResult? ValidarYNormalizarConsultaOperacional(
         ListaDocumentosRadicadosTreeQueryRequestDto? request,
         int usuarioId,
         string defaultDbAlias,
@@ -259,6 +308,11 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
             return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
                 "request", "La solicitud o identidad autenticada no es válida.", requestId);
 
+        if (request.DocumentActionsVersion is not (null or 1 or 2))
+            return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
+                "DocumentActionsVersion", "La versión de acciones solicitada no está soportada.", requestId);
+
+        ReferenciasListadoDocumental.LimpiarAmbitoResuelto(request);
         request.Radicado = request.Radicado?.Trim() ?? string.Empty;
         request.ResolutionSource = request.ResolutionSource?.Trim().ToUpperInvariant() ?? string.Empty;
         request.SourceModule = request.SourceModule?.Trim() ?? string.Empty;
@@ -272,12 +326,11 @@ public sealed class ListaDocumentosRadicadosOperacionalService(
             ? null
             : request.WorkflowAccessMode.Trim().ToUpperInvariant();
 
-        if (string.IsNullOrWhiteSpace(request.Radicado) || request.Page <= 0 || request.PageSize <= 0 ||
+        if ((!ReferenciasListadoDocumental.EsOrigenPorDocumento(request.ResolutionSource) && string.IsNullOrWhiteSpace(request.Radicado)) || request.Page <= 0 || request.PageSize <= 0 ||
             request.StructuredFilters is null ||
             (!string.Equals(request.ViewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase) &&
              !string.Equals(request.ViewMode, "hierarchical", StringComparison.OrdinalIgnoreCase)) ||
-            (!string.Equals(request.ResolutionSource, "RADICACION", StringComparison.Ordinal) &&
-             !string.Equals(request.ResolutionSource, "WORKFLOW", StringComparison.Ordinal)))
+            !ReferenciasListadoDocumental.EsSolicitudDeOrigenValida(request))
             return Error(400, OperationalDocumentListErrorCatalog.InvalidRequest,
                 "request", "La solicitud operacional contiene valores inválidos.", requestId);
 

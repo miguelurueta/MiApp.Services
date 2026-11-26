@@ -6,14 +6,31 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using MiApp.Services.Service.Workflow.BandejaCorrespondencia;
+using MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadicados;
 
 namespace MiApp.Services.Service.GestorDocumental.ContextoDocumental;
 
+/// <summary>Contexto interno acreditado de la ejecución y referencias técnicas, sin permisos de acciones del cliente.</summary>
+/// <param name="Radicado">Relación WF/RA; vacío en los orígenes por documento.</param>
+/// <param name="SourceModule">Modo CONSULTA cuando corresponde, sin autoridad de ejecución.</param>
+/// <param name="ResolutionSource">Nombre del resolutor seleccionado.</param>
+/// <param name="Tipo">Tipo de radicado RA cuando aplica.</param>
+/// <param name="IdRutaWorkflow">Ruta Workflow cuando aplica.</param>
+/// <param name="IdTareaWorkflow">Tarea Workflow cuando aplica.</param>
+/// <param name="UsuarioId">Actor autenticado de Gestión.</param>
+/// <param name="DefaultAlias">Alias documental acreditado.</param>
+/// <param name="DefaultWorkflowAlias">Alias Workflow acreditado cuando aplica.</param>
+/// <param name="RequestId">Correlación de esta ejecución.</param>
+/// <param name="UsuarioLogin">Login acreditado, sin origen en el body.</param>
+/// <param name="UsuarioRadicadorId">Identidad RA acreditada cuando aplica.</param>
+/// <param name="WorkflowAccessMode">Recorrido Workflow vigente.</param>
+/// <param name="ReferenciaOrigen">Referencias PR/DA/MIG a contrastar con persistencia.</param>
 public sealed record ContextoDocumentalRequest(
     string Radicado, string? SourceModule, string? ResolutionSource, string? Tipo,
     int? IdRutaWorkflow, int? IdTareaWorkflow, int UsuarioId, string DefaultAlias,
     string? DefaultWorkflowAlias, string RequestId, string? UsuarioLogin = null,
-    int? UsuarioRadicadorId = null, string? WorkflowAccessMode = null);
+    int? UsuarioRadicadorId = null, string? WorkflowAccessMode = null,
+    ReferenciaOrigenDocumental? ReferenciaOrigen = null);
 
 public static class WorkflowDocumentAccessModeCatalog
 {
@@ -25,8 +42,15 @@ public static class WorkflowDocumentAccessModeCatalog
         string.Equals(value, WorkflowInbox, StringComparison.Ordinal);
 }
 
+/// <summary>Resultado interno del contexto con causa opcional excluida de JSON, conservando el contrato funcional previo.</summary>
+/// <param name="Success">Indica contexto único resuelto.</param>
+/// <param name="HttpStatus">Estado funcional del catálogo existente.</param>
+/// <param name="Code">Código público compatible de resultado.</param>
+/// <param name="Data">Referencias técnicas del contexto cuando existe.</param>
+/// <param name="Causa">Causa conservada en memoria para el diagnóstico de las fachadas; nunca se serializa.</param>
 public sealed record ContextoDocumentalServiceResult(
-    bool Success, int HttpStatus, string Code, ContextoDocumentalRadicadoDto? Data);
+    bool Success, int HttpStatus, string Code, ContextoDocumentalRadicadoDto? Data,
+    [property: System.Text.Json.Serialization.JsonIgnore] Exception? Causa = null);
 
 public interface IContextoDocumentalRadicadoService
 {
@@ -53,6 +77,9 @@ public static class ContextoDocumentalErrorCatalog
     public const string Unexpected = "GD_DOCUMENT_CONTEXT_UNEXPECTED";
 }
 
+/// <summary>Resuelve el contexto técnico y conserva las validaciones existentes de los recorridos WF/RA.</summary>
+/// <param name="resolvers">Resolutores únicos registrados por origen, sin ejecutores de acciones.</param>
+/// <param name="logger">Registro seguro de etapas y resultado de resolución.</param>
 public sealed class ContextoDocumentalRadicadoService(
     IEnumerable<IContextoDocumentalResolver> resolvers,
     ILogger<ContextoDocumentalRadicadoService> logger) : IContextoDocumentalRadicadoService
@@ -62,6 +89,11 @@ public sealed class ContextoDocumentalRadicadoService(
             x => x.Key,
             x => x.Count() == 1 ? x.Single() : throw new InvalidOperationException($"Duplicate resolver: {x.Key}"));
 
+    /// <summary>Valida referencias de origen y proyecta el contexto persistido para el listado compartido.</summary>
+    /// <param name="request">Actor/alias acreditados y referencias técnicas por discriminante.</param>
+    /// <param name="cancellationToken">Cancelación de las lecturas de contexto.</param>
+    /// <returns>Contexto único o error compatible; fallos nuevos preservan su causa hasta la frontera del listado.</returns>
+    /// <remarks>ResolveAsync conserva el nombre impuesto por la interfaz pública y sus consumidores.</remarks>
     public async Task<ContextoDocumentalServiceResult> ResolveAsync(
         ContextoDocumentalRequest request, CancellationToken cancellationToken)
     {
@@ -69,7 +101,7 @@ public sealed class ContextoDocumentalRadicadoService(
         var requestId = string.IsNullOrWhiteSpace(request?.RequestId) ? "unavailable" : request.RequestId;
         var radicadoHash = HashRadicado(request?.Radicado);
 
-        if (request is null || string.IsNullOrWhiteSpace(request.Radicado) || request.UsuarioId <= 0 ||
+        if (request is null || request.UsuarioId <= 0 ||
             string.IsNullOrWhiteSpace(request.DefaultAlias))
             return ValidationError(requestId, request?.UsuarioId, radicadoHash, stopwatch,
                 ContextoDocumentalErrorCatalog.InvalidRequest);
@@ -79,9 +111,21 @@ public sealed class ContextoDocumentalRadicadoService(
             return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
                 ContextoDocumentalErrorCatalog.SourceInvalid);
         if (!Enum.TryParse<ContextoDocumentalResolutionSource>(request.ResolutionSource, true, out var source) ||
+            !Enum.IsDefined(source) || !string.Equals(source.ToString(), request.ResolutionSource?.Trim(), StringComparison.OrdinalIgnoreCase) ||
             !_resolvers.TryGetValue(source, out var resolver))
             return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
                 ContextoDocumentalErrorCatalog.SourceInvalid);
+
+        if ((source is ContextoDocumentalResolutionSource.Radicacion or ContextoDocumentalResolutionSource.Workflow) &&
+            (string.IsNullOrWhiteSpace(request.Radicado) || request.ReferenciaOrigen is not null))
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.InvalidRequest, source);
+        if (ReferenciasListadoDocumental.EsOrigenPorDocumento(request.ResolutionSource) &&
+            (!ReferenciasListadoDocumental.SonReferenciasValidas(source, request.ReferenciaOrigen) ||
+             !string.IsNullOrWhiteSpace(request.Radicado) || request.Tipo is not null ||
+             request.IdRutaWorkflow.HasValue || request.IdTareaWorkflow.HasValue || request.WorkflowAccessMode is not null))
+            return ValidationError(requestId, request.UsuarioId, radicadoHash, stopwatch,
+                ContextoDocumentalErrorCatalog.InvalidRequest, source);
 
         if (source == ContextoDocumentalResolutionSource.Radicacion &&
             (request.IdRutaWorkflow.HasValue || request.IdTareaWorkflow.HasValue))
@@ -133,7 +177,12 @@ public sealed class ContextoDocumentalRadicadoService(
                 NombreModulo = ContextoDocumentalPolicyCatalog.ConsultaModuleName,
                 CampoRadicado = candidate.CampoRadicado,
                 DocumentRelationScope = ContextoDocumentalPolicyCatalog.DocumentsOnlyScope,
-                IdTareaWorkflow = candidate.IdTareaWorkflow, BusinessKey = candidate.BusinessKey
+                IdTareaWorkflow = candidate.IdTareaWorkflow, BusinessKey = candidate.BusinessKey,
+                IdDocumento = candidate.ReferenciaOrigen?.IdDocumento,
+                IdExpediente = candidate.ReferenciaOrigen?.IdExpediente,
+                IdRegistroProduccionDocumental = candidate.ReferenciaOrigen?.IdRegistroProduccionDocumental,
+                IdRegistroMigracion = candidate.ReferenciaOrigen?.IdRegistroMigracion,
+                CamposGabinete = candidate.CamposGabinete
             });
             logger.LogInformation(
                 "Contexto documental resolve success requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} stage={Stage} durationMs={DurationMs} metaStatus={MetaStatus} candidateCount={CandidateCount}",
@@ -144,11 +193,12 @@ public sealed class ContextoDocumentalRadicadoService(
         catch (OperationCanceledException) { throw; }
         catch (Exception exception)
         {
-            logger.LogError(exception,
+            // El resultado interno conserva la cadena; cada fachada mantiene su HTTP/código/mensaje existentes.
+            logger.LogError(
                 "Contexto documental resolve failed requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} stage={Stage} durationMs={DurationMs} errorCode={ErrorCode}",
                 requestId, request.UsuarioId, source, radicadoHash, "resolve", stopwatch.ElapsedMilliseconds,
                 ContextoDocumentalErrorCatalog.Unexpected);
-            return Error(500, ContextoDocumentalErrorCatalog.Unexpected);
+            return new(false, 500, ContextoDocumentalErrorCatalog.Unexpected, null, exception);
         }
     }
 
