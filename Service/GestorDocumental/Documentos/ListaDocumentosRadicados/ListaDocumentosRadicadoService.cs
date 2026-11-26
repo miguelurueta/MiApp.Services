@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Microsoft.AspNetCore.Http;
 using MiApp.DTOs.DTOs.Errors;
 using MiApp.DTOs.DTOs.GestorDocumental.Documentos.ListaDocumentosRadicados;
 using MiApp.DTOs.DTOs.UI.MuiTable;
@@ -38,15 +40,23 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
         private readonly IListaDocumentosRadicadosRepository _repository;
         private readonly IContextoDocumentalRadicadoService _contextService;
         private readonly ILogger<ListaDocumentosRadicadoService> _logger;
+        private readonly IHttpContextAccessor? _httpContextAccessor;
 
+        /// <summary>Coordina lectura y menú, conservando acceso al contexto HTTP únicamente para correlación.</summary>
+        /// <param name="repository">Lector parametrizado del ámbito documental autorizado.</param>
+        /// <param name="logger">Registro de eventos controlados sin excepciones o datos documentales.</param>
+        /// <param name="contextService">Resolución y autorización del contexto.</param>
+        /// <param name="httpContextAccessor">Contexto de petición para correlacionar la acción histórica; opcional para compatibilidad de construcción.</param>
         public ListaDocumentosRadicadoService(
             IListaDocumentosRadicadosRepository repository,
             ILogger<ListaDocumentosRadicadoService> logger,
-            IContextoDocumentalRadicadoService contextService)
+            IContextoDocumentalRadicadoService contextService,
+            IHttpContextAccessor? httpContextAccessor = null)
         {
             _repository = repository;
             _contextService = contextService;
             _logger = logger;
+            _httpContextAccessor = httpContextAccessor;
         }
 
         public async Task<AppResponses<object>> SolicitaListaDocumentosRadicadosTreeAsync(
@@ -61,6 +71,16 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 .ConfigureAwait(false);
         }
 
+        /// <summary>Consulta documentos del contexto acreditado y proyecta su menú sin ejecutar operaciones de otros módulos.</summary>
+        /// <param name="req">Filtros, modo y versión de presentación solicitados; su contexto se acredita por servidor.</param>
+        /// <param name="idUsuarioGestion">Identidad autenticada de Gestión utilizada para resolver acceso.</param>
+        /// <param name="defaultDbAlias">Alias de conexión acreditado desde el contexto autenticado.</param>
+        /// <param name="defaultWorkflowDbAlias">Alias Workflow cuando el origen lo requiere.</param>
+        /// <param name="requestId">Correlación de la petición y de la respuesta.</param>
+        /// <param name="cancellationToken">Cancelación de la lectura de contexto y documentos.</param>
+        /// <param name="usuarioLogin">Login acreditado para validar relaciones del documento.</param>
+        /// <param name="usuarioRadicadorId">Identidad radicadora acreditada cuando aplica.</param>
+        /// <returns>Resultado compatible de tabla o filas; los errores mantienen su contrato sin ejecutar escrituras.</returns>
         public async Task<AppResponses<object>> SolicitaListaDocumentosRadicadosTreeAsync(
             ListaDocumentosRadicadosTreeQueryRequestDto req,
             int idUsuarioGestion,
@@ -71,6 +91,8 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             string? usuarioLogin = null,
             int? usuarioRadicadorId = null)
         {
+            var reloj = Stopwatch.StartNew();
+            var etapa = "validate";
             try
             {
                 if (req is not null)
@@ -78,56 +100,47 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                     req.SourceModule = ContextoDocumentalPolicyCatalog.ConsultaSourceModule;
                     req.DocumentRelationScope = ContextoDocumentalPolicyCatalog.DocumentsOnlyScope;
                 }
-                var validationError = ValidateAndNormalizeQueryRequest(req, idUsuarioGestion, defaultDbAlias);
+                var validationError = ValidarYNormalizarSolicitudConsulta(req, idUsuarioGestion, defaultDbAlias);
                 if (validationError != null)
                 {
-                    _logger.LogWarning(
-                        "ListaDocumentosRadicados query bloqueada por validacion. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}",
-                        idUsuarioGestion,
-                        defaultDbAlias,
-                        req?.ViewMode,
-                        req?.NombreGabinete,
-                        req?.CampoRadicado,
-                        req?.Radicado);
+                    DiagnosticoListadoDocumental.CompletarFallo(validationError, requestId, "validate");
                     return validationError;
                 }
 
-                var contextError = await RevalidateContextAsync(
+                etapa = "context";
+                var contextError = await RevalidarContextoListadoAsync(
                     req, idUsuarioGestion, defaultDbAlias, defaultWorkflowDbAlias, requestId, cancellationToken,
                     usuarioLogin, usuarioRadicadorId)
                     .ConfigureAwait(false);
-                if (contextError != null) return contextError;
+                if (contextError != null)
+                {
+                    if (contextError.meta?.Metadata is null)
+                        DiagnosticoListadoDocumental.CompletarFallo(contextError, requestId, "context");
+                    DiagnosticoListadoDocumental.RegistrarFallo(_logger, contextError, idUsuarioGestion, reloj.ElapsedMilliseconds,
+                        "GD_LISTA_DOCUMENTOS_VALIDATION");
+                    return contextError;
+                }
 
-                _logger.LogInformation(
-                    "ListaDocumentosRadicados query iniciada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, documentRelationScope={DocumentRelationScope}, enablePagination={EnablePagination}, page={Page}, pageSize={PageSize}",
-                    idUsuarioGestion,
-                    defaultDbAlias,
-                    req.ViewMode,
-                    req.NombreGabinete,
-                    req.CampoRadicado,
-                    req.Radicado,
-                    req.DocumentRelationScope,
-                    req.EnablePagination ?? true,
-                    req.Page,
-                    req.PageSize);
-
+                etapa = "read-rows";
                 var repoResult = await _repository.SolicitaDocumentosRelacionadosAsync(req, defaultDbAlias);
                 if (!repoResult.success)
                 {
-                    return new AppResponses<object>
+                    var fallo = new AppResponses<object>
                     {
-                        success = false,
-                        message = repoResult.message,
-                        data = null!,
-                        meta = repoResult.meta,
-                        errors = repoResult.errors
+                        success = false, message = repoResult.message, data = null!,
+                        meta = repoResult.meta, errors = repoResult.errors
                     };
+                    DiagnosticoListadoDocumental.PropagarFalloRepositorio(fallo, repoResult, requestId);
+                    DiagnosticoListadoDocumental.RegistrarFallo(_logger, fallo, idUsuarioGestion, reloj.ElapsedMilliseconds,
+                        "GD_LISTA_DOCUMENTOS_QUERY_ERROR");
+                    return fallo;
                 }
 
                 req.SourceModule = ContextoDocumentalPolicyCatalog.ConsultaSourceModule;
 
                 var totalRecords = repoResult.data?.TotalRecords ?? 0;
-                var rows = MapRows(repoResult.data?.Rows, req.ViewMode, req.NombreGabinete, req.SourceModule);
+                var rows = ProyectarFilasDocumentales(repoResult.data?.Rows, req.ViewMode, req.NombreGabinete, req.SourceModule);
+                ContratoMenuDocumental.AgregarContextoDocumental(req, rows);
 
                 if (string.Equals(req.ViewMode, "hierarchical", StringComparison.OrdinalIgnoreCase)
                     && !string.IsNullOrWhiteSpace(req.ParentRowId))
@@ -139,7 +152,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 object payload;
                 if (req.IncludeConfig)
                 {
-                    payload = BuildTable(req, rows, totalRecords, false);
+                    payload = ConstruirTablaDocumental(req, rows, totalRecords, false);
                 }
                 else
                 {
@@ -159,47 +172,48 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 }
 
                 _logger.LogInformation(
-                    "ListaDocumentosRadicados query finalizada. usuarioid={UsuarioId}, alias={Alias}, viewMode={ViewMode}, nombreGabinete={NombreGabinete}, campoRadicado={CampoRadicado}, radicado={Radicado}, documentRelationScope={DocumentRelationScope}, sourceModule={SourceModule}, deleteAvailable={DeleteAvailable}, enablePagination={EnablePagination}, rowCount={RowCount}, totalRecords={TotalRecords}",
-                    idUsuarioGestion,
-                    defaultDbAlias,
-                    req.ViewMode,
-                    req.NombreGabinete,
-                    req.CampoRadicado,
-                    req.Radicado,
-                    req.DocumentRelationScope,
-                    req.SourceModule,
-                    false,
-                    req.EnablePagination ?? true,
-                    rows.Count,
-                    totalRecords);
+                    "Listado documental completado requestId={RequestId} usuarioId={UsuarioId} stage={Stage} operation={Operation} metaStatus={MetaStatus} durationMs={DurationMs} rowCount={RowCount}",
+                    requestId, idUsuarioGestion, "complete", "ConsultarListadoDocumental", "success", reloj.ElapsedMilliseconds, rows.Count);
+
+                var metadata = new AppMeta
+                {
+                    Status = "success", Total = totalRecords,
+                    Page = req.Page <= 0 ? 1 : req.Page,
+                    PageSize = req.PageSize <= 0 ? 25 : req.PageSize
+                };
+                ContratoMenuDocumental.CompletarVersionRespuesta(metadata, req, requestId);
 
                 return new AppResponses<object>
                 {
                     success = true,
                     message = rows.Count == 0 ? "Sin resultados" : "OK",
                     data = payload,
-                    meta = new AppMeta
-                    {
-                        Status = "success",
-                        Total = totalRecords,
-                        Page = req.Page <= 0 ? 1 : req.Page,
-                        PageSize = req.PageSize <= 0 ? 25 : req.PageSize
-                    },
+                    meta = metadata,
                     errors = []
                 };
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error en SolicitaListaDocumentosRadicadosTreeAsync");
-                return Error("GD_LISTA_DOCUMENTOS_QUERY_ERROR", "Error consultando lista de documentos radicados");
+                var fallo = Error("GD_LISTA_DOCUMENTOS_QUERY_ERROR", "Error consultando lista de documentos radicados");
+                DiagnosticoListadoDocumental.CompletarFallo(fallo, requestId, etapa, ex);
+                DiagnosticoListadoDocumental.RegistrarFallo(_logger, fallo, idUsuarioGestion, reloj.ElapsedMilliseconds,
+                    "GD_LISTA_DOCUMENTOS_QUERY_ERROR");
+                return fallo;
             }
         }
 
+        /// <summary>Resuelve apertura existente y rechaza acciones que requieren su módulo propio, sin simular altas.</summary>
+        /// <param name="req">Acción y referencias documentales recibidas.</param>
+        /// <param name="idUsuarioGestion">Identidad de Gestión autenticada.</param>
+        /// <param name="defaultDbAlias">Alias acreditado de la conexión documental.</param>
+        /// <returns>Resolución de visualización o error de validación; no ejecuta borrado, carga ni acciones nuevas de módulo.</returns>
         public Task<AppResponses<ListaDocumentosRadicadosTreeMutationResultDto?>> EjecutaAccionListaDocumentosRadicadosTreeAsync(
             ListaDocumentosRadicadosTreeActionRequestDto req,
             int idUsuarioGestion,
             string defaultDbAlias)
         {
+            var requestId = _httpContextAccessor?.HttpContext?.TraceIdentifier ?? "unavailable";
             try
             {
                 if (req == null)
@@ -223,25 +237,17 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 }
 
                 var actionId = req.ActionId.Trim().ToLowerInvariant();
-                _logger.LogInformation(
-                    "ListaDocumentosRadicados action ejecutada. usuarioid={UsuarioId}, alias={Alias}, actionId={ActionId}, rowId={RowId}",
-                    idUsuarioGestion,
-                    defaultDbAlias,
-                    actionId,
-                    req.RowId);
-
                 return actionId switch
                 {
                     "ver_documento" => Task.FromResult(ResolveViewAction(req)),
-                    "agregar_item" => Task.FromResult(SuccessAction("added", req, true)),
+                    "agregar_item" => Task.FromResult(ValidationAction("ActionId", "Agregar no está disponible en este listado")),
                     "eliminar_item" => Task.FromResult(ValidationAction("ActionId", "La eliminacion debe invocarse mediante el endpoint DELETE de documento")),
-                    _ => Task.FromResult(ValidationAction("ActionId", $"ActionId no soportado: {req.ActionId}"))
+                    _ => Task.FromResult(ValidationAction("ActionId", "La acción solicitada no está soportada."))
                 };
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error en EjecutaAccionListaDocumentosRadicadosTreeAsync");
-                return Task.FromResult(new AppResponses<ListaDocumentosRadicadosTreeMutationResultDto?>
+                var fallo = new AppResponses<ListaDocumentosRadicadosTreeMutationResultDto?>
                 {
                     success = false,
                     message = "Error ejecutando accion",
@@ -258,7 +264,10 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                             UserMessage = "No fue posible procesar la accion solicitada"
                         }
                     ]
-                });
+                };
+                DiagnosticoListadoDocumental.CompletarFallo(fallo, requestId, "action", ex);
+                DiagnosticoListadoDocumental.RegistrarFallo(_logger, fallo, idUsuarioGestion, 0, "GD_LISTA_DOCUMENTOS_ACTION_ERROR");
+                return Task.FromResult(fallo);
             }
         }
 
@@ -268,7 +277,17 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 || string.Equals(viewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase);
         }
 
-        private async Task<AppResponses<object>?> RevalidateContextAsync(
+        /// <summary>Resuelve referencias persistidas y fija el alcance técnico antes de consultar documentos.</summary>
+        /// <param name="req">Solicitud con referencias del origen seleccionado.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado de Gestión.</param>
+        /// <param name="defaultDbAlias">Alias documental acreditado.</param>
+        /// <param name="defaultWorkflowDbAlias">Alias Workflow cuando corresponde.</param>
+        /// <param name="requestId">Correlación de la ejecución.</param>
+        /// <param name="cancellationToken">Cancelación de las lecturas.</param>
+        /// <param name="usuarioLogin">Login autenticado para los controles existentes.</param>
+        /// <param name="usuarioRadicadorId">Identidad RA acreditada cuando corresponde.</param>
+        /// <returns>Error compatible si no se resuelve el contexto, o null tras fijar el alcance.</returns>
+        private async Task<AppResponses<object>?> RevalidarContextoListadoAsync(
             ListaDocumentosRadicadosTreeQueryRequestDto req,
             int idUsuarioGestion,
             string defaultDbAlias,
@@ -281,17 +300,26 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             var result = await _contextService.ResolveAsync(new ContextoDocumentalRequest(
                 req.Radicado, req.SourceModule, req.ResolutionSource, req.Tipo,
                 req.IdRutaWorkflow, req.IdTareaWorkflow, idUsuarioGestion, defaultDbAlias,
-                defaultWorkflowDbAlias, requestId, usuarioLogin, usuarioRadicadorId), cancellationToken).ConfigureAwait(false);
+                defaultWorkflowDbAlias, requestId, usuarioLogin, usuarioRadicadorId, null,
+                ReferenciasListadoDocumental.CrearReferenciaOrigen(req)), cancellationToken).ConfigureAwait(false);
             if (!result.Success || result.Data is null)
-                return Validation("ResolutionSource", "No fue posible resolver un contexto documental valido");
+            {
+                var fallo = Validation("ResolutionSource", "No fue posible resolver un contexto documental valido");
+                DiagnosticoListadoDocumental.CompletarFallo(fallo, requestId, "context", result.Causa);
+                return fallo;
+            }
 
-            req.NombreGabinete = result.Data.NombreGabinete;
-            req.CampoRadicado = result.Data.CampoRadicado;
+            ReferenciasListadoDocumental.AplicarContextoResuelto(req, result.Data);
 
             return null;
         }
 
-        private static AppResponses<object>? ValidateAndNormalizeQueryRequest(
+        /// <summary>Valida contexto de consulta, versión del menú y filtros de presentación antes de acceder a datos.</summary>
+        /// <param name="req">Petición que se normaliza sin ampliar sus permisos.</param>
+        /// <param name="idUsuarioGestion">Actor autenticado de Gestión.</param>
+        /// <param name="defaultDbAlias">Alias de datos acreditado.</param>
+        /// <returns>Error compatible si la entrada es inválida; null cuando puede continuar la resolución.</returns>
+        private static AppResponses<object>? ValidarYNormalizarSolicitudConsulta(
             ListaDocumentosRadicadosTreeQueryRequestDto? req,
             int idUsuarioGestion,
             string defaultDbAlias)
@@ -311,6 +339,10 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 return Validation("defaulalias", "DefaultDbAlias requerido");
             }
 
+            if (req.DocumentActionsVersion is not (null or 1 or 2))
+                return Validation("DocumentActionsVersion", "La versión de acciones solicitada no está soportada.");
+
+            ReferenciasListadoDocumental.LimpiarAmbitoResuelto(req);
             req.ViewMode = req.ViewMode?.Trim() ?? string.Empty;
             req.NombreGabinete = req.NombreGabinete?.Trim() ?? string.Empty;
             req.CampoRadicado = req.CampoRadicado?.Trim() ?? string.Empty;
@@ -345,12 +377,12 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                 return Validation("StructuredFilters", "StructuredFilters requerido");
             }
 
-            if (string.IsNullOrWhiteSpace(req.Radicado))
+            if (!ReferenciasListadoDocumental.EsOrigenPorDocumento(req.ResolutionSource) && string.IsNullOrWhiteSpace(req.Radicado))
             {
                 return Validation("Radicado", "Radicado requerido");
             }
 
-            if (!Enum.TryParse<ContextoDocumentalResolutionSource>(req.ResolutionSource, true, out _))
+            if (!ReferenciasListadoDocumental.EsSolicitudDeOrigenValida(req))
                 return Validation("ResolutionSource", "ResolutionSource requerido o invalido");
 
             if (!string.Equals(req.SourceModule, ContextoDocumentalPolicyCatalog.ConsultaSourceModule,
@@ -366,13 +398,19 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             return null;
         }
 
-        internal static List<UiRowDto> MapRows(
+        /// <summary>Proyecta filas autorizadas conservando origen e identidad aunque eliminar esté denegado.</summary>
+        /// <param name="data">Documentos devueltos por el repositorio en el contexto autorizado.</param>
+        /// <param name="viewMode">Presentación plana o jerárquica solicitada.</param>
+        /// <param name="nombreGabinete">Gabinete canónico resuelto.</param>
+        /// <param name="sourceModule">Origen acreditado del documento.</param>
+        /// <param name="deleteCapabilities">Decisiones existentes de eliminación por documento; ausencia conserva false.</param>
+        /// <returns>Filas con aliases compatibles, identidad y origen independientes del permiso de borrado.</returns>
+        internal static List<UiRowDto> ProyectarFilasDocumentales(
             IEnumerable<ListaDocumentosRadicadosLegacyRowDto>? data,
             string viewMode,
             string? nombreGabinete,
             string? sourceModule,
-            IReadOnlyDictionary<long, bool>? deleteCapabilities = null,
-            bool includeSourceModuleWhenDenied = false)
+            IReadOnlyDictionary<long, bool>? deleteCapabilities = null)
         {
             var rows = new List<UiRowDto>();
             var gabinete = nombreGabinete?.Trim() ?? string.Empty;
@@ -394,7 +432,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                         ["ENLASE"] = row.ENLASE,
                         ["NOMBRE_GABINETE"] = gabinete,
                         ["ID_ALMACEN"] = row.ID,
-                        ["SOURCE_MODULE"] = canDelete ? source : null
+                        ["SOURCE_MODULE"] = source
                     },
                     Meta = new Dictionary<string, object?>
                     {
@@ -406,7 +444,7 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
                         ["DocumentId"] = row.ID,
                         ["IdAlmacen"] = row.ID,
                         ["NombreGabinete"] = gabinete,
-                        ["SourceModule"] = canDelete || includeSourceModuleWhenDenied ? source : null
+                        ["SourceModule"] = source
                     }
                 });
             }
@@ -414,23 +452,31 @@ namespace MiApp.Services.Service.GestorDocumental.Documentos.ListaDocumentosRadi
             return rows;
         }
 
-        internal static DynamicUiTableDto BuildTable(
+        /// <summary>Construye la tabla compatible y aplica el menú solicitado sin anunciar carga simulada.</summary>
+        /// <param name="req">Solicitud normalizada con contexto y versión del menú.</param>
+        /// <param name="rows">Filas documentales ya autorizadas.</param>
+        /// <param name="totalRecords">Total de la consulta dentro del mismo ámbito.</param>
+        /// <param name="deleteActionsAvailable">Disponibilidad histórica del descriptor de borrado.</param>
+        /// <param name="addActionsAvailable">Parámetro interno conservado por compatibilidad; se fuerza a false.</param>
+        /// <returns>Tabla plana o jerárquica con presentación y menú de la versión solicitada.</returns>
+        internal static DynamicUiTableDto ConstruirTablaDocumental(
             ListaDocumentosRadicadosTreeQueryRequestDto req,
             List<UiRowDto> rows,
             int totalRecords,
             bool deleteActionsAvailable,
-            bool addActionsAvailable = true)
+            bool addActionsAvailable = false)
         {
+            // El contrato conserva el parámetro interno, pero nunca anuncia un alta simulada.
+            addActionsAvailable = false;
             var enablePagination = req.EnablePagination ?? true;
             var enableColumnFilters = req.EnableColumnFilters ?? true;
-            if (string.Equals(req.ViewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase))
-            {
-                return BuildFlatDocumentsTable(req, rows, totalRecords, enablePagination, enableColumnFilters,
+            var tabla = string.Equals(req.ViewMode, "flatDocuments", StringComparison.OrdinalIgnoreCase)
+                ? BuildFlatDocumentsTable(req, rows, totalRecords, enablePagination, enableColumnFilters,
+                    deleteActionsAvailable, addActionsAvailable)
+                : BuildHierarchicalTable(req, rows, totalRecords, enablePagination, enableColumnFilters,
                     deleteActionsAvailable, addActionsAvailable);
-            }
-
-            return BuildHierarchicalTable(req, rows, totalRecords, enablePagination, enableColumnFilters,
-                deleteActionsAvailable, addActionsAvailable);
+            ContratoMenuDocumental.AplicarMenuDocumental(tabla, req, BuildDeleteDocumentMenuAction());
+            return tabla;
         }
 
         private static DynamicUiTableDto BuildFlatDocumentsTable(
