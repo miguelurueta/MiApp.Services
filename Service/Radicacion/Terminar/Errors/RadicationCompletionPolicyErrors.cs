@@ -82,13 +82,13 @@ public static partial class RadicationCompletionPolicyErrorResponseFactory
     public static AppResponses<T> Create<T>(string code, string requestId, string? field = null) =>
         CrearRespuestaError<T>(code, requestId, field);
 
-    /// <summary>Construye el error compatible separando mensaje funcional y diagnóstico técnico tipado.</summary>
+    /// <summary>Conserva el código y envelope del error y explica al usuario la condición tipada observada.</summary>
     /// <typeparam name="T">Tipo de datos que se conserva nulo en el rechazo.</typeparam>
     /// <param name="code">Código público, independiente del motivo técnico.</param>
     /// <param name="requestId">Identificador seguro compartido con servicio y logs.</param>
     /// <param name="field">Campo del contrato público que produjo el rechazo.</param>
     /// <param name="diagnostico">Condición comprobada y causa técnica tipada; no contiene mensajes crudos.</param>
-    /// <returns>Error público estable y metadata segura disponible también en Production.</returns>
+    /// <returns>Error con mensaje funcional orientativo y metadata segura; conserva el catálogo si no hay diagnóstico.</returns>
     public static AppResponses<T> CrearRespuestaError<T>(
         string code, string requestId, string? field = null,
         RadicationCompletionPolicyDiagnostic? diagnostico = null)
@@ -105,7 +105,8 @@ public static partial class RadicationCompletionPolicyErrorResponseFactory
                 new AppError
                 {
                     Type = descriptor.Type, Code = descriptor.Code,
-                    Message = descriptor.TechnicalMessage, UserMessage = descriptor.UserMessage, Field = field
+                    Message = descriptor.TechnicalMessage,
+                    UserMessage = DescribirMensajeUsuarioPolitica(diagnostico, descriptor.UserMessage), Field = field
                 }
             ],
             meta = new AppMeta
@@ -113,6 +114,69 @@ public static partial class RadicationCompletionPolicyErrorResponseFactory
                 Status = descriptor.MetaStatus, RequestId = safeRequestId, ResponseVersion = "1.0",
                 Metadata = ProyectarDiagnostico(diagnostico ?? new(ResolverMotivoPublico(code)))
             }
+        };
+    }
+
+    /// <summary>Explica una condición comprobada y orienta al usuario sin divulgar causas crudas ni datos de terceros.</summary>
+    /// <param name="diagnostico">Condición y causa tipadas observadas; nula cuando solo está disponible el catálogo histórico.</param>
+    /// <param name="mensajePredeterminado">Mensaje compatible del catálogo usado si no se conoce una condición concreta.</param>
+    /// <returns>Texto funcional controlado; no incorpora SQL, excepciones, identificadores ni valores de configuración.</returns>
+    private static string DescribirMensajeUsuarioPolitica(
+        RadicationCompletionPolicyDiagnostic? diagnostico, string mensajePredeterminado)
+    {
+        if (diagnostico is null) return mensajePredeterminado;
+        var mensajeDependencia = diagnostico.Dependency?.Cause switch
+        {
+            WorkflowFailureCause.Timeout => "La consulta tardó más de lo esperado. Vuelva a consultar y, si el problema persiste, contacte a soporte.",
+            WorkflowFailureCause.ConnectionUnavailable => "No fue posible completar la consulta en este momento. Intente nuevamente y, si el problema persiste, contacte a soporte.",
+            WorkflowFailureCause.AccessDenied => "El sistema no pudo acceder a la información necesaria para esta consulta. Solicite una revisión a soporte.",
+            WorkflowFailureCause.MissingSchemaObject => "No fue posible consultar la información necesaria para continuar. Solicite a soporte revisar la configuración del sistema.",
+            _ => null
+        };
+        if (mensajeDependencia is not null) return mensajeDependencia;
+        return diagnostico.Reason switch
+        {
+            RadicationCompletionPolicyFailure.FeatureDisabled => "La consulta de acciones del radicado está deshabilitada. Consulte con el administrador si necesita continuar.",
+            RadicationCompletionPolicyFailure.RequiredClaimInvalid => "No fue posible validar la información de su sesión para esta consulta. Inicie sesión nuevamente.",
+            RadicationCompletionPolicyFailure.RecordIdentifierInvalid => "No se identificó un radicado válido para consultar sus acciones. Seleccione nuevamente el documento.",
+            RadicationCompletionPolicyFailure.ManagementUserUnavailable => "No fue posible validar su usuario para consultar este radicado. Solicite revisar la configuración de acceso.",
+            RadicationCompletionPolicyFailure.ManagementUserRelationInvalid => "Su usuario no tiene una relación válida con Radicación. Solicite revisar la configuración de acceso.",
+            RadicationCompletionPolicyFailure.ManagementUserReadFailed => "No fue posible consultar la configuración de su usuario. Intente nuevamente y, si el problema persiste, contacte a soporte.",
+            RadicationCompletionPolicyFailure.RecordNotFound => "El radicado solicitado no está disponible para esta consulta. Actualice la lista y seleccione nuevamente el radicado.",
+            RadicationCompletionPolicyFailure.RecordNotActive => "Este radicado no está en un estado que permita continuar. Actualice la lista y revise su estado actual.",
+            RadicationCompletionPolicyFailure.RecordAmbiguous => "No fue posible identificar un único registro para este radicado. Solicite revisar el registro antes de continuar.",
+            RadicationCompletionPolicyFailure.RecordReadFailed => "No fue posible leer los datos del radicado. Intente nuevamente y, si el problema persiste, contacte a soporte.",
+            RadicationCompletionPolicyFailure.RecordOwnerDenied => "Este radicado no está disponible para su usuario. Actualice la lista o solicite una revisión de acceso.",
+            RadicationCompletionPolicyFailure.ConfigurationMissing or RadicationCompletionPolicyFailure.ConfigurationTemplateMissing
+                or RadicationCompletionPolicyFailure.ConfigurationDocumentTypeMissing or RadicationCompletionPolicyFailure.ConfigurationDocumentTemplateMissing =>
+                "Falta la configuración necesaria para continuar con este radicado. Solicite revisar su tipo documental y plantilla.",
+            RadicationCompletionPolicyFailure.ConfigurationConflict => "La configuración del radicado y su tipo documental no coincide. Solicite revisarla antes de continuar.",
+            RadicationCompletionPolicyFailure.ConfigurationModuleUnsupported => "El tipo documental no tiene una modalidad de terminación compatible con esta consulta. Solicite revisar su configuración.",
+            RadicationCompletionPolicyFailure.TaskLinkMissing => "El radicado no tiene una tarea Workflow vinculada. Solicite revisar el vínculo antes de continuar.",
+            RadicationCompletionPolicyFailure.IdentityUnavailable => "No fue posible validar su vínculo de usuario con Workflow. Solicite revisar la configuración de acceso.",
+            RadicationCompletionPolicyFailure.IdentityConfigurationInvalid => "La configuración de su usuario no permite autorizar esta tarea. Solicite revisar su relación con Workflow.",
+            RadicationCompletionPolicyFailure.IdentityReadFailed => "No fue posible consultar su configuración en Workflow. Intente nuevamente y, si el problema persiste, contacte a soporte.",
+            RadicationCompletionPolicyFailure.IdentityMismatch or RadicationCompletionPolicyFailure.WorkflowContextInvalid =>
+                "No fue posible validar el contexto de esta tarea con su sesión. Actualice la lista y vuelva a consultar.",
+            RadicationCompletionPolicyFailure.TaskLookupEmpty => "No se encontró un estado de la tarea disponible para continuar. Actualice la lista y vuelva a consultar.",
+            RadicationCompletionPolicyFailure.TaskLookupAmbiguous => "Se encontraron varios estados disponibles para la misma tarea. Solicite revisar la asignación antes de continuar.",
+            RadicationCompletionPolicyFailure.TaskOwnerDenied => "La tarea no está asignada a su usuario. Actualice la lista o consulte al responsable de la asignación.",
+            RadicationCompletionPolicyFailure.TaskOwnerInconsistent => "La tarea tiene una asignación de usuario inconsistente. Solicite revisar la asignación antes de continuar.",
+            RadicationCompletionPolicyFailure.TaskStructureInvalid => "Los datos de la tarea no permiten preparar una acción válida. Solicite revisar su configuración antes de continuar.",
+            RadicationCompletionPolicyFailure.RadicationWorkflowLinkInvalid => "No fue posible validar la relación entre este radicado y la tarea Workflow. Solicite revisar el vínculo antes de continuar.",
+            RadicationCompletionPolicyFailure.ManagedResponseRequired => "No se encontró la respuesta requerida para continuar con este radicado. Complete la respuesta y vuelva a consultar.",
+            RadicationCompletionPolicyFailure.ManagedResponseAmbiguous => "Se encontró más de una respuesta asociada al radicado. Solicite revisar cuál corresponde antes de continuar.",
+            RadicationCompletionPolicyFailure.ManagedResponseMismatch => "La respuesta no corresponde al contexto de esta tarea. Solicite revisar sus vínculos antes de continuar.",
+            RadicationCompletionPolicyFailure.ManagedResponseIncomplete => "La respuesta está incompleta. Revise que esté confirmada y tenga completos los datos requeridos antes de continuar.",
+            RadicationCompletionPolicyFailure.ManagedApprovalPending => "La respuesta tiene una aprobación pendiente. Una vez aprobada, vuelva a consultar para continuar.",
+            RadicationCompletionPolicyFailure.ManagedDestinationMissing => "No se encontró un destino disponible para enviar la respuesta a gestión. Solicite revisar la asignación del responsable.",
+            RadicationCompletionPolicyFailure.ManagedDestinationAmbiguous => "Se encontró más de un destino de gestión posible. Solicite revisar la configuración antes de continuar.",
+            RadicationCompletionPolicyFailure.ManagedDestinationInvalid => "La configuración del destino de gestión no es válida para esta tarea. Solicite revisar el responsable y la actividad de destino.",
+            RadicationCompletionPolicyFailure.PolicyResultIncomplete => "No fue posible preparar una acción completa para el radicado. Vuelva a consultar y, si el problema persiste, contacte a soporte.",
+            RadicationCompletionPolicyFailure.DependencyFailed => "No fue posible completar la consulta necesaria para continuar. Intente nuevamente y, si el problema persiste, contacte a soporte.",
+            RadicationCompletionPolicyFailure.GatewayUnavailable => "La consulta de acciones no está disponible en este momento. Contacte a soporte si necesita continuar.",
+            RadicationCompletionPolicyFailure.Unexpected => "No fue posible consultar las acciones del radicado por un problema del sistema. Intente nuevamente.",
+            _ => mensajePredeterminado
         };
     }
 
