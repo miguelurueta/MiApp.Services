@@ -1,3 +1,6 @@
+using MiApp.Repository.Repositorio.DataAccess;
+using MiApp.Models.Models.Workflow.Terminar;
+using MiApp.Services.Service.Workflow.Terminar.Errors;
 using MiApp.DTOs.DTOs.Radicacion.Terminar;
 using MiApp.DTOs.DTOs.Utilidades;
 using MiApp.Models.Models.Radicacion.Terminar;
@@ -36,156 +39,183 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
         _workflowGateway = workflowGateway;
     }
 
+    /// <summary>Consulta la política autorizada sin escrituras y conserva el motivo de cada rechazo entre capas.</summary>
+    /// <param name="idEstadoRadicado">Estado de Radicación cuya política se consulta.</param>
+    /// <param name="idUsuarioGestion">Actor de Gestión resuelto por la frontera autenticada.</param>
+    /// <param name="defaultDbAlias">Alias autorizado de Radicación.</param>
+    /// <param name="defaultWorkflowAlias">Alias Workflow del contexto autenticado, cuando aplica.</param>
+    /// <param name="requestId">Identificador compartido con HTTP y logs.</param>
+    /// <param name="cancellationToken">Cancelación que se propaga sin recatalogarla.</param>
+    /// <returns>Política declarativa vigente o error público compatible con diagnóstico técnico seguro.</returns>
     public async Task<AppResponses<RadicationCompletionPolicyDto>> GetAsync(
-        long idEstadoRadicado,
-        int idUsuarioGestion,
-        string defaultDbAlias,
-        string? defaultWorkflowAlias,
-        string requestId,
-        CancellationToken cancellationToken)
+        long idEstadoRadicado, int idUsuarioGestion, string defaultDbAlias,
+        string? defaultWorkflowAlias, string requestId, CancellationToken cancellationToken)
     {
-        requestId = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("N") : requestId;
-
+        requestId = RadicationCompletionPolicyErrorResponseFactory.NormalizarIdentificadorSolicitud(requestId);
         if (idEstadoRadicado <= 0)
-        {
-            return Failure(RadicationCompletionPolicyErrorCatalog.NotConfigured, requestId, "idEstadoRadicado");
-        }
-
+            return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.NotConfigured, requestId, "idEstadoRadicado",
+                new(RadicationCompletionPolicyFailure.RecordIdentifierInvalid));
         if (idUsuarioGestion <= 0 || string.IsNullOrWhiteSpace(defaultDbAlias))
-        {
-            return Failure(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId);
-        }
+            return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId,
+                diagnostico: new(RadicationCompletionPolicyFailure.RequiredClaimInvalid));
 
+        var origin = RadicationCompletionPolicyOperation.ManagementIdentity;
+        var operation = WorkflowFailureOperation.ReadIdentity;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-
+            var identityDiagnostic = new DatabaseOperationDiagnostics();
             var usuarioGestion = await _remitDestInternoRepository.SolicitaEstructuraIdUsuarioGestion(
-                idUsuarioGestion,
-                defaultDbAlias.Trim());
-
-            if (!usuarioGestion.success || usuarioGestion.data == null ||
-                usuarioGestion.data.Relacion_Id_Usuario_Radicacion <= 0)
-            {
-                return Failure(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId);
-            }
-
+                idUsuarioGestion, defaultDbAlias.Trim(), identityDiagnostic);
+            if (identityDiagnostic.Failed)
+                return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId,
+                    diagnostico: CrearDiagnosticoLectura(identityDiagnostic,
+                        RadicationCompletionPolicyFailure.ManagementUserReadFailed, operation, origin));
+            if (usuarioGestion is null || !usuarioGestion.success || usuarioGestion.data is null)
+                return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId,
+                    diagnostico: new(RadicationCompletionPolicyFailure.ManagementUserUnavailable));
+            if (usuarioGestion.data.Relacion_Id_Usuario_Radicacion <= 0)
+                return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId,
+                    diagnostico: new(RadicationCompletionPolicyFailure.ManagementUserRelationInvalid));
             cancellationToken.ThrowIfCancellationRequested();
 
-            var recordResult = await _policyRepository.GetAsync(
-                idEstadoRadicado,
-                defaultDbAlias,
-                cancellationToken);
-
-            if (!recordResult.success || recordResult.data == null)
+            origin = RadicationCompletionPolicyOperation.PolicyRecord;
+            operation = WorkflowFailureOperation.ReadRadicacion;
+            var readDiagnostic = new DatabaseOperationDiagnostics();
+            var recordResult = await _policyRepository.ConsultarPoliticaTerminacionRadicacionAsync(
+                idEstadoRadicado, defaultDbAlias, readDiagnostic, cancellationToken);
+            if (recordResult is null)
+                return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.Unexpected, requestId,
+                    diagnostico: new(RadicationCompletionPolicyFailure.RecordReadFailed, Origin: origin));
+            if (!recordResult.success || recordResult.data is null)
             {
-                return Failure(RadicationCompletionPolicyErrorCatalog.RecordUnavailable, requestId, "idEstadoRadicado");
+                var reason = readDiagnostic.Failed ? RadicationCompletionPolicyFailure.RecordReadFailed
+                    : recordResult.errors?.OfType<MiApp.DTOs.DTOs.Errors.AppError>().FirstOrDefault()?.Code
+                        == "RADICACION_COMPLETION_POLICY_AMBIGUOUS"
+                        ? RadicationCompletionPolicyFailure.RecordAmbiguous
+                        : RadicationCompletionPolicyFailure.RecordNotFound;
+                var diagnostic = readDiagnostic.Failed
+                    ? CrearDiagnosticoLectura(readDiagnostic, reason, operation, origin)
+                    : new RadicationCompletionPolicyDiagnostic(reason);
+                return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.RecordUnavailable,
+                    requestId, "idEstadoRadicado", diagnostic);
             }
 
             var record = recordResult.data;
             if (record.IdUsuarioRadicador != usuarioGestion.data.Relacion_Id_Usuario_Radicacion)
-            {
-                return Failure(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId, "idEstadoRadicado");
-            }
-
+                return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.AccessDenied, requestId,
+                    "idEstadoRadicado", new(RadicationCompletionPolicyFailure.RecordOwnerDenied));
             if (record.Estado != EstadoSeleccionable)
-            {
-                return Failure(RadicationCompletionPolicyErrorCatalog.RecordUnavailable, requestId, "idEstadoRadicado");
-            }
+                return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.RecordUnavailable, requestId,
+                    "idEstadoRadicado", new(RadicationCompletionPolicyFailure.RecordNotActive));
 
+            origin = RadicationCompletionPolicyOperation.Configuration;
+            operation = WorkflowFailureOperation.Prepare;
             var modeResult = ResolveMode(record);
             if (!modeResult.Success)
-            {
-                return Failure(modeResult.ErrorCode!, requestId, "idEstadoRadicado");
-            }
-
-            return modeResult.Mode switch
-            {
-                RadicationCompletionMode.CloseRadication => Success(BuildClosePolicy(record.IdEstadoRadicado), requestId),
-                RadicationCompletionMode.WorkflowConnectorSelection => await BuildWorkflowPolicyAsync(
-                    record,
-                    modeResult.Mode,
-                    idUsuarioGestion,
-                    defaultDbAlias,
-                    defaultWorkflowAlias,
-                    requestId,
-                    cancellationToken),
-                RadicationCompletionMode.WorkflowManagedDestination => await BuildWorkflowPolicyAsync(
-                    record,
-                    modeResult.Mode,
-                    idUsuarioGestion,
-                    defaultDbAlias,
-                    defaultWorkflowAlias,
-                    requestId,
-                    cancellationToken),
-                _ => Failure(RadicationCompletionPolicyErrorCatalog.NotConfigured, requestId, "idEstadoRadicado")
-            };
+                return CrearFalloPolitica(modeResult.ErrorCode!, requestId, "idEstadoRadicado",
+                    new(DeterminarMotivoConfiguracion(record)));
+            if (modeResult.Mode == RadicationCompletionMode.CloseRadication)
+                return Success(BuildClosePolicy(record.IdEstadoRadicado), requestId);
+            origin = RadicationCompletionPolicyOperation.WorkflowAuthorization;
+            return await PrepararPoliticaWorkflowAsync(record, modeResult.Mode, idUsuarioGestion,
+                    defaultDbAlias, defaultWorkflowAlias, requestId, cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) { throw; }
+        catch (Exception exception)
         {
-            throw;
-        }
-        catch
-        {
-            return Failure(RadicationCompletionPolicyErrorCatalog.Unexpected, requestId);
+            return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.Unexpected, requestId,
+                diagnostico: new(RadicationCompletionPolicyFailure.Unexpected,
+                    WorkflowTerminationDiagnostics.FromException(exception, operation), Origin: origin));
         }
     }
 
-    private async Task<AppResponses<RadicationCompletionPolicyDto>> BuildWorkflowPolicyAsync(
-        RadicationCompletionPolicyRecord record,
-        RadicationCompletionMode mode,
-        int idUsuarioGestion,
-        string? defaultRadicacionAlias,
-        string? defaultWorkflowAlias,
-        string requestId,
+    /// <summary>Prepara la modalidad Workflow vigente, preservando causa, remapeo público y guardas de completitud.</summary>
+    /// <param name="record">Registro autorizado de Radicación.</param>
+    /// <param name="mode">Modalidad resuelta por la matriz existente.</param>
+    /// <param name="idUsuarioGestion">Actor autenticado de Gestión.</param>
+    /// <param name="defaultRadicacionAlias">Alias autorizado de Radicación.</param>
+    /// <param name="defaultWorkflowAlias">Alias autorizado de Workflow.</param>
+    /// <param name="requestId">Correlación única de la solicitud.</param>
+    /// <param name="cancellationToken">Cancelación de las consultas.</param>
+    /// <returns>Política completa o rechazo compatible con condición y causa conservadas.</returns>
+    private async Task<AppResponses<RadicationCompletionPolicyDto>> PrepararPoliticaWorkflowAsync(
+        RadicationCompletionPolicyRecord record, RadicationCompletionMode mode, int idUsuarioGestion,
+        string? defaultRadicacionAlias, string? defaultWorkflowAlias, string requestId,
         CancellationToken cancellationToken)
     {
         if (record.IdTareaWorkflow <= 0)
+            return CrearFalloPolitica(RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive, requestId,
+                "idEstadoRadicado", new(RadicationCompletionPolicyFailure.TaskLinkMissing));
+
+        var resolution = await _workflowGateway.ResolveAsync(new WorkflowTerminationPolicyRequest
         {
-            return Failure(RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive, requestId, "idEstadoRadicado");
-        }
-
-        var resolution = await _workflowGateway.ResolveAsync(
-            new WorkflowTerminationPolicyRequest
-            {
-                IdEstadoRadicado = record.IdEstadoRadicado,
-                EstadoRadicacion = record.Estado,
-                IdTareaWorkflow = record.IdTareaWorkflow,
-                IdPlantilla = record.IdPlantilla,
-                IdTipoDocEntrante = record.IdTipoDocEntrante,
-                IdUsuarioGestion = idUsuarioGestion,
-                DefaultRadicacionAlias = defaultRadicacionAlias,
-                DefaultWorkflowAlias = defaultWorkflowAlias,
-                RequestId = requestId,
-                Mode = mode
-            },
-            cancellationToken);
-
+            IdEstadoRadicado = record.IdEstadoRadicado, EstadoRadicacion = record.Estado,
+            IdTareaWorkflow = record.IdTareaWorkflow, IdPlantilla = record.IdPlantilla,
+            IdTipoDocEntrante = record.IdTipoDocEntrante, IdUsuarioGestion = idUsuarioGestion,
+            DefaultRadicacionAlias = defaultRadicacionAlias, DefaultWorkflowAlias = defaultWorkflowAlias,
+            RequestId = requestId, Mode = mode
+        }, cancellationToken);
         if (!resolution.Success)
-        {
-            return Failure(ResolveWorkflowErrorCode(resolution.ErrorCode, mode), requestId, "idEstadoRadicado");
-        }
+            return CrearFalloPolitica(ResolveWorkflowErrorCode(resolution.ErrorCode, mode), requestId,
+                "idEstadoRadicado", resolution.Diagnostic ?? new(RadicationCompletionPolicyFailure.DependencyFailed));
 
-        return mode switch
-        {
-            RadicationCompletionMode.WorkflowConnectorSelection when
-                !string.IsNullOrWhiteSpace(resolution.TaskId) &&
-                resolution.TokenVersion > 0 &&
-                !string.IsNullOrWhiteSpace(resolution.TransitionsPreviewUri) =>
-                Success(BuildConnectorSelectionPolicy(resolution), requestId),
-            RadicationCompletionMode.WorkflowManagedDestination when
-                !string.IsNullOrWhiteSpace(resolution.TaskId) &&
-                resolution.TokenVersion > 0 &&
-                !string.IsNullOrWhiteSpace(resolution.PolicyVersion) &&
-                !string.IsNullOrWhiteSpace(resolution.DestinationLabel) &&
-                !string.IsNullOrWhiteSpace(resolution.PreviewToken) &&
-                !string.IsNullOrWhiteSpace(resolution.CommandUri) =>
-                Success(BuildManagedDestinationPolicy(resolution), requestId),
-            RadicationCompletionMode.WorkflowManagedDestination =>
-                Failure(RadicationCompletionPolicyErrorCatalog.ManagedDestinationUnavailable, requestId, "idEstadoRadicado"),
-            _ => Failure(RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive, requestId, "idEstadoRadicado")
-        };
+        var missing = DetectarCampoPoliticaIncompleto(resolution, mode);
+        if (missing is not null)
+            return CrearFalloPolitica(mode == RadicationCompletionMode.WorkflowManagedDestination
+                ? RadicationCompletionPolicyErrorCatalog.ManagedDestinationUnavailable
+                : RadicationCompletionPolicyErrorCatalog.WorkflowTaskNotActive,
+                requestId, "idEstadoRadicado",
+                new(RadicationCompletionPolicyFailure.PolicyResultIncomplete, MissingField: missing));
+
+        return mode == RadicationCompletionMode.WorkflowManagedDestination
+            ? Success(BuildManagedDestinationPolicy(resolution), requestId)
+            : Success(BuildConnectorSelectionPolicy(resolution), requestId);
     }
+
+    /// <summary>Identifica el campo requerido sin valor utilizable conforme al modo, sin agregar reglas nuevas.</summary>
+    /// <param name="resolution">Resolución declarada exitosa por la dependencia.</param>
+    /// <param name="mode">Modo que determina los campos obligatorios vigentes.</param>
+    /// <returns>Primer campo obligatorio incompleto o nulo si la resolución satisface su contrato.</returns>
+    private static RadicationCompletionPolicyField? DetectarCampoPoliticaIncompleto(
+        WorkflowTerminationPolicyResolution resolution, RadicationCompletionMode mode)
+    {
+        if (string.IsNullOrWhiteSpace(resolution.TaskId)) return RadicationCompletionPolicyField.TaskId;
+        if (resolution.TokenVersion <= 0) return RadicationCompletionPolicyField.TokenVersion;
+        if (mode == RadicationCompletionMode.WorkflowConnectorSelection)
+            return string.IsNullOrWhiteSpace(resolution.TransitionsPreviewUri)
+                ? RadicationCompletionPolicyField.TransitionsPreviewUri : null;
+        if (string.IsNullOrWhiteSpace(resolution.PolicyVersion)) return RadicationCompletionPolicyField.PolicyVersion;
+        if (string.IsNullOrWhiteSpace(resolution.DestinationLabel)) return RadicationCompletionPolicyField.DestinationLabel;
+        if (string.IsNullOrWhiteSpace(resolution.PreviewToken)) return RadicationCompletionPolicyField.PreviewToken;
+        return string.IsNullOrWhiteSpace(resolution.CommandUri) ? RadicationCompletionPolicyField.CommandUri : null;
+    }
+
+    /// <summary>Describe la condición de configuración ya rechazada por la matriz, sin modificar su decisión.</summary>
+    /// <param name="record">Configuración leída del estado y tipo documental.</param>
+    /// <returns>Motivo concreto permitido de la configuración observada.</returns>
+    private static RadicationCompletionPolicyFailure DeterminarMotivoConfiguracion(RadicationCompletionPolicyRecord record)
+    {
+        if (record.IdPlantilla <= 0) return RadicationCompletionPolicyFailure.ConfigurationTemplateMissing;
+        if (record.IdTipoDocEntrante <= 0) return RadicationCompletionPolicyFailure.ConfigurationDocumentTypeMissing;
+        if (record.IdPlantillaTipoDocEntrante <= 0) return RadicationCompletionPolicyFailure.ConfigurationDocumentTemplateMissing;
+        return record.IdPlantilla != record.IdPlantillaTipoDocEntrante
+            ? RadicationCompletionPolicyFailure.ConfigurationConflict
+            : RadicationCompletionPolicyFailure.ConfigurationModuleUnsupported;
+    }
+
+    /// <summary>Extrae causa tipada de la captura de datos sin copiar mensajes del proveedor a la respuesta.</summary>
+    /// <param name="capture">Captura exclusiva de la lectura fallida, incluso sin excepción.</param>
+    /// <param name="reason">Condición de lectura conocida por el consumidor.</param>
+    /// <param name="operation">Operación técnica original de la consulta.</param>
+    /// <param name="origin">Contexto concreto de la lectura dentro del GET.</param>
+    /// <returns>Diagnóstico interno que conserva la causa disponible sin serializar excepciones.</returns>
+    private static RadicationCompletionPolicyDiagnostic CrearDiagnosticoLectura(
+        DatabaseOperationDiagnostics capture, RadicationCompletionPolicyFailure reason,
+        WorkflowFailureOperation operation, RadicationCompletionPolicyOperation origin) =>
+        new(reason, WorkflowTerminationDiagnostics.FromException(
+            new DatabaseOperationDiagnosticException(capture), operation), Origin: origin);
+
 
     private static RadicationCompletionModeResult ResolveMode(RadicationCompletionPolicyRecord record)
     {
@@ -300,16 +330,18 @@ public sealed class RadicationCompletionPolicyService : IRadicationCompletionPol
         };
     }
 
-    private static AppResponses<RadicationCompletionPolicyDto> Failure(
-        string code,
-        string requestId,
-        string? field = null)
-    {
-        return RadicationCompletionPolicyErrorResponseFactory.Create<RadicationCompletionPolicyDto>(
-            code,
-            requestId,
-            field);
-    }
+    /// <summary>Conserva el error público y entrega el diagnóstico interno a su única proyección segura.</summary>
+    /// <param name="code">Código público compatible, distinto del motivo técnico.</param>
+    /// <param name="requestId">Correlación resuelta en la frontera.</param>
+    /// <param name="field">Campo público asociado al rechazo.</param>
+    /// <param name="diagnostico">Condición observada y causa técnica tipada, cuando están disponibles.</param>
+    /// <returns>Respuesta de error compatible con metadata sanitizada.</returns>
+    private static AppResponses<RadicationCompletionPolicyDto> CrearFalloPolitica(
+        string code, string requestId, string? field = null,
+        RadicationCompletionPolicyDiagnostic? diagnostico = null) =>
+        RadicationCompletionPolicyErrorResponseFactory.CrearRespuestaError<RadicationCompletionPolicyDto>(
+            code, requestId, field, diagnostico);
+
 
     private sealed class RadicationCompletionModeResult
     {

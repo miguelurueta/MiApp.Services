@@ -9,6 +9,10 @@ namespace MiApp.Services.Service.Radicacion.Terminar;
 /// </summary>
 public sealed class UnavailableWorkflowTerminationPolicyGateway : IWorkflowTerminationPolicyGateway
 {
+    /// <summary>Conserva el rechazo seguro de una capacidad Workflow no configurada.</summary>
+    /// <param name="request">Contexto confiable que determina el código público compatible.</param>
+    /// <param name="cancellationToken">Cancelación que se propaga sin convertirla en error técnico.</param>
+    /// <returns>Rechazo histórico con motivo tipado de capacidad no disponible.</returns>
     public Task<WorkflowTerminationPolicyResolution> ResolveAsync(
         WorkflowTerminationPolicyRequest request,
         CancellationToken cancellationToken)
@@ -22,7 +26,8 @@ public sealed class UnavailableWorkflowTerminationPolicyGateway : IWorkflowTermi
         return Task.FromResult(new WorkflowTerminationPolicyResolution
         {
             Success = false,
-            ErrorCode = code
+            ErrorCode = code,
+            Diagnostic = new(RadicationCompletionPolicyFailure.GatewayUnavailable)
         });
     }
 }
