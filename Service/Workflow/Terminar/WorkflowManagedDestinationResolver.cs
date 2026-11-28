@@ -11,6 +11,10 @@ public interface IWorkflowManagedDestinationResolver
         CancellationToken cancellationToken);
 }
 
+/// <summary>Prepara el destino con reglas vigentes y conserva las distinciones observadas en lecturas fallidas.</summary>
+/// <param name="repository">Lecturas autorizadas de vínculo, respuesta y destino.</param>
+/// <param name="responseEvaluator">Evaluador vigente de completitud y aprobación de respuesta.</param>
+/// <param name="fingerprint">Huella existente para revalidar la intención gestionada.</param>
 public sealed class WorkflowManagedDestinationResolver(
     IWorkflowManagedDestinationRepository repository,
     IWorkflowManagedResponseEvaluator responseEvaluator,
@@ -24,13 +28,17 @@ public sealed class WorkflowManagedDestinationResolver(
         "\\s+",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>Resuelve la preparación gestionada sin escrituras y sin cambiar los estados ni sus reglas.</summary>
+    /// <param name="request">Contexto calculado en servidor para preparar el destino.</param>
+    /// <param name="cancellationToken">Cancelación que se propaga a todas las lecturas.</param>
+    /// <returns>Plan completo o estado no preparado con distinción de lectura conservada.</returns>
     public async Task<WorkflowManagedDestinationResolution> ResolveAsync(
         WorkflowManagedDestinationRequest request,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsValid(request)) return Failure(WorkflowManagedDestinationStatus.InvalidConfiguration);
+        if (!IsValid(request)) return CrearRechazoDestino(WorkflowManagedDestinationStatus.InvalidConfiguration);
 
         var radicacion = await repository.ResolveRadicacionAsync(
             request.RadicacionStateId,
@@ -39,7 +47,12 @@ public sealed class WorkflowManagedDestinationResolver(
             request.RadicacionAlias,
             cancellationToken).ConfigureAwait(false);
         if (!radicacion.IsReady)
-            return Failure(MapRadicacion(radicacion.Status));
+            return CrearRechazoDestino(MapRadicacion(radicacion.Status), radicacion.Status switch
+            {
+                WorkflowManagedRepositoryStatus.Ambiguous => WorkflowManagedDestinationProblem.RadicationAmbiguous,
+                WorkflowManagedRepositoryStatus.InvalidConfiguration => WorkflowManagedDestinationProblem.RadicationInvalidConfiguration,
+                _ => WorkflowManagedDestinationProblem.RadicationMissing
+            });
         var radicacionRow = radicacion.Value!;
 
         var response = await repository.ResolveResponseAsync(
@@ -48,14 +61,14 @@ public sealed class WorkflowManagedDestinationResolver(
             request.RadicacionAlias,
             cancellationToken).ConfigureAwait(false);
         if (!response.IsReady)
-            return Failure(response.Status == WorkflowManagedRepositoryStatus.Ambiguous
+            return CrearRechazoDestino(response.Status == WorkflowManagedRepositoryStatus.Ambiguous
                 ? WorkflowManagedDestinationStatus.ResponseAmbiguous
                 : WorkflowManagedDestinationStatus.ResponseRequired);
         var responseRow = response.Value!;
         if ((responseRow.WorkflowTaskId > 0 && responseRow.WorkflowTaskId != request.TaskId)
             || (responseRow.WorkflowRouteId > 0 && responseRow.WorkflowRouteId != request.RouteId)
             || !string.Equals(responseRow.Radicado, radicacionRow.Radicado, StringComparison.Ordinal))
-            return Failure(WorkflowManagedDestinationStatus.ResponseOwnershipMismatch);
+            return CrearRechazoDestino(WorkflowManagedDestinationStatus.ResponseOwnershipMismatch);
 
         var actorOwnsResponse = responseRow.InternalResponsibleId == request.ManagementUserId;
         var responseStatus = responseEvaluator.Evaluate(
@@ -66,14 +79,14 @@ public sealed class WorkflowManagedDestinationResolver(
                 RequiresDocument: responseRow.ResponseDocumentTypeId > 0,
                 RequiresPhysicalShipping: IsPhysical(responseRow.DeliveryMethod)));
         if (responseStatus != WorkflowManagedDestinationStatus.Ready)
-            return Failure(responseStatus);
+            return CrearRechazoDestino(responseStatus);
 
         var pendingApproval = actorOwnsResponse
             && await repository.HasPendingApprovalAsync(
                 responseRow.ResponseId,
                 request.RadicacionAlias,
                 cancellationToken).ConfigureAwait(false);
-        if (pendingApproval) return Failure(WorkflowManagedDestinationStatus.ApprovalPending);
+        if (pendingApproval) return CrearRechazoDestino(WorkflowManagedDestinationStatus.ApprovalPending);
 
         var destination = await repository.ResolveDestinationAsync(
             responseRow.InternalResponsibleId,
@@ -82,9 +95,14 @@ public sealed class WorkflowManagedDestinationResolver(
             request.WorkflowAlias,
             cancellationToken).ConfigureAwait(false);
         if (!destination.IsReady)
-            return Failure(destination.Status == WorkflowManagedRepositoryStatus.InvalidConfiguration
+            return CrearRechazoDestino(destination.Status == WorkflowManagedRepositoryStatus.InvalidConfiguration
                 ? WorkflowManagedDestinationStatus.InvalidConfiguration
-                : WorkflowManagedDestinationStatus.DestinationUnavailable);
+                : WorkflowManagedDestinationStatus.DestinationUnavailable, destination.Status switch
+            {
+                WorkflowManagedRepositoryStatus.Ambiguous => WorkflowManagedDestinationProblem.DestinationAmbiguous,
+                WorkflowManagedRepositoryStatus.InvalidConfiguration => WorkflowManagedDestinationProblem.DestinationInvalidConfiguration,
+                _ => WorkflowManagedDestinationProblem.DestinationMissing
+            });
         var destinationRow = destination.Value!;
         var flowId = request.FlowId.GetValueOrDefault();
         var plan = new ManagedDestinationSuccessorPlan(
@@ -159,6 +177,11 @@ public sealed class WorkflowManagedDestinationResolver(
         ? WorkflowManagedDestinationStatus.InvalidConfiguration
         : WorkflowManagedDestinationStatus.RadicacionUnavailable;
 
-    private static WorkflowManagedDestinationResolution Failure(
-        WorkflowManagedDestinationStatus status) => new() { Status = status };
+    /// <summary>Conserva el estado histórico y añade la condición observada sin datos ni efectos de negocio.</summary>
+    /// <param name="status">Estado vigente que conserva su significado y reglas.</param>
+    /// <param name="problem">Distinción de lectura disponible antes del remapeo.</param>
+    /// <returns>Resultado no preparado sin modificar el contrato de éxito.</returns>
+    private static WorkflowManagedDestinationResolution CrearRechazoDestino(
+        WorkflowManagedDestinationStatus status, WorkflowManagedDestinationProblem problem = WorkflowManagedDestinationProblem.None) =>
+        new() { Status = status, Problem = problem };
 }
