@@ -21,9 +21,24 @@ public static class DocumentProcessingErrorCatalog
 // storage endpoint's different technical-message contract.
 public static class DocumentProcessingErrorResponseFactory
 {
-    public static AppResponses<T> Build<T>(string code,string requestId,Exception? error=null)
+    /// <summary>Conserva el contrato de errores histórico de jobs y delega la proyección segura al mecanismo compartido.</summary>
+    /// <typeparam name="T">Tipo de dato del envelope existente.</typeparam>
+    /// <param name="code">Código del catálogo histórico de jobs.</param>
+    /// <param name="requestId">Correlación de la petición.</param>
+    /// <param name="error">Causa interna opcional que no se serializa directamente.</param>
+    /// <returns>Respuesta compatible con message/Code/status previos y diagnóstico seguro.</returns>
+    /// <remarks>Build conserva su nombre público por compatibilidad con controladores existentes.</remarks>
+    public static AppResponses<T> Build<T>(string code,string requestId,Exception? error=null) =>
+        CrearErrorDesdeDescriptor<T>(DocumentProcessingErrorCatalog.Resolve(code), requestId, error);
+
+    /// <summary>Reutiliza descriptor, diagnóstico controlado, sanitización y detección de fallos secundarios del módulo.</summary>
+    /// <typeparam name="T">Tipo del dato de respuesta.</typeparam>
+    /// <param name="descriptor">Descriptor controlado del catálogo de la superficie revisada.</param>
+    /// <param name="requestId">Correlación de la petición.</param>
+    /// <param name="error">Causa interna opcional, excluida del envelope.</param>
+    /// <returns>Envelope de error sin mensajes crudos del proveedor.</returns>
+    public static AppResponses<T> CrearErrorDesdeDescriptor<T>(DocumentProcessingErrorDescriptor descriptor, string requestId, Exception? error = null)
     {
-        var descriptor=DocumentProcessingErrorCatalog.Resolve(code);
         var meta=Metadata(requestId);
         meta.Status="error";
         if(error is not null) {
@@ -35,6 +50,7 @@ public static class DocumentProcessingErrorResponseFactory
         return new(){success=false,message=descriptor.Message,data=default!,meta=meta,
             errors=[new {Code=descriptor.Code,UserMessage=descriptor.Message}]};
     }
+
     public static AppMeta Metadata(string requestId,DocumentProcessingJobStatus? job=null)
     {
         string? technicalCode=null;string? detail=null;
