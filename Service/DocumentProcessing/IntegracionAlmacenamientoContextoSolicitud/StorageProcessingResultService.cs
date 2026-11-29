@@ -63,6 +63,13 @@ public sealed class StorageProcessingResultService(IStorageProcessingDispatchRep
         return new(state, files.Count, ready, pending, failed, unsupported, files);
     }
 
+    /// <summary>Inspecciona archivo, job hijo y artefacto, conservando la causa del hijo sin escrituras cuando publishLinks es false.</summary>
+    /// <param name="claim">Identidad y manifiesto acreditados por el llamador.</param>
+    /// <param name="file">Archivo del manifiesto que se consulta.</param>
+    /// <param name="publishLinks">True permite reconciliar enlaces existentes; false es lectura pura.</param>
+    /// <param name="token">Cancelación de datos y verificación de artefactos.</param>
+    /// <returns>Disponibilidad y causa interna estructurada; no publica excepciones ni mensajes del proveedor.</returns>
+    /// <remarks>InspectFileAsync conserva el contrato usado por el dispatcher y consumidores existentes.</remarks>
     public async Task<StorageProcessingFileResult> InspectFileAsync(StorageProcessingClaim claim, StorageProcessingManifestFile file,
         bool publishLinks = true, CancellationToken token = default)
     {
@@ -79,10 +86,11 @@ public sealed class StorageProcessingResultService(IStorageProcessingDispatchRep
         if (parent.StoredGabinete != claim.Identity.Cabinet || parent.StoredIdDocumento != claim.Identity.DocumentId || !sameBase)
             throw new StorageProcessingException("STORAGE_PROCESSING_JOB_IDENTITY_MISMATCH");
         if (publishLinks) await links.LinkClaimAsync(claim, file.Id, parent.Id, null, token);
-        string state; int? length = null; decimal? confidence = null; long? artifactId = null;
+        string state; string? processorError = null; int? length = null; decimal? confidence = null; long? artifactId = null;
         if (dispatch.OcrJobId.HasValue) {
             var child = await ocrJobs.GetByIdAsync(dispatch.OcrJobId.Value, claim.Identity.Scope.Alias);
             if (child is null) return Result("failed", dispatch, code: "STORAGE_PROCESSING_PROCESSOR_JOB_MISSING");
+            processorError = child.ErrorCode;
             state = OcrProcessorStatusMapper.ToDocumentProcessingStatus(child.Status); length = child.TextLength; confidence = child.MeanConfidence;
             if (state is "ready" or "low_quality") {
                 var artifact = (await ocrArtifacts.ListByJobAsync(child.Id, claim.Identity.Scope.Alias)).FirstOrDefault(a => a.ArtifactType == "plain_text");
@@ -95,6 +103,7 @@ public sealed class StorageProcessingResultService(IStorageProcessingDispatchRep
         else if (dispatch.OfficeJobId.HasValue) {
             var child = await officeJobs.GetByIdAsync(dispatch.OfficeJobId.Value, claim.Identity.Scope.Alias);
             if (child is null) return Result("failed", dispatch, code: "STORAGE_PROCESSING_PROCESSOR_JOB_MISSING");
+            processorError = child.ErrorCode;
             state = OfficeProcessorStatusMapper.ToDocumentProcessingStatus(child.Status); length = child.TextLength;
             if (state is "ready" or "low_quality") {
                 var artifact = (await officeArtifacts.ListByJobAsync(child.Id, claim.Identity.Scope.Alias)).FirstOrDefault(a => a.ArtifactType == "plain_text");
@@ -122,7 +131,8 @@ public sealed class StorageProcessingResultService(IStorageProcessingDispatchRep
             else await jobs.FailJobAsync(parent.Id, state, "DOCPROC_PROCESSOR_FAILED", "El procesamiento no produjo un resultado disponible.", claim.Identity.Scope.Alias, "storage-worker");
         }
         var availability = state is "ready" or "low_quality" ? "ready" : state is "queued" or "processing" or "retry_pending" ? "processing" : state;
-        return Result(availability, dispatch, artifactId, length, confidence, availability is "failed" or "cancelled" ? "STORAGE_PROCESSING_EXTRACTION_FAILED" : null);
+        return Result(availability, dispatch, artifactId, length, confidence, availability is "failed" or "cancelled" ? "STORAGE_PROCESSING_EXTRACTION_FAILED" : null)
+            with { ProcessorErrorCode = availability is "failed" or "cancelled" ? processorError : null };
     }
 
     public async Task<StorageProcessingFragmentPage> ReadChunksAsync(StorageProcessingIdentity identity, long intentId, long fileId, int page, int pageSize, CancellationToken token = default)
