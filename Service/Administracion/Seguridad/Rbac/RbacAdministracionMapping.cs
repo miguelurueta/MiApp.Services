@@ -12,7 +12,13 @@ public sealed class RbacAdministracionMapping : Profile
         CreateMap<RbacConsultaFila, RbacPerfilDto>();
         CreateMap<RbacConsultaFila, RbacPermisoDto>();
         CreateMap<RbacConsultaFila, RbacMiembroDto>();
+        CreateMap<RbacPerfilOrigenModelo, RbacPerfilOrigenDto>();
         CreateMap<RbacConsultaFila, RbacPermisoEfectivoDto>();
+        CreateMap<RbacConsultaFila, RbacUsuarioSeleccionDto>();
+        CreateMap<RbacConsultaFila, RbacPermisoContextualDto>()
+            .ForMember(d => d.Permiso, o => o.MapFrom(s => s))
+            .ForMember(d => d.RelacionActiva, o => o.MapFrom(s => s.RelacionContextualActiva))
+            .ForMember(d => d.AsignadoEn, o => o.MapFrom(s => s.AsignacionContextualEn));
         CreateMap<RbacConsultaFila, RbacEventoDto>().ForMember(d => d.Id, o => o.MapFrom(s => s.EventoId))
             .ForMember(d => d.FechaUtc, o => o.MapFrom(s => DateTime.SpecifyKind(s.FechaUtc,DateTimeKind.Utc)));
         CreateMap<RbacConsultaFila, RbacPerfilPermisoDto>().ForMember(d => d.Permiso, o => o.MapFrom(s => s));

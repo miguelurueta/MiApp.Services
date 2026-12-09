@@ -12,7 +12,7 @@ namespace MiApp.Services.Service.Administracion.Seguridad.Rbac;
 /// <summary>Casos de consulta administrativos con contexto, validación y diagnóstico compatibles.</summary>
 public interface IRbacAdministracionConsultasService
 {
-    /// <summary>Autoriza el principal y consulta la proyección propia de una de las ocho rutas.</summary>
+    /// <summary>Autoriza el principal y consulta la proyección propia de una de las rutas de lectura.</summary>
     /// <param name="principal">Principal autenticado.</param>
     /// <param name="tipo">Ruta fija elegida por la acción.</param>
     /// <param name="filtro">Filtros públicos cerrados.</param>
@@ -58,7 +58,7 @@ public sealed class RbacAdministracionConsultasService(IRbacAdministracionContex
             ValidarFiltrosConsultaAdministrativaRbac(tipo, filtro, perfilCodigo, usuarioId);
             var criterios = new RbacConsultaCriterios { Tipo = tipo, PerfilCodigo = perfilCodigo ?? filtro.PerfilCodigo,
                 UsuarioId = usuarioId, Page = filtro.Page, PageSize = filtro.PageSize, Buscar = filtro.Buscar,
-                Activo = filtro.Activo, RelacionActiva = filtro.RelacionActiva, Modulo = filtro.Modulo,
+                Activo = filtro.Activo, RelacionActiva = filtro.RelacionActiva, EstadoAsignacion = filtro.EstadoAsignacion, Modulo = filtro.Modulo,
                 Origen = filtro.Origen, Familia = filtro.Familia, ActorId = filtro.ActorId, DestinatarioId = filtro.DestinatarioId,
                 DesdeUtc = filtro.DesdeUtc, HastaUtc = filtro.HastaUtc };
             var pagina = await repository.ConsultarProyeccionAdministrativaRbacAsync(contexto, criterios, cancellationToken).ConfigureAwait(false);
@@ -70,6 +70,8 @@ public sealed class RbacAdministracionConsultasService(IRbacAdministracionContex
                 RbacConsultaTipo.PerfilUsuarios => mapper.Map<RbacMiembroDto[]>(pagina.Filas),
                 RbacConsultaTipo.UsuarioPerfiles => mapper.Map<RbacUsuarioPerfilDto[]>(pagina.Filas),
                 RbacConsultaTipo.UsuarioEfectivos => mapper.Map<RbacPermisoEfectivoDto[]>(pagina.Filas),
+                RbacConsultaTipo.PerfilCatalogoPermisos => mapper.Map<RbacPermisoContextualDto[]>(pagina.Filas),
+                RbacConsultaTipo.Usuarios => mapper.Map<RbacUsuarioSeleccionDto[]>(pagina.Filas),
                 RbacConsultaTipo.Auditoria => mapper.Map<RbacEventoDto[]>(pagina.Filas),
                 _ => throw new RbacAdministracionException("RBAC_SOLICITUD_INVALIDA", "validacion", "seleccionar_consulta")
             };
@@ -93,14 +95,16 @@ public sealed class RbacAdministracionConsultasService(IRbacAdministracionContex
             || (f.DesdeUtc.HasValue && f.HastaUtc.HasValue && f.DesdeUtc >= f.HastaUtc)
             || (f.Origen is not null && f.Origen is not ("gestion" or "historico"))
             || (f.Familia is not null && f.Familia is not ("perfil" or "usuario_perfil" or "perfil_permiso"));
-        if (tipo is RbacConsultaTipo.Perfil or RbacConsultaTipo.PerfilPermisos or RbacConsultaTipo.PerfilUsuarios)
+        if (tipo is RbacConsultaTipo.Perfil or RbacConsultaTipo.PerfilPermisos or RbacConsultaTipo.PerfilUsuarios or RbacConsultaTipo.PerfilCatalogoPermisos)
             invalido |= !Regex.IsMatch(perfil ?? "", @"\A[A-Z][A-Z0-9_]{0,79}\z");
         if (f.PerfilCodigo is not null) invalido |= !Regex.IsMatch(f.PerfilCodigo, @"\A[A-Z][A-Z0-9_]{0,79}\z");
         if (tipo is RbacConsultaTipo.UsuarioPerfiles or RbacConsultaTipo.UsuarioEfectivos) invalido |= usuario == 0;
         if (tipo != RbacConsultaTipo.Auditoria) invalido |= f.Origen is not null || f.Familia is not null || f.ActorId.HasValue
             || f.DestinatarioId.HasValue || f.DesdeUtc.HasValue || f.HastaUtc.HasValue || f.PerfilCodigo is not null;
-        if (tipo is not (RbacConsultaTipo.Permisos or RbacConsultaTipo.PerfilPermisos or RbacConsultaTipo.UsuarioEfectivos)) invalido |= f.Modulo is not null;
+        if (tipo is not (RbacConsultaTipo.Permisos or RbacConsultaTipo.PerfilPermisos or RbacConsultaTipo.UsuarioEfectivos or RbacConsultaTipo.PerfilCatalogoPermisos)) invalido |= f.Modulo is not null;
         if (tipo is not (RbacConsultaTipo.PerfilPermisos or RbacConsultaTipo.PerfilUsuarios or RbacConsultaTipo.UsuarioPerfiles)) invalido |= f.RelacionActiva.HasValue;
+        if (f.EstadoAsignacion is not null)
+            invalido |= tipo != RbacConsultaTipo.PerfilCatalogoPermisos || f.EstadoAsignacion is not ("activo" or "inactivo" or "ausente" or "sin_asignar");
         if (tipo == RbacConsultaTipo.Perfil) invalido |= f.Page != 1 || f.Buscar is not null || f.Activo.HasValue;
         if (invalido) throw new RbacAdministracionException("RBAC_SOLICITUD_INVALIDA", "validacion", "validar_filtros");
     }
