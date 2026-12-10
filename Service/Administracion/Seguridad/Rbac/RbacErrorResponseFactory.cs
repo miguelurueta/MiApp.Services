@@ -49,7 +49,7 @@ public static class RbacErrorCatalog
 /// <param name="logger">Registro estructurado sin excepción cruda, SQL, motivos o datos personales.</param>
 public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> logger) : IRbacErrorResponseFactory
 {
-    /// <summary>Construye un error Production compatible; precisa el código de perfil ya existente sin confundir otros conflictos y registra la correlación pública.</summary>
+    /// <summary>Construye un error Production compatible; precisa código existente y conflictos de estado/impacto acreditados, sin inventar causas ni exponer valores no canónicos, y registra la correlación pública.</summary>
     /// <param name="causa">Excepción interna original o diagnóstico compuesto.</param>
     /// <param name="requestId">Correlación generada por el servidor.</param>
     /// <param name="durationMs">Duración observada de la operación.</param>
@@ -88,6 +88,29 @@ public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> l
             mensajeUsuario = "Ya existe un perfil con ese código. Use un código diferente para crear el perfil.";
             tecnico = "RBAC_PERFIL_CODIGO_EXISTENTE";
             detalle = "La comprobación previa encontró un perfil con un código equivalente en la base de datos. No se creó otro perfil.";
+        }
+        if (!commitIncierto && funcional is { Codigo: "RBAC_ESTADO_EN_CONFLICTO", Etapa: "concurrencia", Operacion: "comparar_revision", InnerException: null })
+        {
+            if (funcional.Data["rbac.conflict.reason"] is "estado_esperado"
+                && funcional.Data["rbac.conflict.resource"] is string recurso && recurso is "perfil" or "usuario_perfil"
+                && funcional.Data["rbac.conflict.expected"] is string esperado && esperado is "ausente" or "activo" or "inactivo"
+                && funcional.Data["rbac.conflict.actual"] is string actual && actual is "ausente" or "activo" or "inactivo"
+                && esperado != actual)
+            {
+                var actualVisible = recurso == "perfil" ? actual : actual switch { "activo" => "activa", "inactivo" => "inactiva", _ => "ausente" };
+                var esperadoVisible = recurso == "perfil" ? esperado : esperado switch { "activo" => "activa", "inactivo" => "inactiva", _ => "ausente" };
+                mensajeUsuario = recurso == "perfil"
+                    ? $"El perfil está {actualVisible}, pero se esperaba {esperadoVisible}. Vuelva a consultar el perfil y revise el impacto antes de confirmar."
+                    : $"La asignación está {actualVisible}, pero se esperaba {esperadoVisible}. Vuelva a consultar el vínculo y revise el impacto antes de confirmar.";
+                tecnico = "RBAC_ESTADO_ESPERADO_DESACTUALIZADO";
+                detalle = $"El estado esperado '{esperado}' no coincide con el estado vigente '{actual}'. No se aplicaron cambios.";
+            }
+            else if (funcional.Data["rbac.conflict.reason"] is "huella_impacto")
+            {
+                mensajeUsuario = "La información usada para revisar el impacto cambió. Vuelva a consultar el perfil y revise el impacto antes de confirmar.";
+                tecnico = "RBAC_REVISION_IMPACTO_DESACTUALIZADA";
+                detalle = "El estado esperado coincide, pero la huella de impacto recibida no coincide con la revisión vigente. No se aplicaron cambios.";
+            }
         }
         // La proyección usa un vocabulario cerrado; no incorpora ex.Message y por tanto no filtra después de truncar.
         var metadata = new Dictionary<string, object?> { ["Stage"] = etapa, ["Operation"] = operacion,
