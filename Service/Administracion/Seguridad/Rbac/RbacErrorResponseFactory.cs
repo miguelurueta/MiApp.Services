@@ -49,7 +49,7 @@ public static class RbacErrorCatalog
 /// <param name="logger">Registro estructurado sin excepción cruda, SQL, motivos o datos personales.</param>
 public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> logger) : IRbacErrorResponseFactory
 {
-    /// <summary>Construye un error Production compatible y registra la misma correlación pública.</summary>
+    /// <summary>Construye un error Production compatible; precisa el código de perfil ya existente sin confundir otros conflictos y registra la correlación pública.</summary>
     /// <param name="causa">Excepción interna original o diagnóstico compuesto.</param>
     /// <param name="requestId">Correlación generada por el servidor.</param>
     /// <param name="durationMs">Duración observada de la operación.</param>
@@ -82,6 +82,13 @@ public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> l
         var proveedor = cadena.FirstOrDefault(e => e.GetType().FullName == "MySql.Data.MySqlClient.MySqlException");
         if (proveedor?.GetType().GetProperty("Number")?.GetValue(proveedor) is int numero && numero > 0)
         { tecnico = "MYSQL_" + numero; detalle = "El proveedor MySQL rechazó o no pudo completar la operación."; }
+        var mensajeUsuario = descriptor.UserMessage;
+        if (!commitIncierto && funcional is { Codigo: "RBAC_ESTADO_EN_CONFLICTO", Etapa: "concurrencia", Operacion: "crear_perfil", InnerException: null })
+        {
+            mensajeUsuario = "Ya existe un perfil con ese código. Use un código diferente para crear el perfil.";
+            tecnico = "RBAC_PERFIL_CODIGO_EXISTENTE";
+            detalle = "La comprobación previa encontró un perfil con un código equivalente en la base de datos. No se creó otro perfil.";
+        }
         // La proyección usa un vocabulario cerrado; no incorpora ex.Message y por tanto no filtra después de truncar.
         var metadata = new Dictionary<string, object?> { ["Stage"] = etapa, ["Operation"] = operacion,
             ["TechnicalCode"] = tecnico, ["TechnicalDetail"] = detalle };
@@ -94,6 +101,6 @@ public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> l
             requestId, etapa, operacion, codigo, "error", durationMs, actorId);
         return new(descriptor.EstadoHttp, new AppResponses<object> { success = false, message = codigo, data = null!,
             meta = new() { Status = "error", RequestId = requestId, Metadata = metadata },
-            errors = [new AppError { Code = codigo, Type = "Rbac", Message = codigo, UserMessage = descriptor.UserMessage }] });
+            errors = [new AppError { Code = codigo, Type = "Rbac", Message = codigo, UserMessage = mensajeUsuario }] });
     }
 }
