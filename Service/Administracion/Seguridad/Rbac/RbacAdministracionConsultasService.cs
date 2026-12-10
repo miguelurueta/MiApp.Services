@@ -30,8 +30,9 @@ public interface IRbacAdministracionConsultasService
 /// <param name="repository">Consulta de persistencia autorizada.</param>
 /// <param name="mapper">Mapeo de proyecciones propias.</param>
 /// <param name="errores">Catálogo/fábrica de diagnóstico seguro.</param>
+/// <param name="gestion">Revisión opcional del impacto; las consultas históricas no la requieren.</param>
 public sealed class RbacAdministracionConsultasService(IRbacAdministracionContextoResolver resolver,
-    IRbacAdministracionConsultasRepository repository, IMapper mapper, IRbacErrorResponseFactory errores) : IRbacAdministracionConsultasService
+    IRbacAdministracionConsultasRepository repository, IMapper mapper, IRbacErrorResponseFactory errores, IRbacGestionPerfilesService? gestion = null) : IRbacAdministracionConsultasService
 {
     /// <summary>Exige capacidad del token, ámbito acreditado y autoridad actual; distingue vacío, ausencia y fuente caída.</summary>
     /// <param name="principal">Principal validado.</param>
@@ -61,8 +62,17 @@ public sealed class RbacAdministracionConsultasService(IRbacAdministracionContex
                 Activo = filtro.Activo, RelacionActiva = filtro.RelacionActiva, EstadoAsignacion = filtro.EstadoAsignacion, Modulo = filtro.Modulo,
                 Origen = filtro.Origen, Familia = filtro.Familia, ActorId = filtro.ActorId, DestinatarioId = filtro.DestinatarioId,
                 DesdeUtc = filtro.DesdeUtc, HastaUtc = filtro.HastaUtc };
-            var pagina = await repository.ConsultarProyeccionAdministrativaRbacAsync(contexto, criterios, cancellationToken).ConfigureAwait(false);
-            object datos = tipo switch {
+            RbacConsultaPagina pagina;
+            object datos;
+            Dictionary<string,object?>? metadata=null;
+            if(filtro.OperacionImpacto is not null) {
+                if(gestion is null)throw new RbacAdministracionException("RBAC_DEPENDENCIA_NO_DISPONIBLE","consulta","revisar_impacto");
+                var revision=await gestion.ConsultarRevisionImpactoPerfilRbacAsync(principal,perfilCodigo!,filtro.OperacionImpacto,filtro.UsuarioImpactoId,cancellationToken).ConfigureAwait(false);
+                datos=revision.Perfil;pagina=new RbacConsultaPagina([],1);
+                metadata=new(){["Impacto"]=revision.Impacto};
+            } else {
+                pagina=await repository.ConsultarProyeccionAdministrativaRbacAsync(contexto,criterios,cancellationToken).ConfigureAwait(false);
+                datos = tipo switch {
                 RbacConsultaTipo.Perfil => mapper.Map<RbacPerfilDto>(pagina.Filas.Single()),
                 RbacConsultaTipo.Perfiles => mapper.Map<RbacPerfilDto[]>(pagina.Filas),
                 RbacConsultaTipo.Permisos => mapper.Map<RbacPermisoDto[]>(pagina.Filas),
@@ -75,8 +85,9 @@ public sealed class RbacAdministracionConsultasService(IRbacAdministracionContex
                 RbacConsultaTipo.Auditoria => mapper.Map<RbacEventoDto[]>(pagina.Filas),
                 _ => throw new RbacAdministracionException("RBAC_SOLICITUD_INVALIDA", "validacion", "seleccionar_consulta")
             };
+            }
             return new(200, new AppResponses<object> { success = true, message = "OK", data = datos,
-                meta = new() { Status = "success", RequestId = requestId, Total = pagina.Total, Page = filtro.Page, PageSize = filtro.PageSize } });
+                meta = new() { Status = "success", RequestId = requestId, Total = pagina.Total, Page = filtro.Page, PageSize = filtro.PageSize, Metadata = metadata } });
         }
         catch (Exception causa) when (causa is not OperationCanceledException)
         { return errores.CrearRespuestaErrorAdministrativoRbac(causa, requestId, reloj.ElapsedMilliseconds, contexto?.ActorId); }
@@ -100,7 +111,11 @@ public sealed class RbacAdministracionConsultasService(IRbacAdministracionContex
         if (f.PerfilCodigo is not null) invalido |= !Regex.IsMatch(f.PerfilCodigo, @"\A[A-Z][A-Z0-9_]{0,79}\z");
         if (tipo is RbacConsultaTipo.UsuarioPerfiles or RbacConsultaTipo.UsuarioEfectivos) invalido |= usuario == 0;
         if (tipo != RbacConsultaTipo.Auditoria) invalido |= f.Origen is not null || f.Familia is not null || f.ActorId.HasValue
-            || f.DestinatarioId.HasValue || f.DesdeUtc.HasValue || f.HastaUtc.HasValue || f.PerfilCodigo is not null;
+            || f.DestinatarioId.HasValue || f.DesdeUtc.HasValue || f.HastaUtc.HasValue;
+        if(tipo is not (RbacConsultaTipo.Auditoria or RbacConsultaTipo.UsuarioPerfiles))invalido |= f.PerfilCodigo is not null;
+        if(f.OperacionImpacto is not null || f.UsuarioImpactoId.HasValue)
+            invalido |= tipo!=RbacConsultaTipo.Perfil || f.OperacionImpacto is not ("asignar" or "revocar" or "activar" or "desactivar")
+                || (f.OperacionImpacto is "asignar" or "revocar")!=f.UsuarioImpactoId.HasValue || f.UsuarioImpactoId==0;
         if (tipo is not (RbacConsultaTipo.Permisos or RbacConsultaTipo.PerfilPermisos or RbacConsultaTipo.UsuarioEfectivos or RbacConsultaTipo.PerfilCatalogoPermisos)) invalido |= f.Modulo is not null;
         if (tipo is not (RbacConsultaTipo.PerfilPermisos or RbacConsultaTipo.PerfilUsuarios or RbacConsultaTipo.UsuarioPerfiles)) invalido |= f.RelacionActiva.HasValue;
         if (f.EstadoAsignacion is not null)
