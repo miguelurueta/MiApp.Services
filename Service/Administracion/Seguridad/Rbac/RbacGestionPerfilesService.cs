@@ -190,7 +190,7 @@ public sealed class RbacGestionPerfilesService(IRbacAdministracionContextoResolv
     /// <summary>Resuelve identidad antes de datos, valida intención y proyecta el resultado durable sin reconsultar después del commit.</summary>
     /// <param name="principal">Principal autenticado.</param>
     /// <param name="capacidad">Capacidad fija elegida por el caso de uso.</param>
-    /// <param name="clave">Clave explícita de la intención.</param>
+    /// <param name="clave">Clave explícita de la intención; debe ser un GUID D distinto de cero, con causa interna controlada si falta o es inválida.</param>
     /// <param name="requestId">Correlación actual.</param>
     /// <param name="crearComando">Construcción interna a partir del DTO cerrado.</param>
     /// <param name="cancellationToken">Cancelación cooperativa.</param>
@@ -202,7 +202,11 @@ public sealed class RbacGestionPerfilesService(IRbacAdministracionContextoResolv
         try {
             contexto=AcreditarActorConCapacidadGestionRbac(principal,capacidad);
             if(!Guid.TryParseExact(clave,"D",out var id) || id==Guid.Empty)
-                throw new RbacAdministracionException("RBAC_SOLICITUD_INVALIDA","validacion","validar_clave");
+            {
+                var error=new RbacAdministracionException("RBAC_SOLICITUD_INVALIDA","validacion","validar_clave");
+                error.Data["rbac.validation.reason"]=string.IsNullOrWhiteSpace(clave) ? "clave_ausente" : "clave_invalida";
+                throw error;
+            }
             var comando=crearComando(id);ValidarIntencionGestionPerfilRbac(comando);
             var confirmado=await repository.EjecutarGestionPerfilOAsignacionRbacAsync(contexto,comando,requestId,
                 estado=>impacto.CalcularImpactoEfectivoGestionRbac(contexto,comando,estado),cancellationToken).ConfigureAwait(false);
@@ -224,7 +228,7 @@ public sealed class RbacGestionPerfilesService(IRbacAdministracionContextoResolv
         return resolver.ResolverContextoAcreditadoAdministracionRbac(principal);
     }
 
-    /// <summary>Rechaza cuerpos incompletos/ambiguos antes de persistir sin normalizar silenciosamente códigos o expectativas.</summary>
+    /// <summary>Rechaza cuerpos incompletos/ambiguos antes de persistir; conserva la causa controlada del motivo inválido sin copiar su valor ni normalizar códigos o expectativas.</summary>
     /// <param name="c">Intención construida por un caso de uso específico.</param>
     private static void ValidarIntencionGestionPerfilRbac(RbacComandoCompartido c)
     {
@@ -236,6 +240,12 @@ public sealed class RbacGestionPerfilesService(IRbacAdministracionContextoResolv
             || c.Operacion is "crear" or "editar" && (string.IsNullOrWhiteSpace(c.Nombre) || c.Nombre.Length>120)
             || c.Operacion=="editar" && (string.IsNullOrWhiteSpace(c.NombreEsperado) || c.NombreEsperado.Length>120)
             || new[]{c.Motivo,c.Nombre,c.Descripcion,c.NombreEsperado,c.DescripcionEsperada}.Any(x=>x is not null && (x.Length>250 || x.Any(ch=>ch>255 || ch=='\0'))))
-            throw new RbacAdministracionException("RBAC_SOLICITUD_INVALIDA","validacion","validar_intencion");
+        {
+            var error=new RbacAdministracionException("RBAC_SOLICITUD_INVALIDA","validacion","validar_intencion");
+            if(string.IsNullOrWhiteSpace(c.Motivo)) error.Data["rbac.validation.reason"]="motivo_ausente";
+            else if(c.Motivo.Length>250) error.Data["rbac.validation.reason"]="motivo_largo";
+            else if(c.Motivo.Any(ch=>ch>255 || ch=='\0')) error.Data["rbac.validation.reason"]="motivo_caracteres";
+            throw error;
+        }
     }
 }
