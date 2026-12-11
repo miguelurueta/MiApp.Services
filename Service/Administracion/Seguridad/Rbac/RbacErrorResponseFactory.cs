@@ -89,6 +89,12 @@ public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> l
             tecnico = "RBAC_PERFIL_CODIGO_EXISTENTE";
             detalle = "La comprobación previa encontró un perfil con un código equivalente en la base de datos. No se creó otro perfil.";
         }
+        if (!commitIncierto && funcional is { Codigo: "RBAC_ESTADO_EN_CONFLICTO", Etapa: "concurrencia", Operacion: "comparar_metadatos", InnerException: null })
+        {
+            mensajeUsuario = "Los datos esperados de nombre o descripción no coinciden con el perfil actual. Vuelva a cargarlo y revise los cambios antes de guardar.";
+            tecnico = "RBAC_METADATOS_ESPERADOS_DESACTUALIZADOS";
+            detalle = "NombreEsperado o DescripcionEsperada no coincide con el valor vigente. No se modificó el perfil ni se registró el comando.";
+        }
         if (!commitIncierto && funcional is { Codigo: "RBAC_ESTADO_EN_CONFLICTO", Etapa: "concurrencia", Operacion: "comparar_revision", InnerException: null })
         {
             if (funcional.Data["rbac.conflict.reason"] is "estado_esperado"
