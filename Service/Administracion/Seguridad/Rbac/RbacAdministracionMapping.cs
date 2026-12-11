@@ -9,6 +9,16 @@ public sealed class RbacAdministracionMapping : Profile
     /// <summary>Configura únicamente contratos propios de las consultas RBAC.</summary>
     public RbacAdministracionMapping()
     {
+        CreateMap<RbacPerfilGestion,RbacPerfilDto>()
+            .ForMember(d=>d.PermisosVinculados,o=>o.Ignore()).ForMember(d=>d.PermisosActivos,o=>o.Ignore())
+            .ForMember(d=>d.UsuariosVinculados,o=>o.Ignore()).ForMember(d=>d.UsuariosActivos,o=>o.Ignore());
+        CreateMap<RbacImpactoGestion, RbacImpactoGestionDto>();
+        CreateMap<RbacComandoConfirmado,RbacResultadoGestionDto>()
+            .ForMember(d=>d.CambioAplicado,o=>o.MapFrom(s=>s.Resultado.CambioAplicado))
+            .ForMember(d=>d.EstadoAnterior,o=>o.MapFrom(s=>s.Resultado.EstadoAnterior))
+            .ForMember(d=>d.EstadoActual,o=>o.MapFrom(s=>s.Resultado.EstadoActual))
+            .ForMember(d=>d.UsuariosAfectados,o=>o.MapFrom(s=>s.Resultado.UsuariosAfectados))
+            .ForMember(d=>d.RequiereNuevoLogin,o=>o.MapFrom(s=>s.Resultado.RequiereNuevoLogin));
         CreateMap<RbacConsultaFila, RbacPerfilDto>();
         CreateMap<RbacConsultaFila, RbacPermisoDto>();
         CreateMap<RbacConsultaFila, RbacMiembroDto>();

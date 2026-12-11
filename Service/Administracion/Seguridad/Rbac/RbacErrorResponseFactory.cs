@@ -49,7 +49,7 @@ public static class RbacErrorCatalog
 /// <param name="logger">Registro estructurado sin excepción cruda, SQL, motivos o datos personales.</param>
 public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> logger) : IRbacErrorResponseFactory
 {
-    /// <summary>Construye un error Production compatible y registra la misma correlación pública.</summary>
+    /// <summary>Construye un error Production compatible; precisa código existente y conflictos de estado/impacto acreditados, sin inventar causas ni exponer valores no canónicos, y registra la correlación pública.</summary>
     /// <param name="causa">Excepción interna original o diagnóstico compuesto.</param>
     /// <param name="requestId">Correlación generada por el servidor.</param>
     /// <param name="durationMs">Duración observada de la operación.</param>
@@ -82,6 +82,70 @@ public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> l
         var proveedor = cadena.FirstOrDefault(e => e.GetType().FullName == "MySql.Data.MySqlClient.MySqlException");
         if (proveedor?.GetType().GetProperty("Number")?.GetValue(proveedor) is int numero && numero > 0)
         { tecnico = "MYSQL_" + numero; detalle = "El proveedor MySQL rechazó o no pudo completar la operación."; }
+        var mensajeUsuario = descriptor.UserMessage;
+        if (!commitIncierto && funcional is { Codigo: "RBAC_ESTADO_EN_CONFLICTO", Etapa: "concurrencia", Operacion: "crear_perfil", InnerException: null })
+        {
+            mensajeUsuario = "Ya existe un perfil con ese código. Use un código diferente para crear el perfil.";
+            tecnico = "RBAC_PERFIL_CODIGO_EXISTENTE";
+            detalle = "La comprobación previa encontró un perfil con un código equivalente en la base de datos. No se creó otro perfil.";
+        }
+        if (!commitIncierto && funcional is { Codigo: "RBAC_ESTADO_EN_CONFLICTO", Etapa: "concurrencia", Operacion: "comparar_metadatos", InnerException: null })
+        {
+            mensajeUsuario = "Los datos esperados de nombre o descripción no coinciden con el perfil actual. Vuelva a cargarlo y revise los cambios antes de guardar.";
+            tecnico = "RBAC_METADATOS_ESPERADOS_DESACTUALIZADOS";
+            detalle = "NombreEsperado o DescripcionEsperada no coincide con el valor vigente. No se modificó el perfil ni se registró el comando.";
+        }
+        if (!commitIncierto && funcional is { Codigo: "RBAC_ESTADO_EN_CONFLICTO", Etapa: "concurrencia", Operacion: "comparar_revision", InnerException: null })
+        {
+            if (funcional.Data["rbac.conflict.reason"] is "estado_esperado"
+                && funcional.Data["rbac.conflict.resource"] is string recurso && recurso is "perfil" or "usuario_perfil"
+                && funcional.Data["rbac.conflict.expected"] is string esperado && esperado is "ausente" or "activo" or "inactivo"
+                && funcional.Data["rbac.conflict.actual"] is string actual && actual is "ausente" or "activo" or "inactivo"
+                && esperado != actual)
+            {
+                var actualVisible = recurso == "perfil" ? actual : actual switch { "activo" => "activa", "inactivo" => "inactiva", _ => "ausente" };
+                var esperadoVisible = recurso == "perfil" ? esperado : esperado switch { "activo" => "activa", "inactivo" => "inactiva", _ => "ausente" };
+                mensajeUsuario = recurso == "perfil"
+                    ? $"El perfil está {actualVisible}, pero se esperaba {esperadoVisible}. Vuelva a consultar el perfil y revise el impacto antes de confirmar."
+                    : $"La asignación está {actualVisible}, pero se esperaba {esperadoVisible}. Vuelva a consultar el vínculo y revise el impacto antes de confirmar.";
+                tecnico = "RBAC_ESTADO_ESPERADO_DESACTUALIZADO";
+                detalle = $"El estado esperado '{esperado}' no coincide con el estado vigente '{actual}'. No se aplicaron cambios.";
+            }
+            else if (funcional.Data["rbac.conflict.reason"] is "huella_impacto")
+            {
+                mensajeUsuario = "La información usada para revisar el impacto cambió. Vuelva a consultar el perfil y revise el impacto antes de confirmar.";
+                tecnico = "RBAC_REVISION_IMPACTO_DESACTUALIZADA";
+                detalle = "El estado esperado coincide, pero la huella de impacto recibida no coincide con la revisión vigente. No se aplicaron cambios.";
+            }
+        }
+        if (!commitIncierto && funcional is { Codigo: "RBAC_SOLICITUD_INVALIDA", Etapa: "validacion", InnerException: null })
+        {
+            (string Codigo, string Mensaje, string Detalle)? validacion = (funcional.Operacion, funcional.Data["rbac.validation.reason"] as string) switch
+            {
+                ("validar_clave", "clave_ausente") => ("RBAC_CLAVE_IDEMPOTENCIA_AUSENTE",
+                    "Falta la clave de idempotencia. Envíe el encabezado Idempotency-Key con un UUID válido para esta operación.",
+                    "El encabezado Idempotency-Key está ausente o vacío. La solicitud se rechazó antes de acceder a persistencia."),
+                ("validar_clave", "clave_invalida") => ("RBAC_CLAVE_IDEMPOTENCIA_INVALIDA",
+                    "La clave de idempotencia no es válida. Envíe Idempotency-Key como UUID con guiones, distinto de cero.",
+                    "Idempotency-Key debe tener formato UUID D y ser distinto del UUID cero. No se publica el valor recibido."),
+                ("validar_intencion", "motivo_ausente") => ("RBAC_MOTIVO_OBLIGATORIO",
+                    "El motivo es obligatorio. Escriba una explicación de la operación antes de confirmar.",
+                    "Motivo está vacío, es nulo o solo contiene espacios. La solicitud se rechazó antes de acceder a persistencia."),
+                ("validar_intencion", "motivo_largo") => ("RBAC_MOTIVO_DEMASIADO_LARGO",
+                    "El motivo supera los 250 caracteres. Reduzca la explicación y vuelva a confirmar.",
+                    "Motivo excede el máximo permitido de 250 caracteres. No se publica su contenido."),
+                ("validar_intencion", "motivo_caracteres") => ("RBAC_MOTIVO_CARACTERES_INVALIDOS",
+                    "El motivo contiene caracteres que el sistema no admite. Quite símbolos no compatibles, como emojis, y caracteres nulos.",
+                    "Motivo debe ser representable en latin1 y no contener caracteres nulos. No se publica su contenido."),
+                _ => null
+            };
+            if (validacion is { } causaValidacion)
+            {
+                tecnico = causaValidacion.Codigo;
+                mensajeUsuario = causaValidacion.Mensaje;
+                detalle = causaValidacion.Detalle;
+            }
+        }
         // La proyección usa un vocabulario cerrado; no incorpora ex.Message y por tanto no filtra después de truncar.
         var metadata = new Dictionary<string, object?> { ["Stage"] = etapa, ["Operation"] = operacion,
             ["TechnicalCode"] = tecnico, ["TechnicalDetail"] = detalle };
@@ -94,6 +158,6 @@ public sealed class RbacErrorResponseFactory(ILogger<RbacErrorResponseFactory> l
             requestId, etapa, operacion, codigo, "error", durationMs, actorId);
         return new(descriptor.EstadoHttp, new AppResponses<object> { success = false, message = codigo, data = null!,
             meta = new() { Status = "error", RequestId = requestId, Metadata = metadata },
-            errors = [new AppError { Code = codigo, Type = "Rbac", Message = codigo, UserMessage = descriptor.UserMessage }] });
+            errors = [new AppError { Code = codigo, Type = "Rbac", Message = codigo, UserMessage = mensajeUsuario }] });
     }
 }
