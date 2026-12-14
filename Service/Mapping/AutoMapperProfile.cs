@@ -13,10 +13,11 @@ namespace MiApp.Services.Service.Mapping
 {
     public class AutoMapperProfile : Profile
     {
-        /// <summary>Registra mapas existentes y la proyección de tipologías comprobadas, sin exponer modelos operativos.</summary>
+        /// <summary>Registra mapas existentes y proyecciones de tipologías y preferencias sin exponer identidad ni modelos operativos.</summary>
         public AutoMapperProfile()
         {
             EmpresasMapping.Register(this);
+            PreferenciaSidebarMapping.RegistrarMapeoPreferenciaSidebar(this);
             RemitDestInternoMapping.Register(this);
             UsuarioWorkflowMapping.Register(this);
             CaracterizacionDestInternoMapping.Register(this);
