@@ -94,7 +94,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Política segura con las revisiones base y de gabinete.</returns>
     public async Task<StorageProcessingPolicyDto> ConsultarPoliticaAsync(StorageProcessingPolicyQueryDto request, CancellationToken token = default)
     {
-        AcreditarAdministrador(); ValidarSolicitud(request, "STORAGE_PROCESSING_POLICY_INVALID");
+        AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Consultar); ValidarSolicitud(request, "STORAGE_PROCESSING_POLICY_INVALID");
         var scope = ResolverAmbito(); var cabinet = await ResolverGabineteAsync(scope, request.Gabinete, token);
         var basis = await policies.GetAsync(scope, "", token);
         var cabinetPolicy = cabinet.Length == 0 ? null : await policies.GetAsync(scope, cabinet, token);
@@ -110,7 +110,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Política persistida y efectiva; un conflicto no produce auditoría de éxito.</returns>
     public async Task<StorageProcessingPolicyDto> ActualizarPoliticaAsync(UpdateStorageProcessingPolicyRequestDto request, string requestId, CancellationToken token = default)
     {
-        var actor = AcreditarAdministrador(); ValidarSolicitud(request, "STORAGE_PROCESSING_POLICY_INVALID");
+        var actor = AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Configurar); ValidarSolicitud(request, "STORAGE_PROCESSING_POLICY_INVALID");
         var scope = ResolverAmbito(); var cabinet = await ResolverGabineteAsync(scope, request.Gabinete, token);
         var basis = await policies.GetAsync(scope, "", token);
         var cabinetPolicy = cabinet.Length == 0 ? null : await policies.GetAsync(scope, cabinet, token);
@@ -140,7 +140,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Pausa configurada, pausa efectiva y revisión confirmada.</returns>
     public async Task<StorageProcessingPauseDto> ActualizarPausaAsync(UpdateStorageProcessingPauseRequestDto request, string requestId, CancellationToken token = default)
     {
-        var actor = AcreditarAdministrador(); ValidarSolicitud(request, "STORAGE_PROCESSING_POLICY_INVALID");
+        var actor = AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Operar); ValidarSolicitud(request, "STORAGE_PROCESSING_POLICY_INVALID");
         var scope = ResolverAmbito(); var cabinet = await ResolverGabineteAsync(scope, request.Gabinete, token);
         var basis = await policies.GetAsync(scope, "", token);
         var cabinetPolicy = cabinet.Length == 0 ? null : await policies.GetAsync(scope, cabinet, token);
@@ -159,7 +159,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Página sin scopes, snapshots ni ubicaciones privadas.</returns>
     public async Task<StorageProcessingIntentPageDto> ConsultarIntencionesAsync(StorageProcessingIntentQueryDto request, CancellationToken token = default)
     {
-        AcreditarAdministrador(); ValidarSolicitud(request, "STORAGE_PROCESSING_QUERY_INVALID");
+        AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Consultar); ValidarSolicitud(request, "STORAGE_PROCESSING_QUERY_INVALID");
         var scope = ResolverAmbito(); var cabinet = await ResolverGabineteAsync(scope, request.Gabinete, token);
         var page = await reads.ConsultarIntencionesAsync(scope, cabinet, request.DocumentId, request.Status, request.Page, request.PageSize, token);
         return new() { Items = page.Items.Select(ProyectarIntencion).ToArray(), Page = page.Page, PageSize = page.PageSize, Total = page.Total };
@@ -171,7 +171,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Detalle público seguro o rechazo si no es visible.</returns>
     public async Task<StorageProcessingIntentSummaryDto> ConsultarIntencionAsync(long intentId, CancellationToken token = default)
     {
-        AcreditarAdministrador(); var scope = ResolverAmbito();
+        AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Consultar); var scope = ResolverAmbito();
         var row = await reads.ConsultarIntencionAsync(scope, intentId, token) ?? throw new StorageProcessingException("STORAGE_PROCESSING_INTENT_NOT_FOUND");
         await ResolverGabineteAsync(scope, row.Cabinet, token);
         return ProyectarIntencion(row);
@@ -185,7 +185,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Identidad original en replay o nueva aceptación sin ejecución de OCR.</returns>
     public async Task<StorageProcessingOperationAcceptedDto> SolicitarReintentoIntencionAsync(long intentId, RetryStorageProcessingIntentRequestDto request, string requestId, CancellationToken token = default)
     {
-        var actor = AcreditarAdministrador(); ValidarSolicitud(request, "STORAGE_PROCESSING_OPERATION_INVALID");
+        var actor = AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Operar); ValidarSolicitud(request, "STORAGE_PROCESSING_OPERATION_INVALID");
         var scope = ResolverAmbito();
         var row = await reads.ConsultarIntencionAsync(scope, intentId, token) ?? throw new StorageProcessingException("STORAGE_PROCESSING_INTENT_NOT_FOUND");
         var identity = await identities.ResolveAsync(scope.Alias, row.Cabinet, row.DocumentId, token);
@@ -204,7 +204,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Aceptación durable que conserva la pausa y no crea jobs en HTTP.</returns>
     public async Task<StorageProcessingOperationAcceptedDto> IniciarBackfillAsync(StartStorageProcessingBackfillRequestDto request, string requestId, CancellationToken token = default)
     {
-        var actor = AcreditarAdministrador(); ValidarSolicitud(request, "STORAGE_PROCESSING_BACKFILL_INVALID");
+        var actor = AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Operar); ValidarSolicitud(request, "STORAGE_PROCESSING_BACKFILL_INVALID");
         var scope = ResolverAmbito(); var identity = await identities.ResolveAsync(scope.Alias, request.Gabinete!, 1, token);
         var command = await operations.RegistrarBackfillAsync(identity, request.IdempotencyKey!, request.BatchSize, DespachoHabilitado, actor, requestId, token);
         return ProyectarAceptacion(command.OperationId, command.Status);
@@ -216,7 +216,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Estado y contadores con checkpoint opaco del recurso original.</returns>
     public async Task<StorageProcessingOperationStatusDto> ConsultarOperacionAsync(string operationId, CancellationToken token = default)
     {
-        AcreditarAdministrador(); var scope = ResolverAmbito();
+        AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Consultar); var scope = ResolverAmbito();
         var original = await operations.ConsultarComandoAsync(scope, operationId, token) ?? throw new StorageProcessingException("STORAGE_PROCESSING_OPERATION_NOT_FOUND");
         if (original.Kind is not ("backfill" or "retry")) throw new StorageProcessingException("STORAGE_PROCESSING_OPERATION_NOT_FOUND");
         await ResolverGabineteAsync(scope, original.Cabinet, token);
@@ -246,7 +246,7 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
     /// <returns>Aceptación enlazada a la operación original.</returns>
     public async Task<StorageProcessingOperationAcceptedDto> ReanudarOperacionAsync(string operationId, ResumeStorageProcessingOperationRequestDto request, string requestId, CancellationToken token = default)
     {
-        var actor = AcreditarAdministrador(); ValidarSolicitud(request, "STORAGE_PROCESSING_OPERATION_INVALID");
+        var actor = AcreditarAdministrador(PermisosAdministrativosProcesamientoAlmacenamiento.Operar); ValidarSolicitud(request, "STORAGE_PROCESSING_OPERATION_INVALID");
         var scope = ResolverAmbito();
         var original = await operations.ConsultarComandoAsync(scope, operationId, token) ?? throw new StorageProcessingException("STORAGE_PROCESSING_OPERATION_NOT_FOUND");
         if (original.Kind is not ("backfill" or "retry")) throw new StorageProcessingException("STORAGE_PROCESSING_OPERATION_NOT_FOUND");
@@ -266,11 +266,13 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
         return ProyectarAceptacion(original.OperationId, command.Status);
     }
 
-    /// <summary>Exige el permiso administrativo y obtiene el actor firmado de la sesión.</summary>
-    /// <returns>Identificador de usuario administrativo; no es el usuario DA para leer documentos.</returns>
-    private int AcreditarAdministrador()
+    /// <summary>Acredita la capacidad administrativa requerida y obtiene el actor de la sesión para auditoría.</summary>
+    /// <param name="permisoRequerido">Capacidad del catálogo de procesamiento correspondiente al caso de uso.</param>
+    /// <returns>Identificador administrativo acreditado por la sesión.</returns>
+    /// <exception cref="StorageProcessingException">La sesión carece de la capacidad requerida.</exception>
+    private int AcreditarAdministrador(string permisoRequerido)
     {
-        if (!currentUser.HasPermission("gd.manager.configuracion")) throw new StorageProcessingException("STORAGE_PROCESSING_ADMIN_REQUIRED");
+        if (!currentUser.HasPermission(permisoRequerido)) throw new StorageProcessingException("STORAGE_PROCESSING_ADMIN_REQUIRED");
         return currentUser.ResolveUsuarioIdOrThrow();
     }
 
