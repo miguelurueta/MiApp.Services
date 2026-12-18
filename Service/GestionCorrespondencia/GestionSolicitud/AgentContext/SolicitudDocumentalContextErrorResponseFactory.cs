@@ -58,7 +58,10 @@ public sealed class SolicitudDocumentalContextErrorResponseFactory(ILogger<Solic
             errors = [new AppError { Type = descriptor.EstadoHttp < 500 ? "Validation" : "Technical",
                 Code = descriptor.Codigo, UserMessage = descriptor.Mensaje, Message = descriptor.Mensaje }]
         };
-        DiagnosticoListadoDocumental.CompletarFallo(respuesta, requestId, etapa, causa);
+        var codigoResultado = 0;
+        for (var actual = causa; actual is not null; actual = actual.InnerException)
+            if (actual.Data["CodigoResultadoListado"] is int observado && observado != 0) codigoResultado = observado;
+        DiagnosticoListadoDocumental.CompletarFallo(respuesta, requestId, etapa, causa, codigoResultado);
         var metadata = respuesta.meta!.Metadata!;
         for (var actual = causa; actual is not null; actual = actual.InnerException)
         {
