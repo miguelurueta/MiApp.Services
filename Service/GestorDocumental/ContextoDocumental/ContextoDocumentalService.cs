@@ -166,7 +166,7 @@ public sealed class ContextoDocumentalRadicadoService(
                     "Contexto documental resolve rejected requestId={RequestId} usuarioId={UsuarioId} resolver={Resolver} radicadoHash={RadicadoHash} stage={Stage} durationMs={DurationMs} errorCode={ErrorCode} httpStatus={HttpStatus} candidateCount={CandidateCount}",
                     requestId, request.UsuarioId, source, radicadoHash, "resolve", stopwatch.ElapsedMilliseconds,
                     failure.Code, failure.HttpStatus, result.Candidates.Count);
-                return failure;
+                return failure with { Causa = result.Causa };
             }
             var candidate = result.Candidates.First();
             var success = new ContextoDocumentalServiceResult(true, 200, string.Empty, new ContextoDocumentalRadicadoDto
@@ -256,12 +256,17 @@ public sealed class WorkflowContextResolver(
     ILogger<WorkflowContextResolver> logger) : IContextoDocumentalResolver
 {
     public ContextoDocumentalResolutionSource Source => ContextoDocumentalResolutionSource.Workflow;
+    /// <summary>Acredita identidad, ruta, actividad y asignación directa antes de resolver el gabinete Workflow.</summary>
+    /// <param name="request">Actor, aliases y referencias internas acreditadas del servidor.</param>
+    /// <param name="cancellationToken">Cancelación de lecturas que la dependencia admite.</param>
+    /// <returns>Contexto de gabinete o rechazo compatible con causa disponible excluida de JSON.</returns>
+    /// <remarks>ResolveAsync implementa IContextoDocumentalResolver; se mantiene el contrato compatible, excepción LEG-07.</remarks>
     public async Task<ContextoDocumentalQueryResult> ResolveAsync(
         ContextoDocumentalRequest request, CancellationToken cancellationToken)
     {
         var identity = await identityResolver.ResolveAsync(request.UsuarioId).ConfigureAwait(false);
         if (!identity.success || identity.data is null)
-            return Deny(request, "workflow_identity_not_resolved");
+            return Deny(request, "workflow_identity_not_resolved") with { Causa = (identity as ResultadoIdentidadWorkflow)?.Causa };
 
         if (identity.data.IdRutaWorkflow != request.IdRutaWorkflow)
             return Deny(request, "route_not_authorized");

@@ -22,6 +22,12 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
         Task<AppResponses<WorkflowInboxResolvedContextDto>> ResolveAsync(int idUsuarioGestion);
     }
 
+    /// <summary>Resultado interno compatible que conserva una causa sin publicarla.</summary>
+    internal sealed class ResultadoIdentidadWorkflow : AppResponses<WorkflowInboxResolvedContextDto>
+    {
+        [System.Text.Json.Serialization.JsonIgnore] public Exception? Causa { get; init; }
+    }
+
     /// <summary>
     /// Servicio intermedio para resolver contexto workflow sin delegar esa responsabilidad al frontend.
     /// </summary>
@@ -50,7 +56,10 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             _currentUserService = currentUserService;
         }
 
-        /// <inheritdoc />
+        /// <summary>Resuelve identidad, grupo, ruta y actividad Workflow; conserva en memoria las excepciones disponibles.</summary>
+        /// <param name="idUsuarioGestion">Usuario Gestión positivo que se acredita con los aliases del servidor.</param>
+        /// <returns>Contexto existente o rechazo compatible; la causa interna no se serializa ni altera los campos públicos.</returns>
+        /// <remarks>ResolveAsync conserva el contrato de IWorkflowInboxContextResolverService y sus consumidores; excepción LEG-07.</remarks>
         public async Task<AppResponses<WorkflowInboxResolvedContextDto>> ResolveAsync(int idUsuarioGestion)
         {
             if (idUsuarioGestion <= 0)
@@ -179,8 +188,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
             }
             catch (Exception ex)
             {
-                return new AppResponses<WorkflowInboxResolvedContextDto>
+                return new ResultadoIdentidadWorkflow
                 {
+                    Causa = ex,
                     success = false,
                     message = "Error al resolver el contexto workflow de la bandeja.",
                     data = null!,
@@ -190,7 +200,9 @@ namespace MiApp.Services.Service.Workflow.BandejaCorrespondencia
                         {
                             Type = "Exception",
                             Field = "idUsuarioGestion",
-                            Message = ex.Message
+                            Message = "No fue posible completar la lectura de identidad Workflow.",
+                            Code = "WORKFLOW_CONTEXT_IDENTITY_FAILED",
+                            UserMessage = "No fue posible acreditar el contexto Workflow del usuario."
                         }
                     ]
                 };
