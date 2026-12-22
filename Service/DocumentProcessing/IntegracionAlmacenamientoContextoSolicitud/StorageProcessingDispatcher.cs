@@ -1,3 +1,4 @@
+using MiApp.Repository.Repositorio.DocumentProcessing.Office.Configuration;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -15,13 +16,33 @@ public interface IStorageProcessingDispatcher
     Task<long> RunPageAsync(string serverAlias, long afterId = 0, CancellationToken token = default);
 }
 
+/// <summary>Recupera intenciones y despacha trabajos nativos con leases, política y capacidad del catálogo seleccionado.</summary>
+/// <param name="integration">Mapa de ámbitos y habilitación del núcleo.</param>
+/// <param name="settings">Lote, leases y límites del dispatcher.</param>
+/// <param name="identities">Identidad canónica del documento en servidor.</param>
+/// <param name="policies">Políticas vigentes para revalidación.</param>
+/// <param name="policyResolver">Herencia y huella de la configuración seleccionada.</param>
+/// <param name="configurations">Catálogo OCR compatible con intenciones anteriores.</param>
+/// <param name="dispatches">Reservas y confirmación transaccional de trabajos.</param>
+/// <param name="sources">Verificación del conjunto y resolución física segura.</param>
+/// <param name="processing">Creación de trabajos del procesador existente.</param>
+/// <param name="results">Reconciliación de resultados y artefactos.</param>
+/// <param name="logger">Diagnóstico seguro de la ejecución asíncrona.</param>
+/// <param name="configuracionesOffice">Catálogo Office de DI para intenciones Office.</param>
 public sealed class StorageProcessingDispatcher(IOptions<StorageProcessingOptions> integration,
     IOptions<StorageProcessingDispatchOptions> settings, IStorageProcessingIdentityResolver identities,
     IStorageProcessingPolicyRepository policies, IStorageProcessingPolicyResolver policyResolver,
     IOcrConfigurationRepository configurations, IStorageProcessingDispatchRepository dispatches,
     IStorageProcessingFileSourceResolver sources, IDocumentProcessingService processing,
-    IStorageProcessingResultService results, ILogger<StorageProcessingDispatcher> logger) : IStorageProcessingDispatcher
+    IStorageProcessingResultService results, ILogger<StorageProcessingDispatcher> logger,
+    IOfficeConfigurationRepository? configuracionesOffice = null) : IStorageProcessingDispatcher
 {
+    /// <summary>Recorre una página de intenciones del alias, revalida perfil/política y adquiere reservas sin duplicar trabajos.</summary>
+    /// <param name="serverAlias">Alias permitido por configuración de integración.</param>
+    /// <param name="afterId">Último ID recorrido por el host.</param>
+    /// <param name="token">Cancelación de adquisición y procesamiento.</param>
+    /// <returns>Cursor de continuación o cero cuando se agotó la página.</returns>
+    /// <remarks>RunPageAsync implementa IStorageProcessingDispatcher y conserva el contrato del host; excepción LEG-07.</remarks>
     public async Task<long> RunPageAsync(string serverAlias, long afterId = 0, CancellationToken token = default)
     {
         if (!integration.Value.Enabled || !settings.Value.Enabled) return 0;
@@ -34,7 +55,7 @@ public sealed class StorageProcessingDispatcher(IOptions<StorageProcessingOption
             token.ThrowIfCancellationRequested();
             try {
                 var identity = await identities.ResolveAsync(serverAlias, row.Cabinet, row.DocumentId, token);
-                var effective = await Policy(identity, row, token);
+                var effective = await ResolverPoliticaIntencionAsync(identity, row, token);
                 var claim = await dispatches.ClaimAsync(identity, row.Id, row.Revision, effective, "storage-worker:" + Guid.NewGuid().ToString("N"),
                     settings.Value.LeaseSeconds, settings.Value.MaxConcurrentDocuments, token);
                 if (claim is not null) await RunClaim(claim, token);
@@ -48,7 +69,12 @@ public sealed class StorageProcessingDispatcher(IOptions<StorageProcessingOption
         return page.Count == settings.Value.BatchSize ? page[^1].Id : 0;
     }
 
-    private async Task<StorageProcessingEffectivePolicy> Policy(StorageProcessingIdentity identity, StorageProcessingIntent row, CancellationToken token)
+    /// <summary>Revalida configuración por formato y conserva el snapshot para reconciliar hijos cuando no se permite crear otros.</summary>
+    /// <param name="identity">Documento canónico del ámbito.</param>
+    /// <param name="row">Intención con snapshot original del conjunto.</param>
+    /// <param name="token">Cancelación de consultas de configuración.</param>
+    /// <returns>Política actual o política retenida para reconciliación; una pausa no exige perfil activo.</returns>
+    private async Task<StorageProcessingEffectivePolicy> ResolverPoliticaIntencionAsync(StorageProcessingIdentity identity, StorageProcessingIntent row, CancellationToken token)
     {
         var basis = await policies.GetAsync(identity.Scope, "", token);
         var cabinet = await policies.GetAsync(identity.Scope, identity.Cabinet, token);
@@ -62,14 +88,15 @@ public sealed class StorageProcessingDispatcher(IOptions<StorageProcessingOption
         var snapshot = JsonSerializer.Deserialize<StorageProcessingAdmissionSnapshot>(row.PolicySnapshot)
             ?? throw new StorageProcessingException("STORAGE_PROCESSING_RECOVERY_PLAN_INVALID");
         var extension = Path.GetExtension(snapshot.Files.First(f => f.Ordinal == 0).LogicalFileId).TrimStart('.').ToLowerInvariant();
-        var profile = await configurations.GetActiveProfileAsync(identity.Scope.Alias, OcrDocumentProcessorAdapter.ResolveOcrSourceKind(extension), extension, cabinet?.ProfileKey ?? basis?.ProfileKey);
-        var engine = profile is null ? null : await configurations.GetActiveEngineAsync(identity.Scope.Alias, profile.EngineConfigId);
-        if (profile is null || engine is null) {
+        try {
+            return await SeleccionPerfilProcesamientoAlmacenamiento.ResolverPoliticaPorFormatoAsync(
+                identity.Scope, extension, basis, cabinet, configurations, configuracionesOffice, policyResolver, token);
+        }
+        catch (StorageProcessingException error) when (error.Code == "STORAGE_PROCESSING_PROFILE_INVALID") {
             // An inactive provider blocks new work. Retain enough policy context
             // to reconcile a child that was queued under the previous policy.
-            return new(enabled, false, row.ProfileKey, row.ProfileVersion, snapshot.Policy.MaxBytes, snapshot.Policy.MaxPages, basis?.Revision ?? 0, cabinet?.Revision ?? 0);
+            return new(enabled, false, row.ProfileKey, row.ProfileVersion, snapshot.Policy.MaxBytes, snapshot.Policy.MaxPages, basis?.Revision ?? 0, cabinet?.Revision ?? 0) { ProcessorType = snapshot.Policy.ProcessorType };
         }
-        return policyResolver.Resolve(basis, cabinet, profile, engine);
     }
 
     private async Task RunClaim(StorageProcessingClaim claim, CancellationToken hostToken)

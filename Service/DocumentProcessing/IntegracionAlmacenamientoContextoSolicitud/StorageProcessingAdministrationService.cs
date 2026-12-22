@@ -312,7 +312,10 @@ public sealed class StorageProcessingAdministrationService(ICurrentUserService c
         var key = cabinet?.ProfileKey ?? basis?.ProfileKey;
         var profile = enabled && key is not null ? await reads.ConsultarPerfilConfiguradoAsync(scope, key, token) : null;
         var engine = profile is not null ? await reads.ConsultarMotorConfiguradoAsync(scope, profile.EngineConfigId, token) : null;
-        return policyResolver.Resolve(basis, cabinet, profile, engine);
+        if (!enabled || profile is not null) return policyResolver.Resolve(basis, cabinet, profile, engine);
+        var perfilOffice = key is null ? null : await reads.ConsultarPerfilOfficeConfiguradoAsync(scope, key, token);
+        var motorOffice = perfilOffice is null ? null : await reads.ConsultarMotorOfficeConfiguradoAsync(scope, perfilOffice.EngineConfigId, token);
+        return policyResolver.ResolverPoliticaOffice(basis, cabinet, perfilOffice, motorOffice);
     }
 
     /// <summary>Proyecta configuración y valores efectivos sin identidad privada de base.</summary>
