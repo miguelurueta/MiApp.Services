@@ -67,6 +67,9 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
     {
         public bool Success { get; set; }
         public string Text { get; set; } = string.Empty;
+        /// <summary>Procedencia física acreditada en el texto; null conserva resultados sin mapa. No amplía el JSON público.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public IReadOnlyList<TramoPaginaOcr>? Paginas { get; set; }
         public string Provider { get; set; } = "TesseractLocal";
         public string Languages { get; set; } = string.Empty;
         public decimal? MeanConfidence { get; set; }

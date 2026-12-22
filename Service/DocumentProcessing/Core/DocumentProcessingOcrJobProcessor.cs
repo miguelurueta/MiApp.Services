@@ -26,6 +26,11 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
             _logger = logger;
         }
 
+        /// <summary>Ejecuta OCR y persiste artefactos/chunks con la procedencia física publicada por el engine.</summary>
+        /// <param name="request">Snapshot del trabajo autorizado y sus salidas.</param>
+        /// <param name="cancellationToken">Cancelación del proveedor y fragmentación.</param>
+        /// <returns>Estado y artefactos del trabajo o diagnóstico controlado, sin inferir páginas desconocidas.</returns>
+        /// <remarks>LEG-07: ProcessAsync mantiene el contrato IOcrJobProcessor consumido por el worker.</remarks>
         public async Task<OcrWorkerExecutionResult> ProcessAsync(
             OcrWorkerExecutionRequest request,
             CancellationToken cancellationToken = default)
@@ -115,10 +120,11 @@ namespace MiApp.Services.Service.DocumentProcessing.Core
                 };
             }
 
-            var chunkResult = await _textChunkService.ChunkAsync(
+            var chunkResult = await _textChunkService.CrearFragmentosPorPaginaAsync(
                 request.OcrJobId,
                 artifact.Artifact.ArtifactId.Value,
                 result.Text ?? string.Empty,
+                result.Paginas,
                 request.DefaultDbAlias,
                 request.Usuario,
                 cancellationToken);

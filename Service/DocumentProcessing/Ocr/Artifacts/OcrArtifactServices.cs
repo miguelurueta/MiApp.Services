@@ -33,6 +33,15 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
 
     public interface IOcrTextChunkService
     {
+        /// <summary>Fragmenta sin procedencia física; conserva la firma histórica para consumidores existentes.</summary>
+        /// <param name="ocrJobId">Trabajo OCR positivo.</param>
+        /// <param name="artifactId">Artefacto de texto positivo.</param>
+        /// <param name="text">Texto original que conserva offsets globales.</param>
+        /// <param name="defaultDbAlias">Alias acreditado del servidor.</param>
+        /// <param name="usuario">Actor del trabajo.</param>
+        /// <param name="cancellationToken">Cancelación de la fragmentación.</param>
+        /// <returns>Conteos de fragmentación o error controlado.</returns>
+        /// <remarks>LEG-07: ChunkAsync mantiene el contrato binario existente.</remarks>
         Task<OcrTextChunkResult> ChunkAsync(
             long ocrJobId,
             long artifactId,
@@ -40,6 +49,21 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
             string defaultDbAlias,
             string usuario,
             CancellationToken cancellationToken = default);
+
+        /// <summary>Conserva la página física cuando existe mapa; implementaciones históricas sin soporte rechazan perder esa metadata.</summary>
+        /// <param name="ocrJobId">Trabajo OCR positivo.</param>
+        /// <param name="artifactId">Artefacto de texto positivo.</param>
+        /// <param name="texto">Texto original concatenado.</param>
+        /// <param name="paginas">Tramos acreditados, o null cuando la procedencia es desconocida.</param>
+        /// <param name="alias">Alias acreditado del servidor.</param>
+        /// <param name="usuario">Actor del trabajo.</param>
+        /// <param name="cancelacion">Cancelación de la fragmentación.</param>
+        /// <returns>Resultado del chunker; no descarta páginas conocidas en implementaciones antiguas.</returns>
+        Task<OcrTextChunkResult> CrearFragmentosPorPaginaAsync(long ocrJobId, long artifactId, string texto,
+            IReadOnlyList<TramoPaginaOcr>? paginas, string alias, string usuario, CancellationToken cancelacion = default)
+            => paginas is { Count: > 0 }
+                ? Task.FromResult(new OcrTextChunkResult { Success = false, ErrorCode = "OCR_CHUNK_PAGE_MAP_UNSUPPORTED", ErrorMessage = "El fragmentador no admite procedencia por página." })
+                : ChunkAsync(ocrJobId, artifactId, texto, alias, usuario, cancelacion);
     }
 
     public interface IOcrPdfaValidator
@@ -396,80 +420,94 @@ namespace MiApp.Services.Service.DocumentProcessing.Ocr.Artifacts
             _logger = logger;
         }
 
-        public async Task<OcrTextChunkResult> ChunkAsync(
-            long ocrJobId,
-            long artifactId,
-            string text,
-            string defaultDbAlias,
-            string usuario,
-            CancellationToken cancellationToken = default)
+        /// <summary>Fragmenta sin procedencia física; conserva la firma histórica para consumidores existentes.</summary>
+        /// <param name="ocrJobId">Trabajo OCR positivo.</param>
+        /// <param name="artifactId">Artefacto de texto positivo.</param>
+        /// <param name="text">Texto original que conserva offsets globales.</param>
+        /// <param name="defaultDbAlias">Alias acreditado del servidor.</param>
+        /// <param name="usuario">Actor del trabajo.</param>
+        /// <param name="cancellationToken">Cancelación de la fragmentación.</param>
+        /// <returns>Conteos de fragmentación o error controlado.</returns>
+        /// <remarks>LEG-07: ChunkAsync mantiene el contrato binario existente.</remarks>
+        public Task<OcrTextChunkResult> ChunkAsync(long ocrJobId, long artifactId, string text,
+            string defaultDbAlias, string usuario, CancellationToken cancellationToken = default)
+            => CrearFragmentosPorPaginaAsync(ocrJobId, artifactId, text, null, defaultDbAlias, usuario, cancellationToken);
+
+        /// <summary>Valida el mapa antes de persistir y divide cada página acreditada sin cruzar sus límites.</summary>
+        /// <param name="ocrJobId">Trabajo OCR positivo.</param>
+        /// <param name="artifactId">Artefacto persistido positivo.</param>
+        /// <param name="texto">Texto original; sus offsets son globales y contados en UTF-16.</param>
+        /// <param name="paginas">Mapa completo y ordenado; null o vacío conserva la procedencia desconocida.</param>
+        /// <param name="alias">Alias acreditado del servidor.</param>
+        /// <param name="usuario">Actor que solicita persistir los chunks.</param>
+        /// <param name="cancelacion">Cancelación previa a la escritura.</param>
+        /// <returns>Conteos y éxito, o rechazo controlado sin escrituras ante mapa incoherente.</returns>
+        public async Task<OcrTextChunkResult> CrearFragmentosPorPaginaAsync(long ocrJobId, long artifactId, string texto,
+            IReadOnlyList<TramoPaginaOcr>? paginas, string alias, string usuario, CancellationToken cancelacion = default)
         {
-            if (!_options.TextChunking.Enabled)
-            {
-                return new OcrTextChunkResult { Success = true };
-            }
-
-            if (ocrJobId <= 0 || artifactId <= 0)
-            {
-                return Fail("OCR_CHUNK_REQUEST_INVALID", "ocrJobId y artifactId son obligatorios.");
-            }
-
-            var source = text ?? string.Empty;
-            if (source.Length == 0)
-            {
-                return new OcrTextChunkResult { Success = true };
-            }
-
-            var chunks = BuildChunks(ocrJobId, artifactId, source);
-            await _repository.CreateManyAsync(chunks, defaultDbAlias, usuario);
-
-            _logger.LogInformation(
-                "ocr_text_chunks_created ocrJobId={OcrJobId} artifactId={ArtifactId} chunkCount={ChunkCount} coveredCharacters={CoveredCharacters}",
-                ocrJobId,
-                artifactId,
-                chunks.Count,
-                source.Length);
-
-            return new OcrTextChunkResult
-            {
-                Success = true,
-                ChunkCount = chunks.Count,
-                CoveredCharacters = source.Length
-            };
+            cancelacion.ThrowIfCancellationRequested();
+            if (!_options.TextChunking.Enabled) return new OcrTextChunkResult { Success = true };
+            if (ocrJobId <= 0 || artifactId <= 0) return Fail("OCR_CHUNK_REQUEST_INVALID", "ocrJobId y artifactId son obligatorios.");
+            var original = texto ?? string.Empty;
+            if (!ValidarMapaPaginas(original, paginas)) return Fail("OCR_CHUNK_PAGE_MAP_INVALID", "No se pudo acreditar el mapa de páginas del texto OCR.");
+            if (original.Length == 0) return new OcrTextChunkResult { Success = true };
+            var chunks = ConstruirFragmentosTexto(ocrJobId, artifactId, original, paginas, cancelacion);
+            cancelacion.ThrowIfCancellationRequested();
+            await _repository.CreateManyAsync(chunks, alias, usuario);
+            _logger.LogInformation("ocr_text_chunks_created ocrJobId={OcrJobId} artifactId={ArtifactId} chunkCount={ChunkCount} coveredCharacters={CoveredCharacters}", ocrJobId, artifactId, chunks.Count, original.Length);
+            return new OcrTextChunkResult { Success = true, ChunkCount = chunks.Count, CoveredCharacters = original.Length };
         }
 
-        private IReadOnlyList<OcrTextChunk> BuildChunks(long ocrJobId, long artifactId, string text)
+        /// <summary>Exige tramos positivos/ordenados, sin huecos ni solapamientos en el texto capturado; admite páginas físicas vacías.</summary>
+        /// <param name="texto">Texto cuyos offsets deben cubrir los tramos.</param>
+        /// <param name="paginas">Procedencia acreditada, opcional para compatibilidad histórica.</param>
+        /// <returns>True si la procedencia es desconocida o el mapa cubre exactamente el texto.</returns>
+        private static bool ValidarMapaPaginas(string texto, IReadOnlyList<TramoPaginaOcr>? paginas)
         {
-            var maxChars = Math.Max(1, _options.TextChunking.MaxCharsPerChunk);
-            var overlap = Math.Max(0, Math.Min(_options.TextChunking.OverlapChars, maxChars / 2));
-            var chunks = new List<OcrTextChunk>();
-            var index = 0;
-            var start = 0;
-            while (start < text.Length)
+            if (paginas is null || paginas.Count == 0) return true;
+            var fin = 0L; var ultimaPagina = 0;
+            foreach (var pagina in paginas)
             {
-                var length = Math.Min(maxChars, text.Length - start);
-                var value = text.Substring(start, length);
-                chunks.Add(new OcrTextChunk
-                {
-                    OcrJobId = ocrJobId,
-                    ArtifactId = artifactId,
-                    ChunkIndex = index++,
-                    ChunkText = value,
-                    ChunkHash = Sha256Text(value),
-                    CharStart = start,
-                    CharEnd = start + length,
-                    TokenCount = EstimateTokenCount(value),
-                    CreatedAt = DateTime.UtcNow
-                });
-
-                if (start + length >= text.Length)
-                {
-                    break;
-                }
-
-                start += Math.Max(1, length - overlap);
+                if (pagina is null || pagina.NumeroPagina <= ultimaPagina || pagina.InicioCaracter != fin || pagina.LongitudCaracteres < 0) return false;
+                fin += pagina.LongitudCaracteres;
+                if (fin > texto.Length) return false;
+                ultimaPagina = pagina.NumeroPagina;
             }
+            return fin == texto.Length;
+        }
 
+        /// <summary>Conserva texto/hash/offsets e índice global; el solapamiento se limita a la página acreditada.</summary>
+        /// <param name="ocrJobId">Trabajo propietario.</param>
+        /// <param name="artifactId">Artefacto propietario del texto.</param>
+        /// <param name="texto">Texto íntegro capturado.</param>
+        /// <param name="paginas">Mapa ya validado, o null/vacío para el comportamiento histórico.</param>
+        /// <param name="cancelacion">Cancelación comprobada en cada fragmento.</param>
+        /// <returns>Chunks listos para persistir; páginas vacías no generan chunks ficticios.</returns>
+        private IReadOnlyList<OcrTextChunk> ConstruirFragmentosTexto(long ocrJobId, long artifactId, string texto,
+            IReadOnlyList<TramoPaginaOcr>? paginas, CancellationToken cancelacion)
+        {
+            var maximo = Math.Max(1, _options.TextChunking.MaxCharsPerChunk);
+            var solapamiento = Math.Max(0, Math.Min(_options.TextChunking.OverlapChars, maximo / 2));
+            var tramos = paginas is { Count: > 0 }
+                ? paginas.Select(p => (Inicio: p.InicioCaracter, Longitud: p.LongitudCaracteres, Pagina: (int?)p.NumeroPagina)).ToArray()
+                : new[] { (Inicio: 0, Longitud: texto.Length, Pagina: (int?)null) };
+            var chunks = new List<OcrTextChunk>();
+            foreach (var tramo in tramos)
+            {
+                if (tramo.Pagina.HasValue && string.IsNullOrWhiteSpace(texto.Substring(tramo.Inicio, tramo.Longitud))) continue;
+                var inicio = tramo.Inicio; var fin = inicio + tramo.Longitud;
+                while (inicio < fin)
+                {
+                    cancelacion.ThrowIfCancellationRequested();
+                    var longitud = Math.Min(maximo, fin - inicio);
+                    var valor = texto.Substring(inicio, longitud);
+                    chunks.Add(new OcrTextChunk { OcrJobId = ocrJobId, ArtifactId = artifactId, ChunkIndex = chunks.Count,
+                        ChunkText = valor, ChunkHash = Sha256Text(valor), CharStart = inicio, CharEnd = inicio + longitud,
+                        TokenCount = EstimateTokenCount(valor), PageNumber = tramo.Pagina, CreatedAt = DateTime.UtcNow });
+                    if (inicio + longitud >= fin) break;
+                    inicio += Math.Max(1, longitud - solapamiento);
+                }
+            }
             return chunks;
         }
 

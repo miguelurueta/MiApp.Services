@@ -43,6 +43,11 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             return new TesseractRespuestaHistoricalOcrEngine(Options.Create(selected), _logger).ExtractAsync(request, token);
         }
 
+        /// <summary>Ejecuta el proveedor existente conservando texto, calidad y procedencia física de páginas cuando está acreditada.</summary>
+        /// <param name="request">Entrada autorizada del trabajo OCR.</param>
+        /// <param name="cancellationToken">Cancelación que se propaga al proceso y a las lecturas.</param>
+        /// <returns>Texto y páginas internas, o el diagnóstico seguro existente del proveedor.</returns>
+        /// <remarks>ExtractAsync conserva el nombre y firma del contrato IRespuestaHistoricalOcrEngine.</remarks>
         public async Task<RespuestaHistoricalOcrResult> ExtractAsync(
             RespuestaHistoricalOcrRequest request,
             CancellationToken cancellationToken = default)
@@ -77,10 +82,10 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             {
                 if (IsPdf(request))
                 {
-                    return await ExtractPdfAsync(request, artifactDirectory, provider, languages, sw, cancellationToken);
+                    return await ExtraerPdfConPaginasAsync(request, artifactDirectory, provider, languages, sw, cancellationToken);
                 }
 
-                return await ExtractImageAsync(request, artifactDirectory, executable, provider, languages, sw, cancellationToken);
+                return await ExtraerImagenConPaginasAsync(request, artifactDirectory, executable, provider, languages, sw, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -101,7 +106,16 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             }
         }
 
-        private async Task<RespuestaHistoricalOcrResult> ExtractImageAsync(
+        /// <summary>Extrae imagen/TIFF con el TSV real de Tesseract, preservando causas controladas y texto.</summary>
+        /// <param name="request">Entrada autorizada y límite de texto.</param>
+        /// <param name="artifactDirectory">Directorio privado del proceso.</param>
+        /// <param name="executable">Ejecutable seleccionado del proveedor.</param>
+        /// <param name="provider">Proveedor seleccionado por el trabajo.</param>
+        /// <param name="languages">Idiomas efectivos del snapshot.</param>
+        /// <param name="sw">Medición de duración de la extracción.</param>
+        /// <param name="cancellationToken">Cancelación del proceso y extracción.</param>
+        /// <returns>Resultado con procedencia interna cuando puede acreditarse, incluidos resultados de baja calidad con texto.</returns>
+        private async Task<RespuestaHistoricalOcrResult> ExtraerImagenConPaginasAsync(
             RespuestaHistoricalOcrRequest request,
             string artifactDirectory,
             string executable,
@@ -176,19 +190,20 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                 var tsv = File.Exists(tsvPath)
                     ? await File.ReadAllTextAsync(tsvPath, Encoding.UTF8, cancellationToken)
                     : string.Empty;
+                var paginas = ProcedenciaPaginasOcr.ObtenerPaginasTesseract(text, tsv);
                 var meanConfidence = RespuestaHistoricalOcrQualityEvaluator.CalculateMeanConfidence(tsv);
                 sw.Stop();
 
                 if (!RespuestaHistoricalOcrQualityEvaluator.Passes(text, meanConfidence, _options))
                 {
-                    return RespuestaHistoricalOcrResult.Fail(
+                    return AdjuntarPaginasOcr(RespuestaHistoricalOcrResult.Fail(
                         string.IsNullOrWhiteSpace(text) ? "CTX_HIST_OCR_NO_TEXT" : "CTX_HIST_OCR_LOW_CONFIDENCE",
                         string.IsNullOrWhiteSpace(text) ? "OCR no produjo texto util" : "OCR produjo texto con baja confianza",
                         provider,
                         languages,
                         sw.ElapsedMilliseconds,
                         text: text,
-                        meanConfidence: meanConfidence);
+                        meanConfidence: meanConfidence), paginas);
                 }
 
                 if (!_options.KeepArtifactsOnSuccess)
@@ -196,7 +211,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     TryDeleteDirectory(artifactDirectory);
                 }
 
-                return RespuestaHistoricalOcrResult.Ok(text, provider, languages, meanConfidence, sw.ElapsedMilliseconds);
+                return AdjuntarPaginasOcr(RespuestaHistoricalOcrResult.Ok(text, provider, languages, meanConfidence, sw.ElapsedMilliseconds), paginas);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -207,7 +222,15 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             }
         }
 
-        private async Task<RespuestaHistoricalOcrResult> ExtractPdfAsync(
+        /// <summary>Extrae PDF con OCRmyPDF y lectura paginada del PDF resultante, preservando causas controladas y texto.</summary>
+        /// <param name="request">Entrada autorizada y límite de texto.</param>
+        /// <param name="artifactDirectory">Directorio privado del proceso.</param>
+        /// <param name="provider">Proveedor seleccionado por el trabajo.</param>
+        /// <param name="languages">Idiomas efectivos del snapshot.</param>
+        /// <param name="sw">Medición de duración de la extracción.</param>
+        /// <param name="cancellationToken">Cancelación del proceso y extracción.</param>
+        /// <returns>Resultado con procedencia interna cuando puede acreditarse, incluidos resultados de baja calidad con texto.</returns>
+        private async Task<RespuestaHistoricalOcrResult> ExtraerPdfConPaginasAsync(
             RespuestaHistoricalOcrRequest request,
             string artifactDirectory,
             string provider,
@@ -322,17 +345,19 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     return RespuestaHistoricalOcrResult.Fail("CTX_HIST_OCR_PDF_FAILED", "OCR PDF local no pudo procesar el documento", provider, languages, sw.ElapsedMilliseconds);
                 }
 
-                var text = ExtractPdfText(outputPdf, request.MaxChars);
+                var extraido = ProcedenciaPaginasOcr.ExtraerTextoPdfPorPaginas(outputPdf, request.MaxChars, cancellationToken);
+                var text = extraido.Texto;
+                var paginas = extraido.Paginas;
                 sw.Stop();
                 if (!RespuestaHistoricalOcrQualityEvaluator.Passes(text, null, _options))
                 {
-                    return RespuestaHistoricalOcrResult.Fail(
+                    return AdjuntarPaginasOcr(RespuestaHistoricalOcrResult.Fail(
                         string.IsNullOrWhiteSpace(text) ? "CTX_HIST_OCR_NO_TEXT" : "CTX_HIST_OCR_LOW_CONFIDENCE",
                         string.IsNullOrWhiteSpace(text) ? "OCR PDF no produjo texto util" : "OCR PDF produjo texto con baja confianza",
                         provider,
                         languages,
                         sw.ElapsedMilliseconds,
-                        text: text);
+                        text: text), paginas);
                 }
 
                 if (!_options.KeepArtifactsOnSuccess)
@@ -340,7 +365,7 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
                     TryDeleteDirectory(artifactDirectory);
                 }
 
-                return RespuestaHistoricalOcrResult.Ok(text, provider, languages, null, sw.ElapsedMilliseconds);
+                return AdjuntarPaginasOcr(RespuestaHistoricalOcrResult.Ok(text, provider, languages, null, sw.ElapsedMilliseconds), paginas);
             }
             catch (OperationCanceledException)
             {
@@ -395,26 +420,14 @@ namespace MiApp.Services.Service.GestionCorrespondencia.GestionRespuesta.AgentCo
             return string.Equals(extension, ".pdf", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static string ExtractPdfText(string filePath, int maxChars)
+        /// <summary>Adjunta el mapa al resultado exitoso o de baja calidad sin alterar su texto ni diagnóstico.</summary>
+        /// <param name="resultado">Resultado ya evaluado por el engine.</param>
+        /// <param name="paginas">Tramos acreditados o null cuando no se pudo conservar la procedencia.</param>
+        /// <returns>El mismo resultado con su metadata interna de páginas.</returns>
+        private static RespuestaHistoricalOcrResult AdjuntarPaginasOcr(RespuestaHistoricalOcrResult resultado, IReadOnlyList<TramoPaginaOcr>? paginas)
         {
-            using var reader = new PdfReader(filePath);
-            using var pdf = new PdfDocument(reader);
-            var builder = new StringBuilder();
-            for (var page = 1; page <= pdf.GetNumberOfPages(); page++)
-            {
-                var text = PdfTextExtractor.GetTextFromPage(pdf.GetPage(page));
-                if (!string.IsNullOrWhiteSpace(text))
-                {
-                    builder.AppendLine(text);
-                }
-
-                if (builder.Length >= maxChars)
-                {
-                    break;
-                }
-            }
-
-            return builder.Length > maxChars ? builder.ToString(0, maxChars) : builder.ToString();
+            resultado.Paginas = paginas;
+            return resultado;
         }
 
         private static void AppendToolDirectoryToPath(ProcessStartInfo startInfo, string? executablePath)

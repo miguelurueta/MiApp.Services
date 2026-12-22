@@ -64,6 +64,12 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
 
     public sealed class LibreOfficeDocumentConverter : IOfficeDocumentConverter
     {
+        /// <summary>Convierte el documento con LibreOffice y espera el proceso de consola cuando está instalado junto al ejecutable Windows.</summary>
+        /// <param name="request">Entrada, destino, modo, ejecutable configurado, logs y tiempo máximo de la conversión.</param>
+        /// <param name="cancellationToken">Cancelación del trabajo en curso.</param>
+        /// <returns>Artefacto convertido y MIME, o código seguro de indisponibilidad, timeout o conversión fallida.</returns>
+        /// <exception cref="OperationCanceledException">El llamador cancela el trabajo; se termina el proceso de conversión iniciado.</exception>
+        /// <remarks>ConvertAsync conserva la firma de IOfficeDocumentConverter. La selección de consola no cambia proveedor, perfil ni límites.</remarks>
         public async Task<OfficeDocumentConverterResult> ConvertAsync(
             OfficeDocumentConverterRequest request,
             CancellationToken cancellationToken = default)
@@ -82,102 +88,124 @@ namespace MiApp.Services.Service.DocumentProcessing.Office.Conversion
             var outputPath = Path.Combine(
                 request.OutputDirectory,
                 Path.GetFileNameWithoutExtension(request.InputFilePath) + "." + targetExtension);
+            // El perfil de LibreOffice crea subrutas profundas: mantenerlo fuera del árbol de artefactos evita MAX_PATH.
             var userInstallation = Path.Combine(
-                request.OutputDirectory,
-                "lo-profile-" + Guid.NewGuid().ToString("N", System.Globalization.CultureInfo.InvariantCulture));
-
-            var executablePath = request.ConverterExecutablePath;
-            var libreOfficeArguments = string.Join(
-                " ",
-                QuoteArgument("-env:UserInstallation=file:///" + userInstallation.Replace('\\', '/')),
-                "--headless",
-                "--nologo",
-                "--nofirststartwizard",
-                "--nolockcheck",
-                "--nodefault",
-                "--convert-to",
-                QuoteArgument(convertTo),
-                "--outdir",
-                QuoteArgument(request.OutputDirectory),
-                QuoteArgument(request.InputFilePath));
-            var commandLine = string.Join(
-                " ",
-                QuoteArgument(executablePath),
-                libreOfficeArguments,
-                ">",
-                QuoteArgument(request.StdoutLogPath),
-                "2>",
-                QuoteArgument(request.StderrLogPath));
-            var startInfo = new ProcessStartInfo
+                Path.GetTempPath(), "DocuArchiOffice",
+                Guid.NewGuid().ToString("N", System.Globalization.CultureInfo.InvariantCulture));
+            Directory.CreateDirectory(Path.GetDirectoryName(userInstallation)!);
+            try
             {
-                FileName = "cmd.exe",
-                UseShellExecute = false,
-                RedirectStandardOutput = false,
-                RedirectStandardError = false,
-                CreateNoWindow = false,
-                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? request.OutputDirectory,
-                Arguments = "/d /s /c \"" + commandLine + "\""
-            };
-            SanitizeLibreOfficeEnvironment(startInfo);
 
-            using var process = new Process { StartInfo = startInfo };
-            process.Start();
-            var timeout = TimeSpan.FromSeconds(Math.Max(1, request.TimeoutSeconds));
-            var waitTask = process.WaitForExitAsync(cancellationToken);
-            var completed = await Task.WhenAny(waitTask, Task.Delay(timeout, cancellationToken));
-            if (!ReferenceEquals(completed, waitTask) && !process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await File.WriteAllTextAsync(request.StderrLogPath, "LibreOffice conversion timeout.", cancellationToken);
-                return Fail(OfficeErrorCodes.ConversionTimeout, "La conversion Office excedio el tiempo permitido.");
-            }
-
-            if (process.ExitCode != 0 || !File.Exists(outputPath))
-            {
-                string? fallbackError = null;
-                if (mode == "pdfa" && TryGeneratePdfaFallbackFromOpenXmlText(request.InputFilePath, outputPath, out fallbackError))
+                var executablePath = ResolveExecutablePath(request.ConverterExecutablePath);
+                var libreOfficeArguments = string.Join(
+                    " ",
+                    QuoteArgument("-env:UserInstallation=file:///" + userInstallation.Replace('\\', '/')),
+                    "--headless",
+                    "--nologo",
+                    "--nofirststartwizard",
+                    "--nolockcheck",
+                    "--nodefault",
+                    "--convert-to",
+                    QuoteArgument(convertTo),
+                    "--outdir",
+                    QuoteArgument(request.OutputDirectory),
+                    QuoteArgument(request.InputFilePath));
+                var startInfo = new ProcessStartInfo
                 {
-                    await File.AppendAllTextAsync(
-                        request.StderrLogPath,
-                        Environment.NewLine + "LibreOffice failed; generated PDF/A fallback from extracted OpenXML text." + Environment.NewLine,
-                        cancellationToken);
-                    return new OfficeDocumentConverterResult
+                    FileName = executablePath,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Path.GetDirectoryName(executablePath) ?? request.OutputDirectory
+                };
+                startInfo.ArgumentList.Add("-env:UserInstallation=" + new Uri(Path.GetFullPath(userInstallation)).AbsoluteUri);
+                foreach (var argumento in new[] { "--headless", "--nologo", "--nofirststartwizard", "--nolockcheck", "--nodefault", "--convert-to", convertTo, "--outdir", request.OutputDirectory, request.InputFilePath })
+                {
+                    startInfo.ArgumentList.Add(argumento);
+                }
+                SanitizeLibreOfficeEnvironment(startInfo);
+
+                using var process = new Process { StartInfo = startInfo };
+                process.Start();
+                var salidaEstandar = process.StandardOutput.ReadToEndAsync();
+                var salidaError = process.StandardError.ReadToEndAsync();
+                using var tiempoMaximo = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                tiempoMaximo.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, request.TimeoutSeconds)));
+                try
+                {
+                    await process.WaitForExitAsync(tiempoMaximo.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync(CancellationToken.None);
+                    await Task.WhenAll(salidaEstandar, salidaError);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await File.WriteAllTextAsync(request.StderrLogPath, "LibreOffice conversion timeout.", cancellationToken);
+                    return Fail(OfficeErrorCodes.ConversionTimeout, "La conversion Office excedio el tiempo permitido.");
+                }
+                await File.WriteAllTextAsync(request.StdoutLogPath, await salidaEstandar, cancellationToken);
+                await File.WriteAllTextAsync(request.StderrLogPath, await salidaError, cancellationToken);
+
+                if (process.ExitCode != 0 || !File.Exists(outputPath))
+                {
+                    string? fallbackError = null;
+                    if (mode == "pdfa" && TryGeneratePdfaFallbackFromOpenXmlText(request.InputFilePath, outputPath, out fallbackError))
                     {
-                        Success = true,
-                        OutputFilePath = outputPath,
-                        OutputMimeType = "application/pdf"
-                    };
+                        await File.AppendAllTextAsync(
+                            request.StderrLogPath,
+                            Environment.NewLine + "LibreOffice failed; generated PDF/A fallback from extracted OpenXML text." + Environment.NewLine,
+                            cancellationToken);
+                        return new OfficeDocumentConverterResult
+                        {
+                            Success = true,
+                            OutputFilePath = outputPath,
+                            OutputMimeType = "application/pdf"
+                        };
+                    }
+
+                    var stderr = File.Exists(request.StderrLogPath)
+                        ? await File.ReadAllTextAsync(request.StderrLogPath, cancellationToken)
+                        : string.Empty;
+                    var diagnostic = string.Join(
+                        Environment.NewLine,
+                        stderr,
+                        "LibreOffice conversion diagnostic:",
+                        $"Executable: {executablePath}",
+                        $"Arguments: {libreOfficeArguments}",
+                        $"ProcessFileName: {startInfo.FileName}",
+                        $"ProcessArguments: {startInfo.Arguments}",
+                        $"WorkingDirectory: {startInfo.WorkingDirectory}",
+                        $"InputExists: {File.Exists(request.InputFilePath)}",
+                        $"OutputPath: {outputPath}",
+                        $"OutputExists: {File.Exists(outputPath)}",
+                        $"ExitCode: {process.ExitCode}",
+                        $"PdfaFallbackError: {fallbackError}");
+                    await File.WriteAllTextAsync(request.StderrLogPath, diagnostic, cancellationToken);
+                    return Fail(OfficeErrorCodes.ConversionFailed, "LibreOffice no genero el artefacto solicitado.");
                 }
 
-                var stderr = File.Exists(request.StderrLogPath)
-                    ? await File.ReadAllTextAsync(request.StderrLogPath, cancellationToken)
-                    : string.Empty;
-                var diagnostic = string.Join(
-                    Environment.NewLine,
-                    stderr,
-                    "LibreOffice conversion diagnostic:",
-                    $"Executable: {executablePath}",
-                    $"Arguments: {libreOfficeArguments}",
-                    $"ProcessFileName: {startInfo.FileName}",
-                    $"ProcessArguments: {startInfo.Arguments}",
-                    $"WorkingDirectory: {startInfo.WorkingDirectory}",
-                    $"InputExists: {File.Exists(request.InputFilePath)}",
-                    $"OutputPath: {outputPath}",
-                    $"OutputExists: {File.Exists(outputPath)}",
-                    $"ExitCode: {process.ExitCode}",
-                    $"PdfaFallbackError: {fallbackError}");
-                await File.WriteAllTextAsync(request.StderrLogPath, diagnostic, cancellationToken);
-                return Fail(OfficeErrorCodes.ConversionFailed, "LibreOffice no genero el artefacto solicitado.");
+                return new OfficeDocumentConverterResult
+                {
+                    Success = true,
+                    OutputFilePath = outputPath,
+                    OutputMimeType = targetExtension == "docx"
+                        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        : "application/pdf"
+                };
             }
 
-            return new OfficeDocumentConverterResult
+            finally
             {
-                Success = true,
-                OutputFilePath = outputPath,
-                OutputMimeType = targetExtension == "docx"
-                    ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    : "application/pdf"
-            };
+                // Solo el perfil único creado para esta conversión; un fallo de limpieza no reemplaza la causa principal.
+                try
+                {
+                    if (Directory.Exists(userInstallation)) Directory.Delete(userInstallation, recursive: true);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         private static OfficeDocumentConverterResult Fail(string code, string message)

@@ -54,7 +54,7 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
 {
     private const int LimiteInventario = 200;
 
-    /// <summary>Compone metadata autorizada y declara la preparación faltante sin fabricar texto, versiones ni estado ready.</summary>
+    /// <summary>Compone metadata autorizada con contexto RA/WF acreditado; de la respuesta solo usa identificador, radicado, responsable y área, y conserva la preparación como pendiente.</summary>
     /// <param name="solicitud">Referencias de uno de los tres orígenes admitidos.</param>
     /// <param name="actor">Claims del middleware de autenticación; no se aceptan desde el body.</param>
     /// <param name="requestId">Correlación del servidor validada por la frontera.</param>
@@ -96,7 +96,8 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
                 entrada.IdRutaWorkflow, entrada.IdTareaWorkflow.HasValue ? checked((int)entrada.IdTareaWorkflow.Value) : null,
                 usuarioId, alias!, aliasWorkflow, requestId, login, radicador > 0 ? radicador : null,
                 origen == "WORKFLOW" ? entrada.WorkflowAccessMode ?? "GESTION_RESPUESTA" : null);
-            var contextoRespuesta = respuesta is null ? null : await ResolverGabineteRespuestaAsync(respuesta, contextoInterno, cancelacion);
+            var contextoRespuesta = origen == "GESTION_RESPUESTA"
+                ? await ResolverGabineteRespuestaAsync(respuesta!, contextoInterno, cancelacion) : null;
             ResultadoConsultaDocumentosSolicitud listado;
             if (origen == "GESTION_RESPUESTA")
             {
@@ -116,8 +117,7 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
             else
             {
                 listado = await consulta.ConsultarDocumentosRelacionadosSolicitudAsync(contextoInterno, 1, LimiteInventario + 1, cancelacion);
-                if (respuesta is not null && listado.Exitoso && !string.Equals(listado.Contexto?.Data?.NombreGabinete,
-                    contextoRespuesta!.NombreGabinete, StringComparison.OrdinalIgnoreCase))
+                if (respuesta is not null && listado.Exitoso && listado.Contexto?.Data?.Radicado != respuesta.Radicado)
                     throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
             }
             if (!listado.Exitoso || listado.Contexto?.Data is null || listado.Listado?.data is null)
@@ -142,8 +142,6 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
             if (listado.Listado.data.TotalRecords < 0 || filasCandidatas.Select(f => f.ID).Distinct().Count() != filasCandidatas.Count)
                 throw new RechazoContextoSolicitudException("GD_DOCUMENT_CONTEXT_CONFIGURATION_INVALID");
             var completo = filasCandidatas.Count <= LimiteInventario && listado.Listado.data.TotalRecords == filasCandidatas.Count;
-            if (respuesta?.IdDocumentoOrigen is > 0 && completo && !filasCandidatas.Any(f => f.ID == respuesta.IdDocumentoOrigen))
-                throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
             var autorizados = new List<long>();
             foreach (var fila in filasCandidatas.Take(LimiteInventario))
             {
@@ -174,12 +172,14 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
             {
                 var actual = await ResolverRespuestaAutorizadaAsync(entrada, actor, usuarioId, alias!, cancelacion);
                 if (actual.IdRespuestaRadicado != respuesta.IdRespuestaRadicado || actual.Radicado != respuesta.Radicado
-                    || actual.GabineteOrigen != respuesta.GabineteOrigen || actual.IdDocumentoOrigen != respuesta.IdDocumentoOrigen
-                    || actual.IdRutaWorkflow != respuesta.IdRutaWorkflow || actual.IdTareaWorkflow != respuesta.IdTareaWorkflow)
+                    || actual.IdResponsable != respuesta.IdResponsable || actual.IdArea != respuesta.IdArea)
                     throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
-                var contextoActual = await ResolverGabineteRespuestaAsync(actual, contextoInterno, cancelacion);
-                if (contextoActual.NombreGabinete != gabinete || contextoActual.Radicado != listado.Contexto.Data.Radicado)
-                    throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
+                if (origen == "GESTION_RESPUESTA")
+                {
+                    var contextoActual = await ResolverGabineteRespuestaAsync(actual, contextoInterno, cancelacion);
+                    if (contextoActual.NombreGabinete != gabinete || contextoActual.Radicado != listado.Contexto.Data.Radicado)
+                        throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
+                }
             }
             if (origen != "GESTION_RESPUESTA")
             {
@@ -200,7 +200,9 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
             logger.LogInformation("requestId={RequestId} usuarioId={UsuarioId} stage={Stage} operation={Operation} errorCode={ErrorCode} metaStatus={MetaStatus} durationMs={DurationMs} documentsReturned={DocumentsReturned}",
                 requestId, usuarioId, "read-rows", "ConsultarContextoSolicitud", "NONE", datosRespuesta.AgentContext.ContextStatus,
                 reloj.ElapsedMilliseconds, datosRespuesta.Documents.Count);
-            return new() { success = true, message = "SOL_CTX_OK", data = datosRespuesta,
+            return new ResultadoConsultaConInventario { Inventario = new(gabinete, listado.Contexto.Data.Radicado, origen!, autorizados.ToArray(), completo,
+                listado.Contexto.Data.Tipo, entrada.IdRutaWorkflow, entrada.IdTareaWorkflow, respuesta?.IdRespuestaRadicado),
+                success = true, message = "SOL_CTX_OK", data = datosRespuesta,
                 meta = new() { RequestId = requestId, Status = datosRespuesta.AgentContext.ContextStatus, ResponseVersion = "1.0" }, errors = [] };
         }
         catch (OperationCanceledException) when (cancelacion.IsCancellationRequested) { throw; }
@@ -230,7 +232,7 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
         return solicitud.Tipo is null && solicitud.WorkflowAccessMode is null;
     }
 
-    /// <summary>Resuelve la fila exacta o única y aplica la responsabilidad vigente de Gestión de respuestas.</summary>
+    /// <summary>Acredita identificador, radicado, responsable y área de la respuesta sin contrastar referencias documentales o Workflow legacy descartadas.</summary>
     /// <param name="entrada">Referencias del cliente que se contrastarán con persistencia.</param>
     /// <param name="actor">Principal autenticado con permiso de Gestión de respuestas.</param>
     /// <param name="usuarioId">Identidad Gestión acreditada.</param>
@@ -256,45 +258,32 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
         var fila = candidatas[0];
         if (fila.IdRespuestaRadicado <= 0 || string.IsNullOrWhiteSpace(fila.Radicado)
             || (entrada.IdRespuestaRadicado.HasValue && entrada.IdRespuestaRadicado != fila.IdRespuestaRadicado)
-            || (!string.IsNullOrWhiteSpace(entrada.Radicado) && entrada.Radicado.Trim() != fila.Radicado)
-            || (entrada.IdRutaWorkflow.HasValue && entrada.IdRutaWorkflow != fila.IdRutaWorkflow)
-            || (entrada.IdTareaWorkflow.HasValue && entrada.IdTareaWorkflow != fila.IdTareaWorkflow))
+            || (!string.IsNullOrWhiteSpace(entrada.Radicado) && entrada.Radicado.Trim() != fila.Radicado))
             throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
         return fila;
     }
 
-    /// <summary>Resuelve gabinete por Workflow, por origen persistido o por Radicación acreditada cuando faltan referencias documentales.</summary>
-    /// <param name="respuesta">Fila autorizada; gabinete e imagen de origen pueden ser null y nunca se sustituyen por los de respuesta.</param>
-    /// <param name="actor">Referencias internas y claims acreditados del servidor.</param>
-    /// <param name="cancelacion">Cancelación de validaciones.</param>
-    /// <returns>Contexto único con ENLASE acreditado; conserva el rechazo y causa del resolutor si no se puede acreditar.</returns>
+    /// <summary>Resuelve gabinete desde referencias Workflow explícitas o Radicación acreditada, sin consumir los cuatro campos legacy descartados de la respuesta.</summary>
+    /// <param name="respuesta">Fila autorizada; solo su radicado participa en la coherencia documental.</param>
+    /// <param name="actor">Contexto autenticado y referencias explícitas del request, pendientes de validación por el resolutor canónico.</param>
+    /// <param name="cancelacion">Cancelación de las consultas de contexto y configuración.</param>
+    /// <returns>Gabinete canónico con ENLASE acreditado; conserva códigos/causas del resolutor y rechaza pares Workflow incompletos.</returns>
     private async Task<ContextoDocumentalRadicadoDto> ResolverGabineteRespuestaAsync(SolicitudRespuestaContextoRow respuesta,
         ContextoDocumentalRequest actor, CancellationToken cancelacion)
     {
-        string? gabinete = respuesta.GabineteOrigen;
-        ContextoDocumentalServiceResult? vigente = null;
-        if (respuesta.IdTareaWorkflow is > 0 || respuesta.IdRutaWorkflow is > 0)
-        {
-            if (respuesta.IdTareaWorkflow is not > 0 or > int.MaxValue || respuesta.IdRutaWorkflow is not > 0)
-                throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
-            vigente = await contextos.ResolveAsync(actor with { ResolutionSource = "WORKFLOW", Tipo = null,
-                IdRutaWorkflow = respuesta.IdRutaWorkflow, IdTareaWorkflow = checked((int)respuesta.IdTareaWorkflow.Value),
-                WorkflowAccessMode = "GESTION_RESPUESTA" }, cancelacion);
-        }
-        else if (string.IsNullOrWhiteSpace(gabinete))
-        {
-            vigente = await contextos.ResolveAsync(actor with { ResolutionSource = "RADICACION", Tipo = null,
-                IdRutaWorkflow = null, IdTareaWorkflow = null, WorkflowAccessMode = null }, cancelacion);
-        }
-        if (vigente is not null)
-        {
-            if (!vigente.Success) throw new RechazoContextoSolicitudException(vigente.Code, vigente.Causa);
-            if (vigente.Data is null || vigente.Data.Radicado != respuesta.Radicado
-                || (!string.IsNullOrWhiteSpace(gabinete) && !string.Equals(vigente.Data.NombreGabinete, gabinete, StringComparison.OrdinalIgnoreCase)))
-                throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
-            gabinete = vigente.Data.NombreGabinete;
-        }
-        if (!Regex.IsMatch(gabinete ?? "", @"\A[A-Za-z0-9_]{1,80}\z") || respuesta.IdDocumentoOrigen is < 0
+        var usaWorkflow = actor.IdRutaWorkflow.HasValue || actor.IdTareaWorkflow.HasValue;
+        if (usaWorkflow && (actor.IdRutaWorkflow is not > 0 || actor.IdTareaWorkflow is not > 0))
+            throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
+        var solicitud = usaWorkflow
+            ? actor with { ResolutionSource = "WORKFLOW", Tipo = null, WorkflowAccessMode = "GESTION_RESPUESTA" }
+            : actor with { ResolutionSource = "RADICACION", Tipo = null,
+                IdRutaWorkflow = null, IdTareaWorkflow = null, WorkflowAccessMode = null };
+        var vigente = await contextos.ResolveAsync(solicitud, cancelacion);
+        if (!vigente.Success) throw new RechazoContextoSolicitudException(vigente.Code, vigente.Causa);
+        if (vigente.Data is null || vigente.Data.Radicado != respuesta.Radicado)
+            throw new RechazoContextoSolicitudException("SOL_CTX_REFERENCE_CONFLICT");
+        var gabinete = vigente.Data.NombreGabinete;
+        if (!Regex.IsMatch(gabinete ?? "", @"\A[A-Za-z0-9_]{1,80}\z")
             || !await configuracion.HasDocumentRelationFieldAsync(gabinete!, actor.DefaultAlias, cancelacion))
             throw new RechazoContextoSolicitudException("GD_DOCUMENT_CONTEXT_CONFIGURATION_INVALID");
         return new() { Radicado = respuesta.Radicado, NombreGabinete = gabinete!, CampoRadicado = "ENLASE",

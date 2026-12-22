@@ -50,8 +50,9 @@ public sealed class SolicitudDocumentalContextErrorResponseFactory(ILogger<Solic
         string etapa, Exception? causa = null, int usuarioId = 0, long duracionMs = 0)
     {
         var descriptor = SolicitudDocumentalErrorCatalog.ResolverErrorSolicitud(codigo);
-        var respuesta = new AppResponses<SolicitudDocumentalContextResponseDto>
+        var respuesta = new ResultadoConsultaConCausa
         {
+            Causa = causa,
             success = false, message = descriptor.Codigo,
             data = new() { AgentContext = new() { RequestId = requestId, ContextRequestId = Guid.NewGuid().ToString("D"), ContextStatus = "failed" } },
             meta = new() { RequestId = requestId, Status = descriptor.EstadoHttp < 500 ? "rejected" : "error" },

@@ -27,6 +27,12 @@ public sealed class StorageProcessingJobFactory(IStorageProcessingDispatchReposi
     IOcrConfigurationResolver ocrConfigurations, IOfficeConfigurationResolver officeConfigurations,
     IOptions<RespuestaHistoricalOcrOptions>? ocrRuntime = null) : IStorageProcessingJobFactory
 {
+    /// <summary>Prepara el hijo nativo con el perfil de la intención y delega su confirmación atómica sin extraer texto.</summary>
+    /// <param name="claim">Reserva acreditada con familia y versión de perfil.</param>
+    /// <param name="file">Archivo concreto del manifest confirmado.</param>
+    /// <param name="token">Cancelación de resolución y escritura.</param>
+    /// <returns>Aceptación o replay del trabajo existente; rechaza fallback o una configuración incompatible.</returns>
+    /// <remarks>CreateAsync implementa IStorageProcessingJobFactory y conserva ese contrato público; excepción LEG-07.</remarks>
     public async Task<DocumentProcessingJobAccepted> CreateAsync(StorageProcessingClaim claim, StorageProcessingManifestFile file, CancellationToken token = default)
     {
         var existing = await dispatches.GetAsync(claim.Identity, claim.Intent.Id, file.Id, token);
@@ -75,7 +81,8 @@ public sealed class StorageProcessingJobFactory(IStorageProcessingDispatchReposi
         else if (processor == DocumentProcessingProcessors.Office) {
             var configuration = await officeConfigurations.ResolveAsync(new ResolveOfficeConfigurationRequestDto {
                 OperationId = operation, StableSourceId = source.StableSourceId, FileExtension = source.FileExtension,
-                FileSizeBytes = source.FileSizeBytes, DefaultDbAlias = claim.Identity.Scope.Alias
+                FileSizeBytes = source.FileSizeBytes, DefaultDbAlias = claim.Identity.Scope.Alias,
+                RequestedProfileKey = claim.Policy.ProcessorType == "OFFICE" ? claim.Intent.ProfileKey : null
             }, token);
             if (!configuration.Success || configuration.UsedFallback || configuration.ProfileConfigId is null || !configuration.Snapshot.EnableTextExtraction)
                 throw new StorageProcessingException("STORAGE_PROCESSING_OFFICE_CONFIGURATION_INVALID");

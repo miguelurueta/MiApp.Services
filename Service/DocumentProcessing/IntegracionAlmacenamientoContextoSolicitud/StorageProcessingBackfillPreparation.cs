@@ -1,3 +1,4 @@
+using MiApp.Repository.Repositorio.DocumentProcessing.Office.Configuration;
 using System.Text.Json;
 using MiApp.Models.Models.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud;
 using MiApp.Repository.Repositorio.DocumentProcessing.IntegracionAlmacenamientoContextoSolicitud;
@@ -15,12 +16,34 @@ public interface IStorageProcessingBackfillPreparation
     Task<StorageProcessingBackfillItem> PrepareAsync(StorageProcessingScope scope, StorageProcessingBackfill operation, long documentId, CancellationToken token = default);
 }
 
+/// <summary>Prepara un documento del backfill con manifest completo y política del procesador, conservando resultados vigentes.</summary>
+/// <param name="identities">Identidad común del documento solicitado.</param>
+/// <param name="locations">Ubicación legacy de disco/carpeta acreditada en la tabla documental.</param>
+/// <param name="routes">Ruta canónica configurada del gabinete.</param>
+/// <param name="folders">Reglas existentes de carpeta de almacenamiento.</param>
+/// <param name="paths">Protección de rutas y límites del raíz.</param>
+/// <param name="naming">Convenciones vigentes de archivos DIG y XML.</param>
+/// <param name="policies">Política base y override del gabinete.</param>
+/// <param name="policyResolver">Herencia y huella de perfil OCR u Office.</param>
+/// <param name="configurations">Catálogo OCR para formatos de ese procesador.</param>
+/// <param name="intents">Intenciones existentes para deduplicar preparación.</param>
+/// <param name="dispatches">Referencias de archivos y trabajos del núcleo.</param>
+/// <param name="results">Disponibilidad de los resultados compartidos.</param>
+/// <param name="configuracionesOffice">Catálogo Office real inyectado por DI.</param>
 public sealed class StorageProcessingBackfillPreparation(IStorageProcessingIdentityResolver identities,
     IReemplazoPdfDocumentLocationRepository locations, IStorageRouteRepository routes, IStorageFolderLegacyPolicy folders,
     IStoragePathResolver paths, IStorageNamingService naming, IStorageProcessingPolicyRepository policies, IStorageProcessingPolicyResolver policyResolver,
     IOcrConfigurationRepository configurations, IStorageProcessingIntentRepository intents,
-    IStorageProcessingDispatchRepository dispatches, IStorageProcessingResultService results) : IStorageProcessingBackfillPreparation
+    IStorageProcessingDispatchRepository dispatches, IStorageProcessingResultService results,
+    IOfficeConfigurationRepository? configuracionesOffice = null) : IStorageProcessingBackfillPreparation
 {
+    /// <summary>Inspecciona el conjunto original y selecciona el perfil de su formato antes de admitir extracción asíncrona.</summary>
+    /// <param name="scope">Ámbito autorizado del backfill.</param>
+    /// <param name="operation">Operación durable que limita gabinete, rango y lote.</param>
+    /// <param name="documentId">Documento concreto existente a preparar.</param>
+    /// <param name="token">Cancelación de descripción y consultas.</param>
+    /// <returns>Admisión nueva, reutilización o causa segura; no ejecuta OCR/conversión ni fabrica archivos.</returns>
+    /// <remarks>PrepareAsync implementa IStorageProcessingBackfillPreparation y conserva su contrato público; excepción LEG-07.</remarks>
     public async Task<StorageProcessingBackfillItem> PrepareAsync(StorageProcessingScope scope, StorageProcessingBackfill operation, long documentId, CancellationToken token = default)
     {
         var identity = await identities.ResolveAsync(scope.Alias, operation.Cabinet, documentId, token);
@@ -40,7 +63,7 @@ public sealed class StorageProcessingBackfillPreparation(IStorageProcessingIdent
         if (xml.Length != 1 || entries.Any(p => p.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)))
             throw new StorageProcessingException("STORAGE_PROCESSING_PHYSICAL_INCOMPLETE");
         var content = entries.Where(p => !string.Equals(Path.GetExtension(p), ".xml", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(p => IsNumbered(p) ? 1 : 0).ThenBy(Path.GetFileName, StringComparer.Ordinal).ToArray();
+            .OrderBy(p => StorageProcessingPhysicalManifest.EsArchivoAcompananteNumerado(p) ? 1 : 0).ThenBy(Path.GetFileName, StringComparer.Ordinal).ToArray();
         if (content.Length == 0) throw new StorageProcessingException("STORAGE_PROCESSING_PHYSICAL_INCOMPLETE");
         var extension = Path.GetExtension(content[0]).TrimStart('.').ToLowerInvariant();
         if (DocumentProcessingService.SelectProcessor(extension) == DocumentProcessingProcessors.Unsupported)
@@ -48,9 +71,8 @@ public sealed class StorageProcessingBackfillPreparation(IStorageProcessingIdent
         var basis = await policies.GetAsync(scope, "", token); var cabinet = await policies.GetAsync(scope, identity.Cabinet, token);
         var enabled = cabinet?.Mode == "enabled" || (cabinet?.Mode ?? "inherit") == "inherit" && basis?.Mode == "enabled";
         if (!enabled || basis?.Paused == true || cabinet?.Paused == true) throw new StorageProcessingException("STORAGE_PROCESSING_BACKFILL_PAUSED");
-        var profile = await configurations.GetActiveProfileAsync(scope.Alias, OcrDocumentProcessorAdapter.ResolveOcrSourceKind(extension), extension, cabinet?.ProfileKey ?? basis?.ProfileKey);
-        var engine = profile is null ? null : await configurations.GetActiveEngineAsync(scope.Alias, profile.EngineConfigId);
-        var effective = policyResolver.Resolve(basis, cabinet, profile, engine);
+        var effective = await SeleccionPerfilProcesamientoAlmacenamiento.ResolverPoliticaPorFormatoAsync(
+            scope, extension, basis, cabinet, configurations, configuracionesOffice, policyResolver, token);
         var described = new List<StorageProcessingFile>();
         for (var i=0;i<content.Length;i++) {
             token.ThrowIfCancellationRequested();
@@ -83,5 +105,4 @@ public sealed class StorageProcessingBackfillPreparation(IStorageProcessingIdent
         };
         return new(documentId,admission);
     }
-    private static bool IsNumbered(string path) { var extension=Path.GetExtension(path).TrimStart('.');return extension.Length==4 && extension.All(char.IsAsciiDigit); }
 }

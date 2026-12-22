@@ -11,10 +11,19 @@ namespace MiApp.Services.Service.DocumentProcessing.IntegracionAlmacenamientoCon
 
 public interface IStorageProcessingFileSourceResolver
 {
+    /// <summary>Resuelve el archivo admitido, comprueba su hash y prepara una copia compartida con extensión acreditada por firma cuando el sufijo es numérico.</summary>
+    /// <param name="claim">Reserva con identidad, política y snapshot del conjunto.</param>
+    /// <param name="file">Archivo concreto del manifiesto, incluido acompañante de cuatro o cinco dígitos.</param>
+    /// <param name="token">Cancelación de lectura, verificación y copia.</param>
+    /// <returns>Fuente acreditada para el procesador existente, sin modificar originales ni sobrescribir caché divergente.</returns>
+    /// <remarks>ResolveAsync conserva el contrato IStorageProcessingFileSourceResolver.</remarks>
     Task<DocumentProcessingSourceResolution> ResolveAsync(StorageProcessingClaim claim, StorageProcessingManifestFile file, CancellationToken token = default);
     Task VerifySetAsync(StorageProcessingClaim claim, CancellationToken token = default);
 }
 
+/// <summary>Resuelve fuentes del manifiesto con comprobación física y copia compartida verificada.</summary>
+/// <param name="routes">Rutas actuales de almacenamiento acreditadas por gabinete y alias.</param>
+/// <param name="paths">Resolutor que mantiene las rutas dentro de la raíz autorizada.</param>
 public sealed class StorageProcessingFileSourceResolver(IStorageRouteRepository routes, IStoragePathResolver paths) : IStorageProcessingFileSourceResolver
 {
     private static StorageProcessingAdmissionSnapshot Snapshot(StorageProcessingClaim claim)
@@ -38,6 +47,12 @@ public sealed class StorageProcessingFileSourceResolver(IStorageRouteRepository 
     public async Task VerifySetAsync(StorageProcessingClaim claim, CancellationToken token = default) =>
         _ = await StorageProcessingPhysicalManifest.VerifyAsync(Snapshot(claim), await Root(claim), paths, token);
 
+    /// <summary>Resuelve el archivo admitido, comprueba su hash y prepara una copia compartida con extensión acreditada por firma cuando el sufijo es numérico.</summary>
+    /// <param name="claim">Reserva con identidad, política y snapshot del conjunto.</param>
+    /// <param name="file">Archivo concreto del manifiesto, incluido acompañante de cuatro o cinco dígitos.</param>
+    /// <param name="token">Cancelación de lectura, verificación y copia.</param>
+    /// <returns>Fuente acreditada para el procesador existente, sin modificar originales ni sobrescribir caché divergente.</returns>
+    /// <remarks>ResolveAsync conserva el contrato IStorageProcessingFileSourceResolver.</remarks>
     public async Task<DocumentProcessingSourceResolution> ResolveAsync(StorageProcessingClaim claim, StorageProcessingManifestFile file, CancellationToken token = default)
     {
         var snapshot = Snapshot(claim);
@@ -52,7 +67,7 @@ public sealed class StorageProcessingFileSourceResolver(IStorageRouteRepository 
         var described = await StorageProcessingAdmissionService.Describe(file.Ordinal, file.LogicalFileId, input, token);
         if (described != expected) throw new StorageProcessingException("STORAGE_PROCESSING_PHYSICAL_CHANGED");
         var extension = Path.GetExtension(file.LogicalFileId).TrimStart('.').ToLowerInvariant();
-        var numbered = extension.Length == 4 && extension.All(char.IsAsciiDigit);
+        var numbered = StorageProcessingPhysicalManifest.EsArchivoAcompananteNumerado(file.LogicalFileId);
         if (numbered) extension = await DetectNumberedFormatAsync(input, token);
         // Existing providers route by physical extension too. Numbered companions
         // need a hash-verified working copy on the same shared storage, not a
