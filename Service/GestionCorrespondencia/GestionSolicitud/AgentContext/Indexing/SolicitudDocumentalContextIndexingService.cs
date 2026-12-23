@@ -1,3 +1,4 @@
+using MiApp.Services.Service.GestionCorrespondencia.GestionSolicitud.AgentContext.DocumentExtraction;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
@@ -49,12 +50,13 @@ public interface ISolicitudDocumentalContextIndexingService
 /// <param name="workflow">Identidad/ruta Workflow acreditadas del usuario.</param>
 /// <param name="opciones">Mapa de ámbitos del servidor.</param>
 /// <param name="logger">Diagnóstico controlado sin contenido, SQL, alias o radicado en texto.</param>
+/// <param name="extraccion">Adaptador que prepara referencias comunes sin texto; la admisión y el commit permanecen en este indexador.</param>
 public sealed class SolicitudDocumentalContextIndexingService(ISolicitudDocumentalContextService consultas,
     IStorageProcessingIdentityResolver identidades, IDisponibilidadPersistidaProcesamientoService disponibilidad,
     IPreparacionDocumentoProcesamientoRepository preparacion, ISolicitudDocumentalContextIndexRepository indices,
     ISolicitudDocumentalContextEventRepository eventos, IReferenciaTareaIndexacionRepository tareas,
     IWorkflowInboxContextResolverService workflow, IOptions<StorageProcessingOptions> opciones,
-    ILogger<SolicitudDocumentalContextIndexingService> logger) : ISolicitudDocumentalContextIndexingService
+    ILogger<SolicitudDocumentalContextIndexingService> logger, ISolicitudDocumentalExtractionService extraccion) : ISolicitudDocumentalContextIndexingService
 {
     /// <summary>Revalida inventario y observaciones antes del commit; sobrepresupuesto, conflicto y cancelación no avanzan el cursor.</summary>
     /// <param name="entrada">Origen y referencias admitidas; la ruta de tarea sola es interna.</param>
@@ -109,10 +111,7 @@ public sealed class SolicitudDocumentalContextIndexingService(ISolicitudDocument
         var ambito = new StorageProcessingScope(alias.ToLowerInvariant(), StorageProcessingCanonicalIdentity.Required(ambitos[0].Value, 120));
         if (ambito.ScopeKey != ambito.ScopeKey.Trim()) throw new StorageProcessingException("STORAGE_PROCESSING_SCOPE_INVALID");
         // La cobertura depende del permiso actual del actor; no sobrescribe el inventario de otro actor.
-        var identidadContexto = StorageProcessingCanonicalIdentity.Encode("solicitud-index-context-v1", inventario.Origen,
-            inventario.Gabinete, inventario.Radicado, inventario.Tipo, inventario.IdRutaWorkflow?.ToString(CultureInfo.InvariantCulture),
-            inventario.IdTareaWorkflow?.ToString(CultureInfo.InvariantCulture), usuarioDa.ToString(CultureInfo.InvariantCulture),
-            inventario.Origen == "GESTION_RESPUESTA" ? inventario.IdRespuestaRadicado?.ToString(CultureInfo.InvariantCulture) : null).Digest;
+        var identidadContexto = inventario.ObtenerIdentidadContexto(usuarioDa);
         var actual = await indices.ConsultarContextoAsync(ambito, identidadContexto, cancelacion);
         var repetido = await eventos.ConsultarEventoOrigenAsync(ambito, identidadContexto, eventoOrigen, cancelacion);
         if (repetido is not null)
@@ -141,12 +140,7 @@ public sealed class SolicitudDocumentalContextIndexingService(ISolicitudDocument
                     if (resultado.PuedePreparar) throw new StorageProcessingException("STORAGE_PROCESSING_OBSERVATION_CONFLICT");
                 }
                 observaciones.Add((identidad, resultado.Sello));
-                var documento = new SolicitudDocumentoProyeccion { Identidad = identidad, Estado = resultado.Estado, MotivoDisponibilidad = resultado.Motivo,
-                    VersionOrigen = resultado.Version, ReferenciaExtraccion = resultado.Extraccion,
-                    Fragmentos = resultado.Fragmentos.Select(f => new SolicitudFragmentoReferencia { ReferenciaExtraccion = resultado.Extraccion!,
-                        IdFragmento = f.Id, ReferenciaArchivo = f.Archivo, Pagina = f.Pagina, Orden = f.Orden }).ToArray() };
-                SolicitudContextoReglas.ValidarProyeccion(ambito, new() { IdentidadResuelta = identidadContexto, EventoOrigen = eventoOrigen,
-                    Documentos = [documento] });
+                var documento = await extraccion.PrepararReferenciasDocumentoAsync(identidad, resultado, identidadContexto, eventoOrigen, cancelacion);
                 documentos.Add(documento);
                 // Identidades de diagnóstico: no copiar gabinete, radicado, texto ni valores upstream a los logs.
                 var decision = preparacionSolicitada ? "preparation_requested" : resultado.Estado switch
