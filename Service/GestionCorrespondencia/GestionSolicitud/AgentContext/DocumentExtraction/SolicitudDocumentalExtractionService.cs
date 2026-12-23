@@ -107,6 +107,7 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
             salida.AgentContext.Sources.Clear();
             salida.AgentContext.MissingData.Remove("PREPARED_CONTEXT_NOT_INTEGRATED");
             var observaciones = new List<(StorageProcessingIdentity Identidad, string Sello)>();
+            var preparadosVigentes = new HashSet<long>();
             var caracteres = 0;
             var tokens = 0;
             foreach (var idDocumento in inventario.Documentos.Order().Take(salida.RequestedLimits.MaxDocuments))
@@ -151,12 +152,13 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
                         var seleccionado = SanitizarYLimitarFragmento(texto.Text, salida.RequestedLimits.MaxCharacters - caracteres,
                             MaximoTokensEstimados - tokens, out var estimados, out var truncado);
                         if (truncado) { salida.AgentContext.Limits.Truncated = true; documentoTruncado = true; }
-                        if (seleccionado.Length == 0)
+                        if (string.IsNullOrWhiteSpace(seleccionado))
                         {
                             if (caracteres >= salida.RequestedLimits.MaxCharacters || tokens >= MaximoTokensEstimados)
                             { salida.AgentContext.Limits.Truncated = true; documentoTruncado = true; }
                             continue;
                         }
+                        preparadosVigentes.Add(idDocumento);
                         caracteres += seleccionado.Length;
                         tokens += estimados;
                         documentosFragmentos.Add(new() { FragmentId = texto.ReferenceKey, Page = texto.PageNumber, Text = seleccionado });
@@ -204,13 +206,12 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
             cancelacion.ThrowIfCancellationRequested();
             salida.SourceCoverage.DocumentsReturned = salida.Documents.Count;
             salida.SourceCoverage.DocumentsWithFragments = salida.Documents.Count(d => d.Fragments.Count > 0);
-            salida.SourceCoverage.UnpreparedDocuments = inventario.Documentos.Count(id =>
-                preparado?.Documentos.Any(d => d.IdDocumento == id && d.Gabinete == inventario.Gabinete
-                    && d.ExtractionStatus is "ready" or "partial" && preparado.Fragmentos.Any(f => f.DocumentContextId == d.Id)) != true);
+            salida.SourceCoverage.UnpreparedDocuments = inventario.Documentos.Count - preparadosVigentes.Count;
             salida.AgentContext.Limits.Truncated |= !inventario.Completo || inventario.Documentos.Count > salida.Documents.Count;
             salida.AgentContext.ContextStatus = inventario.Completo && inventario.Documentos.Count == 0 ? "empty"
                 : !salida.AgentContext.Limits.Truncated && salida.Documents.Count == inventario.Documentos.Count
                     && salida.Documents.All(d => d.Availability == "ready" && d.Fragments.Count > 0) ? "ready"
+                : salida.AgentContext.Limits.Truncated ? "partial"
                 : salida.Documents.Count > 0 && salida.Documents.All(d => d.Availability == "failed") ? "failed"
                 : salida.Documents.Count > 0 && salida.Documents.All(d => d.Availability == "stale") ? "stale" : "partial";
             if (salida.AgentContext.Limits.Truncated) salida.AgentContext.Warnings.Add("PREPARED_OUTPUT_LIMIT_REACHED");
