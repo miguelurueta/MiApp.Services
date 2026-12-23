@@ -28,6 +28,9 @@ public static class SolicitudDocumentalErrorCatalog
         "SOL_CTX_FORBIDDEN" or "GD_DOCUMENT_CONTEXT_FORBIDDEN" => new(codigo, "No se pudo acreditar acceso vigente al contexto solicitado.", 403),
         "SOL_CTX_NOT_FOUND" or "GD_DOCUMENT_CONTEXT_NOT_FOUND" => new(codigo, "No se encontró un contexto resoluble con las referencias indicadas.", 404),
         "SOL_CTX_AMBIGUOUS" or "SOL_CTX_REFERENCE_CONFLICT" or "GD_DOCUMENT_CONTEXT_AMBIGUOUS" or "GD_DOCUMENT_CONTEXT_WORKFLOW_MISMATCH" => new(codigo, "Las referencias no identifican un contexto único y coherente.", 409),
+        "SOLICITUD_CONTEXTO_REVISION_CONFLICTO" or "SOLICITUD_INDEXACION_INVENTARIO_CAMBIO"
+            or "STORAGE_PROCESSING_OBSERVATION_CONFLICT" or "STORAGE_PROCESSING_PREPARED_STALE" =>
+            new("SOL_CTX_REFERENCE_CONFLICT", "El contexto cambió durante la lectura; vuelva a consultar.", 409),
         "GD_DOCUMENT_CONTEXT_CONFIGURATION_INVALID" => new(codigo, "No se pudo acreditar la configuración documental del contexto.", 500),
         "GD_LISTA_DOCUMENTOS_QUERY_ERROR" => new(codigo, "No se pudo consultar el listado documental.", 500),
         _ => new("SOL_CTX_READ_FAILED", "No se pudo completar la consulta del contexto documental.", 500)
@@ -64,6 +67,11 @@ public sealed class SolicitudDocumentalContextErrorResponseFactory(ILogger<Solic
             if (actual.Data["CodigoResultadoListado"] is int observado && observado != 0) codigoResultado = observado;
         DiagnosticoListadoDocumental.CompletarFallo(respuesta, requestId, etapa, causa, codigoResultado);
         var metadata = respuesta.meta!.Metadata!;
+        if (etapa == "prepared-read")
+        {
+            metadata["Stage"] = "prepared-read";
+            metadata["Operation"] = "ConsultarContextoPreparadoSolicitud";
+        }
         for (var actual = causa; actual is not null; actual = actual.InnerException)
         {
             if (actual is StorageProcessingException storage && storage.Code is "STORAGE_PROCESSING_SCOPE_MISSING" or "STORAGE_PROCESSING_SCOPE_INVALID"
@@ -74,10 +82,38 @@ public sealed class SolicitudDocumentalContextErrorResponseFactory(ILogger<Solic
                 break;
             }
         }
+        for (var actual = causa; actual is not null; actual = actual.InnerException)
+        {
+            if (metadata.GetValueOrDefault("TechnicalCode") is not null) break;
+            if (actual is not StorageProcessingException preparado) continue;
+            var detalleControlado = preparado.Code switch
+            {
+                "SOLICITUD_CONTEXTO_REVISION_CONFLICTO" => "La revisión del contexto preparado cambió durante la consulta.",
+                "SOLICITUD_INDEXACION_INVENTARIO_CAMBIO" => "Cambió el inventario autorizado durante la consulta.",
+                "STORAGE_PROCESSING_OBSERVATION_CONFLICT" => "Cambió el resultado común observado durante la consulta.",
+                "STORAGE_PROCESSING_PREPARED_STALE" => "La versión preparada ya no es vigente.",
+                "STORAGE_PROCESSING_PREPARED_ARTIFACT_MISSING" => "No está disponible el artefacto común requerido.",
+                "STORAGE_PROCESSING_PREPARED_REFERENCE_INVALID" => "No se pudo acreditar la pertenencia de una referencia preparada.",
+                "STORAGE_PROCESSING_PREPARED_READ_FAILED" => "Falló la consulta del resultado común preparado.",
+                "MYSQL_QUERY_TIMEOUT" => "Se agotó el tiempo de espera de la consulta.",
+                "MYSQL_1054" => "No está disponible una columna requerida por la consulta.",
+                "MYSQL_1146" => "No está disponible una tabla requerida por la consulta.",
+                _ => null
+            };
+            if (detalleControlado is not null)
+            {
+                metadata["TechnicalCode"] = preparado.Code;
+                metadata["TechnicalDetail"] = detalleControlado;
+            }
+        }
         if (metadata.GetValueOrDefault("TechnicalDetail") is string detalle)
             metadata["TechnicalDetail"] = StorageErrorResponseFactory.Sanitize(detalle);
-        if (causa is DatabaseOperationDiagnosticException diagnostico && diagnostico.Diagnostic.Secondary.Count > 0)
-            metadata["SecondaryFailureCount"] = diagnostico.Diagnostic.Secondary.Count;
+        for (var actual = causa; actual is not null; actual = actual.InnerException)
+            if (actual is DatabaseOperationDiagnosticException diagnostico && diagnostico.Diagnostic.Secondary.Count > 0)
+            {
+                metadata["SecondaryFailureCount"] = diagnostico.Diagnostic.Secondary.Count;
+                break;
+            }
         DiagnosticoListadoDocumental.RegistrarFallo(logger, respuesta, usuarioId, duracionMs, descriptor.Codigo);
         return respuesta;
     }

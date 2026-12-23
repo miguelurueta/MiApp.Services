@@ -218,7 +218,7 @@ public sealed class SolicitudDocumentalContextService(ISolicitudDocumentalConsul
     /// <returns>True solo para combinaciones admitidas y valores representables sin truncamiento.</returns>
     private static bool EsSolicitudValida(SolicitudDocumentalContextRequestDto? solicitud, string? origen)
     {
-        if (solicitud is null || solicitud.Limits is null || origen is not ("RADICACION" or "WORKFLOW" or "GESTION_RESPUESTA")
+        if (solicitud is null || solicitud.Limits is null || solicitud.IncluirUrlsTemporales || origen is not ("RADICACION" or "WORKFLOW" or "GESTION_RESPUESTA")
             || solicitud.IdRespuestaRadicado is <= 0 or > uint.MaxValue || solicitud.Radicado?.Length > 100
             || solicitud.Radicado?.Any(char.IsControl) == true
             || (string.IsNullOrWhiteSpace(solicitud.Radicado) && !(origen == "GESTION_RESPUESTA" && solicitud.IdRespuestaRadicado.HasValue))
