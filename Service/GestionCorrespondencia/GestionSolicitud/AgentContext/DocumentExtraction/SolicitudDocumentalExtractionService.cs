@@ -92,7 +92,7 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
         try
         {
             cancelacion.ThrowIfCancellationRequested();
-            if (!Regex.IsMatch(requestId ?? "", @"\A[A-Za-z0-9:_-]{1,120}\z"))
+            if (!Regex.IsMatch(requestId ?? "", @"\A[A-Za-z0-9:_.-]{1,120}\z"))
                 throw new StorageProcessingException("SOLICITUD_INDEXACION_CORRELACION_INVALIDA");
             var inicial = await ConsultarInventarioLecturaAsync(entrada, actor, requestId!, cancelacion);
             var inventario = inicial.Inventario;
@@ -102,7 +102,7 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
             var salida = new SolicitudDocumentalContextResponseDto
             {
                 RequestedLimits = inicial.data!.RequestedLimits, AgentContext = inicial.data.AgentContext,
-                SourceCoverage = new() { InventoryComplete = inventario.Completo, AuthorizedDocumentsEvaluated = inventario.Documentos.Count }
+                SourceCoverage = new() { InventoryComplete = inventario.Completo, AuthorizedDocumentsEvaluated = inventario.Documentos.Count, DocumentsFound = inventario.Documentos.Count }
             };
             salida.AgentContext.Sources.Clear();
             salida.AgentContext.MissingData.Remove("PREPARED_CONTEXT_NOT_INTEGRATED");
@@ -110,7 +110,7 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
             var preparadosVigentes = new HashSet<long>();
             var caracteres = 0;
             var tokens = 0;
-            foreach (var idDocumento in inventario.Documentos.Order().Take(salida.RequestedLimits.MaxDocuments))
+            foreach (var idDocumento in inventario.Documentos.Order())
             {
                 var identidad = await identidades.ResolveAsync(ambito.Alias, inventario.Gabinete, idDocumento, cancelacion);
                 if (identidad.Scope.ScopeKey != ambito.ScopeKey || !string.Equals(identidad.Scope.Alias, ambito.Alias, StringComparison.OrdinalIgnoreCase))
@@ -132,11 +132,17 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
                     disponibilidadDocumento = asociacion is null ? "pending" : "stale";
                     razon = asociacion is null ? "references_not_prepared" : "prepared_reference_stale";
                 }
+                var estadoCobertura = disponibilidadDocumento;
+                if (salida.Documents.Count >= salida.RequestedLimits.MaxDocuments)
+                {
+                    ContarDisponibilidadFuente(salida.SourceCoverage, estadoCobertura);
+                    continue;
+                }
                 var elegidos = fragmentos.Take(salida.RequestedLimits.MaxFragmentsPerDocument).ToArray();
-                var documentoTruncado = fragmentos.Length > elegidos.Length;
+                var documentoTruncado = entrada.IncluirFragmentos && fragmentos.Length > elegidos.Length;
                 salida.AgentContext.Limits.Truncated |= documentoTruncado;
                 var documentosFragmentos = new List<SolicitudDocumentFragmentDto>();
-                if (vigente && disponibilidadDocumento is "ready" or "partial" && elegidos.Length > 0)
+                if (entrada.IncluirFragmentos && vigente && disponibilidadDocumento is "ready" or "partial" && elegidos.Length > 0)
                 {
                     if (elegidos.Any(f => f.ExtractionRef != estado.Extraccion || f.PageNumber <= 0)
                         || elegidos.Select(f => f.FragmentId).Distinct(StringComparer.Ordinal).Count() != elegidos.Length)
@@ -161,7 +167,7 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
                         preparadosVigentes.Add(idDocumento);
                         caracteres += seleccionado.Length;
                         tokens += estimados;
-                        documentosFragmentos.Add(new() { FragmentId = texto.ReferenceKey, Page = texto.PageNumber, Text = seleccionado });
+                        documentosFragmentos.Add(new() { FragmentId = texto.ReferenceKey, SourceFileRef = StorageProcessingCanonicalIdentity.Number(texto.ManifestFileId), Page = texto.PageNumber, Text = seleccionado });
                         salida.AgentContext.Sources.Add(new()
                         {
                             SourceType = "solicitud", StableSourceId = clave, SourceVersion = estado.Version,
@@ -180,6 +186,17 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
                         disponibilidadDocumento = "failed";
                         razon = "common_text_empty";
                     }
+                }
+                if (razon == "common_text_empty") estadoCobertura = disponibilidadDocumento;
+                ContarDisponibilidadFuente(salida.SourceCoverage, estadoCobertura);
+                if (!entrada.IncluirFragmentos)
+                {
+                    if (vigente && disponibilidadDocumento is "ready" or "partial" && fragmentos.Length > 0) preparadosVigentes.Add(idDocumento);
+                    salida.AgentContext.Sources.Add(new()
+                    {
+                        SourceType = "solicitud", StableSourceId = clave, SourceVersion = estado.Version, ExtractionRef = estado.Extraccion,
+                        ContextRequestId = salida.AgentContext.ContextRequestId, Usage = "Referencia documental autorizada; el consumidor omitió fragmentos."
+                    });
                 }
                 salida.Documents.Add(new()
                 {
@@ -210,7 +227,7 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
             salida.AgentContext.Limits.Truncated |= !inventario.Completo || inventario.Documentos.Count > salida.Documents.Count;
             salida.AgentContext.ContextStatus = inventario.Completo && inventario.Documentos.Count == 0 ? "empty"
                 : !salida.AgentContext.Limits.Truncated && salida.Documents.Count == inventario.Documentos.Count
-                    && salida.Documents.All(d => d.Availability == "ready" && d.Fragments.Count > 0) ? "ready"
+                    && salida.Documents.All(d => d.Availability == "ready" && (!entrada.IncluirFragmentos || d.Fragments.Count > 0)) ? "ready"
                 : salida.AgentContext.Limits.Truncated ? "partial"
                 : salida.Documents.Count > 0 && salida.Documents.All(d => d.Availability == "failed") ? "failed"
                 : salida.Documents.Count > 0 && salida.Documents.All(d => d.Availability == "stale") ? "stale" : "partial";
@@ -224,13 +241,53 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
         catch (OperationCanceledException) { throw; }
         catch (Exception causa)
         {
-            var codigo = causa is StorageProcessingException controlada && Regex.IsMatch(controlada.Code ?? "", @"\A[A-Z][A-Z0-9_]{1,119}\z")
-                ? controlada.Code : "SOL_CTX_READ_FAILED";
+            var codigo = causa is StorageProcessingException controlada
+                ? NormalizarCodigoRegistroPreparado(controlada.Code) : "SOL_CTX_READ_FAILED";
             logger.LogWarning("requestId={RequestId} usuarioId={UsuarioId} stage={Stage} operation={Operation} errorCode={ErrorCode} metaStatus={MetaStatus} durationMs={DurationMs}",
-                Regex.IsMatch(requestId ?? "", @"\A[A-Za-z0-9:_-]{1,120}\z") ? requestId : "invalid-request-id",
+                Regex.IsMatch(requestId ?? "", @"\A[A-Za-z0-9:_.-]{1,120}\z") ? requestId : "invalid-request-id",
                 usuarioId, "prepared-read", "LeerReferenciasPreparadas", codigo, "failed", reloj.ElapsedMilliseconds);
             if (causa is StorageProcessingException) throw;
             throw new StorageProcessingException("SOL_CTX_READ_FAILED", causa);
+        }
+    }
+
+    /// <summary>Limita el diagnóstico registrado a códigos conocidos; una cadena con forma de código no acredita que sea segura.</summary>
+    /// <param name="codigo">Código interno de una excepción conservada; no se registra su mensaje ni su causa.</param>
+    /// <returns>Código conocido del recorrido o SOL_CTX_READ_FAILED cuando no puede clasificarse sin publicar contenido arbitrario.</returns>
+    private static string NormalizarCodigoRegistroPreparado(string codigo) => codigo switch
+    {
+        "SOL_CTX_UNAUTHORIZED" or "SOL_CTX_FORBIDDEN" or "SOL_CTX_INVALID_REQUEST" or "SOL_CTX_NOT_FOUND"
+            or "SOL_CTX_AMBIGUOUS" or "SOL_CTX_REFERENCE_CONFLICT" or "SOL_CTX_READ_FAILED"
+            or "GD_DOCUMENT_CONTEXT_INVALID_REQUEST" or "GD_DOCUMENT_CONTEXT_SOURCE_INVALID"
+            or "GD_DOCUMENT_CONTEXT_FORBIDDEN" or "GD_DOCUMENT_CONTEXT_NOT_FOUND" or "GD_DOCUMENT_CONTEXT_AMBIGUOUS"
+            or "GD_DOCUMENT_CONTEXT_WORKFLOW_MISMATCH" or "GD_DOCUMENT_CONTEXT_CONFIGURATION_INVALID"
+            or "GD_LISTA_DOCUMENTOS_QUERY_ERROR" or "STORAGE_PROCESSING_SCOPE_MISSING" or "STORAGE_PROCESSING_SCOPE_INVALID"
+            or "STORAGE_PROCESSING_ALIAS_UNKNOWN" or "STORAGE_PROCESSING_CABINET_UNRESOLVED"
+            or "STORAGE_PROCESSING_IDENTITY_CONFLICT" or "STORAGE_PROCESSING_PREPARED_REFERENCE_INVALID"
+            or "STORAGE_PROCESSING_PREPARED_ARTIFACT_MISSING" or "STORAGE_PROCESSING_PREPARED_READ_FAILED"
+            or "STORAGE_PROCESSING_PREPARED_STALE" or "STORAGE_PROCESSING_OBSERVATION_CONFLICT"
+            or "SOLICITUD_INDEXACION_CORRELACION_INVALIDA" or "SOLICITUD_INDEXACION_INVENTARIO_CAMBIO"
+            or "SOLICITUD_CONTEXTO_REVISION_CONFLICTO" => codigo,
+        _ => "SOL_CTX_READ_FAILED"
+    };
+
+    /// <summary>Incrementa un único contador por fuente autorizada, independiente de su selección en la salida.</summary>
+    /// <param name="cobertura">Acumulador del inventario autorizado actual.</param>
+    /// <param name="estado">Estado persistido y contrastado con sus referencias vigentes.</param>
+    private static void ContarDisponibilidadFuente(SolicitudSourceCoverageDto cobertura, string estado)
+    {
+        switch (estado)
+        {
+            case "ready": cobertura.DocumentsReady++; break;
+            case "pending": cobertura.DocumentsPending++; break;
+            case "processing": cobertura.DocumentsProcessing++; break;
+            case "paused": cobertura.DocumentsPaused++; break;
+            case "excluded": cobertura.DocumentsExcluded++; break;
+            case "partial": cobertura.DocumentsPartial++; break;
+            case "failed": cobertura.DocumentsFailed++; break;
+            case "unsupported": cobertura.DocumentsUnsupported++; break;
+            case "stale": cobertura.DocumentsStale++; break;
+            default: throw new StorageProcessingException("GD_DOCUMENT_CONTEXT_CONFIGURATION_INVALID");
         }
     }
 
@@ -248,9 +305,19 @@ public sealed class SolicitudDocumentalExtractionService(ISolicitudDocumentalCon
         {
             var causa = (respuesta as ResultadoConsultaConCausa)?.Causa;
             if (causa is null && respuesta.meta?.Metadata?.GetValueOrDefault("TechnicalCode") is string codigo
-                && codigo != respuesta.message && Regex.IsMatch(codigo, @"\A[A-Z][A-Z0-9_]{1,119}\z"))
+                && codigo != respuesta.message && (Regex.IsMatch(codigo, @"\A[A-Z][A-Z0-9_]{1,119}\z")
+                    || Regex.IsMatch(codigo, @"\ARESULTADO_-?[0-9]{1,10}\z")))
+            {
                 causa = new StorageProcessingException(codigo);
-            throw new StorageProcessingException(respuesta.message ?? "SOL_CTX_READ_FAILED", causa);
+                if (codigo.StartsWith("RESULTADO_", StringComparison.Ordinal)
+                    && int.TryParse(codigo.AsSpan("RESULTADO_".Length), out var resultadoMotor) && resultadoMotor != 0)
+                    causa.Data["CodigoResultadoListado"] = resultadoMotor;
+            }
+            var fallo = new StorageProcessingException(respuesta.message ?? "SOL_CTX_READ_FAILED", causa);
+            if (respuesta.meta?.Metadata?.GetValueOrDefault("Stage") is string etapa
+                && etapa is "validate" or "context" or "read-rows" or "read-total" or "boundary" or "action")
+                fallo.Data["SolicitudMetadataStage"] = etapa;
+            throw fallo;
         }
         return respuesta as ResultadoConsultaConInventario ?? throw new StorageProcessingException("GD_DOCUMENT_CONTEXT_CONFIGURATION_INVALID");
     }
